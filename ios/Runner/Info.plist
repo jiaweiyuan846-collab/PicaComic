@@ -53,5 +53,9 @@
 	<string>Allow user to Choose image as his avatar</string>
 	<key>NSFaceIDUsageDescription</key>
     <string>Protect user's privacy</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>

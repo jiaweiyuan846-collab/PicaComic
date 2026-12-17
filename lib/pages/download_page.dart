@@ -18,6 +18,7 @@ import 'package:pica_comic/pages/picacg/comic_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/ios_files_backup.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/tools/pdf.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
@@ -731,6 +732,17 @@ class DownloadPage extends StatelessWidget {
                       child: Text("导出".tl),
                       onTap: () => exportSelectedComic(context, logic),
                     ),
+                    if (App.isIOS)
+                      PopupMenuItem(
+                        child: Text("复制到「文件」App".tl),
+                        onTap: () => Future.delayed(
+                          const Duration(milliseconds: 200),
+                          () => backupSelectedToIosFiles(
+                            App.globalContext!,
+                            logic,
+                          ),
+                        ),
+                      ),
                     PopupMenuItem(
                       child: Text("导出为pdf".tl),
                       onTap: () => exportAsPdf(null, logic),
@@ -776,8 +788,44 @@ class DownloadPage extends StatelessWidget {
               logic.update();
             },
           ),
-        )
+        ),
+      if (App.isIOS && !logic.selecting && !logic.searchMode)
+        PopupMenuButton<String>(
+          tooltip: "更多".tl,
+          icon: const Icon(Icons.more_vert),
+          onSelected: (value) {
+            if (value == 'backup_all') {
+              backupAllComicsToIosFiles(App.globalContext!);
+            } else if (value == 'clear_backup') {
+              showClearIosFilesBackupDialog(App.globalContext!);
+            }
+          },
+          itemBuilder: (context) => [
+            PopupMenuItem<String>(
+              value: 'backup_all',
+              child: Text("备份全部到「文件」App".tl),
+            ),
+            PopupMenuItem<String>(
+              value: 'clear_backup',
+              child: Text("清空「文件」App 备份目录".tl),
+            ),
+          ],
+        ),
     ];
+  }
+
+  void backupSelectedToIosFiles(BuildContext context, DownloadPageLogic logic) {
+    final selectedComics = <DownloadedItem>[];
+    for (int i = 0; i < logic.selected.length; i++) {
+      if (logic.selected[i]) {
+        selectedComics.add(logic.comics[i]);
+      }
+    }
+    if (selectedComics.isEmpty) {
+      showToast(message: "请选择漫画".tl);
+      return;
+    }
+    showIosFilesBackupDialog(context, selectedComics);
   }
 
   void exportSelectedComic(BuildContext context, DownloadPageLogic logic) {

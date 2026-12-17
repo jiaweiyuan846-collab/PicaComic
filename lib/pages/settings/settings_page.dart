@@ -23,6 +23,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/pages/logs_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/ios_files_backup.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import '../../comic_source/comic_source.dart';
 import '../../foundation/app.dart';
@@ -479,6 +480,22 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry{
             trailing: const Icon(Icons.arrow_right),
             onTap: () => setDownloadFolder(),
           ),
+        if (App.isIOS) ...[
+          ListTile(
+            leading: const Icon(Icons.folder_copy_outlined),
+            title: Text("备份已下载漫画到「文件」App".tl),
+            subtitle: Text("流式复制到「文件」App 的 PicaComic_Backup 目录，支持增量续传且不影响原下载".tl),
+            trailing: const Icon(Icons.arrow_right),
+            onTap: () => backupAllComicsToIosFiles(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: Text("清空「文件」App 备份目录".tl),
+            subtitle: Text("仅清理 PicaComic_Backup 备份副本以释放空间，绝不删除原下载漫画".tl),
+            trailing: const Icon(Icons.arrow_right),
+            onTap: () => showClearIosFilesBackupDialog(context),
+          ),
+        ],
         ListTile(
           leading: const Icon(Icons.sd_storage_outlined),
           title: Text("缓存大小限制".tl),
