@@ -1,10 +1,16 @@
 name: Build IOS
 run-name: Build IOS
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "Also build macOS app"
+        required: false
+        type: boolean
+        default: false
 jobs:
   Build_IOS:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
@@ -35,7 +41,8 @@ jobs:
           name: app-ios.ipa
           path: build/ios/iphoneos/app-ios.ipa
   Build_MacOS:
-    runs-on: macos-15
+    if: ${{ inputs.build_macos == true }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
