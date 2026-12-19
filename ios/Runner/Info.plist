@@ -53,6 +53,10 @@
 	<string>Allow user to Choose image as his avatar</string>
 	<key>NSFaceIDUsageDescription</key>
     <string>Protect user's privacy</string>
+	<key>NSCameraUsageDescription</key>
+	<string>扫描您电脑上的 Pica HD 临时配对码。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接您配对的局域网电脑以增强漫画页面并取回高清副本。</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

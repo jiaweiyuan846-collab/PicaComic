@@ -1,4 +1,5 @@
 import 'library_check.dart';
+import '../hd/panel.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -729,6 +730,22 @@ class DownloadPage extends StatelessWidget {
                       MediaQuery.of(context).size.width - 60,
                       50),
                   items: [
+                    if (App.isIOS)
+                      PopupMenuItem(
+                        child: const Text('电脑超分 · HD'),
+                        onTap: () {
+                          final ids = [
+                            for (int i = 0; i < logic.selected.length; i++)
+                              if (logic.selected[i]) logic.comics[i].id
+                          ];
+                          Future.microtask(() {
+                            if (context.mounted) {
+                              Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (_) => HdPanel(books: ids)));
+                            }
+                          });
+                        },
+                      ),
                     PopupMenuItem(
                       child: Text("全选".tl),
                       onTap: () {
@@ -805,13 +822,19 @@ class DownloadPage extends StatelessWidget {
           tooltip: "更多".tl,
           icon: const Icon(Icons.more_vert),
           onSelected: (value) {
-            if (value == 'backup_all') {
+            if (value == 'hd') {
+              Navigator.of(context).push(MaterialPageRoute(builder: (_) => const HdPanel()));
+            } else if (value == 'backup_all') {
               backupAllComicsToIosFiles(App.globalContext!);
             } else if (value == 'clear_backup') {
               showClearIosFilesBackupDialog(App.globalContext!);
             }
           },
           itemBuilder: (context) => [
+            const PopupMenuItem<String>(
+              value: 'hd',
+              child: Text('电脑超分 · HD'),
+            ),
             PopupMenuItem<String>(
               value: 'backup_all',
               child: Text("备份全部到「文件」App".tl),

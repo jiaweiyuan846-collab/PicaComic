@@ -19,6 +19,64 @@ extension PageControllerExtension on PageController{
 }
 
 class ComicReadingPageLogic extends StateController {
+  final hd = HdWindow();
+  bool hdEnabled = false;
+  bool hdClosed = false;
+  AppLifecycleListener? hdLifecycle;
+  bool hdPaused = false;
+  void closeHd() {
+    hdClosed = true;
+    hdLifecycle?.dispose();
+    hd.reset();
+  }
+
+  void toggleHd() {
+    hdLifecycle ??= AppLifecycleListener(
+      onPause: () {
+        hdPaused = true;
+        hd.reset();
+      },
+      onResume: () {
+        hdPaused = false;
+        refreshHd();
+      },
+    );
+    hdEnabled = !hdEnabled;
+    refreshHd();
+    update();
+  }
+
+  void refreshHd() {
+    if (hdClosed || hdPaused || !hdEnabled || isLoading || urls.isEmpty) {
+      hd.reset();
+      return;
+    }
+    final ep = order;
+    final chapter = urls;
+    final book = data.downloadId;
+    unawaited(hd.focus(ep, (index - 1).clamp(0, chapter.length - 1),
+        chapter.length, (i, job) async {
+      final lib = await HdLibrary.local;
+      job.check();
+      Uint8List? bytes;
+      if (data.downloaded && data.checkEpDownloaded(ep)) {
+        final file = await DownloadManager().getImageAsync(book, data.hasEp ? ep : 0, i);
+        if (await file.length() > 24 * mib) throw const HdError('图片过大');
+        bytes = await file.readAsBytes();
+      } else {
+        await for (final result in data.loadImage(ep, i, chapter[i]).timeout(const Duration(seconds: 15))) {
+          job.check();
+          if (result.finished) bytes = result.data ?? await result.getFile().readAsBytes();
+        }
+      }
+      job.check();
+      if (bytes == null) throw const HdError('页面未就绪');
+      return (await lib.page(book, bytes, HdSession.paired?.enhance, job, persist: false)).bytes;
+    }, () {
+      if (!hdClosed && hdEnabled && !isLoading) update();
+    }));
+  }
+
   ///控制页面, 用于非从上至下(连续)阅读方式
   late PageController pageController;
 
@@ -139,6 +197,7 @@ class ComicReadingPageLogic extends StateController {
   ///当前的页面, 0和最后一个为空白页, 用于进行章节跳转
   set index(int value) {
     _index = value;
+    refreshHd();
     for (var element in _indexChangeCallbacks) {
       element(value);
     }

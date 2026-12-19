@@ -386,7 +386,25 @@ extension ToolBar on ComicReadingPage {
                             ),
                           ),
                         ),
-                        //const Spacer(),
+                        if (App.isIOS)
+                          GestureDetector(
+                            onLongPress: () async {
+                              logic.hd.reset();
+                              await Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (_) => const HdPanel()));
+                              logic.refreshHd();
+                            },
+                            child: IconButton(
+                              icon: Icon(logic.hdEnabled ? Icons.hd : Icons.hd_outlined,
+                                  semanticLabel: '切换 HD，长按配对与管理缓存',
+                                  color: logic.hdEnabled ? Theme.of(context).colorScheme.primary : null),
+                              onPressed: () {
+                                logic.toggleHd();
+                                showToast(message: !logic.hdEnabled ? '已切回原图' :
+                                  HdSession.paired == null ? '使用已有高清副本，长按 HD 配对电脑' : '已开启 HD，等待时显示原图');
+                              },
+                            ),
+                          ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
                           child: Tooltip(

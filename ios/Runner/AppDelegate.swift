@@ -1,9 +1,13 @@
 import UIKit
+import VisionKit
+import Vision
+import AVFoundation
 import Flutter
 import flutter_local_notifications
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
+  private var hdScanResult: FlutterResult?
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -49,6 +53,40 @@ import flutter_local_notifications
     let volumeChannel = FlutterEventChannel(name: "com.github.pacalini.pica_comic/volume", binaryMessenger: controller.binaryMessenger)
     volumeChannel.setStreamHandler(VolumeStreamHandler())
 
+    let hd = FlutterMethodChannel(name: "pica/hd", binaryMessenger: controller.binaryMessenger)
+    hd.setMethodCallHandler { [weak self, weak controller] call, result in
+      if call.method == "scan" {
+        guard #available(iOS 16.0, *), let owner = self, let view = controller,
+              DataScannerViewController.isSupported, owner.hdScanResult == nil
+        else { result(nil); return }
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+          DispatchQueue.main.async {
+            guard granted, DataScannerViewController.isAvailable,
+                  view.presentedViewController == nil, owner.hdScanResult == nil
+            else { result(nil); return }
+            let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])])
+            scanner.delegate = owner
+            scanner.title = "扫描电脑上的 Pica HD 配对码"
+            scanner.navigationItem.leftBarButtonItem = UIBarButtonItem(
+              barButtonSystemItem: .cancel, target: owner, action: #selector(AppDelegate.cancelHdScan))
+            let nav = UINavigationController(rootViewController: scanner)
+            nav.modalPresentationStyle = .fullScreen
+            owner.hdScanResult = result
+            view.present(nav, animated: true) {
+              do { try scanner.startScanning() } catch { owner.cancelHdScan() }
+            }
+          }
+        }
+        return
+      }
+      guard call.method == "available" else { result(FlutterMethodNotImplemented); return }
+      do {
+        let attrs = try FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+        result(attrs[.systemFreeSize] as? NSNumber)
+      } catch {
+        result(FlutterError(code: "space", message: "Cannot read free space", details: nil))
+      }
+    }
     GeneratedPluginRegistrant.register(with: self)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -65,5 +103,31 @@ class VolumeStreamHandler: NSObject, FlutterStreamHandler {
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
     eventSink = nil
     return nil
+  }
+}
+@available(iOS 16.0, *)
+extension AppDelegate: DataScannerViewControllerDelegate {
+  @objc func cancelHdScan() { finishHdScan(nil) }
+
+  private func finishHdScan(_ text: String?) {
+    guard let callback = hdScanResult else { return }
+    hdScanResult = nil
+    window?.rootViewController?.dismiss(animated: true) { callback(text) }
+  }
+
+  func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem],
+                   allItems: [RecognizedItem]) {
+    for item in addedItems {
+      if case .barcode(let code) = item, let text = code.payloadStringValue {
+        scanner.stopScanning()
+        finishHdScan(text)
+        return
+      }
+    }
+  }
+
+  func dataScanner(_ scanner: DataScannerViewController,
+                   becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+    cancelHdScan()
   }
 }

@@ -2,6 +2,9 @@ library pica_reader;
 
 import 'dart:async';
 import 'dart:io';
+import '../../hd/client.dart';
+import '../../hd/library.dart';
+import '../../hd/panel.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -224,6 +227,7 @@ class ComicReadingPage extends StatelessWidget {
                 ?.setDarkTheme());
       }
     }, dispose: (logic) {
+      logic.closeHd();
       //清除缓存并减小最大缓存
       BaseImageProvider.clearCache();
       BaseImageProvider.setCacheSizeLimit(50 * 1024 * 1024);
@@ -475,6 +479,7 @@ class ComicReadingPage extends StatelessWidget {
       logic.urls = res.data;
     }
     logic.isLoading = false;
+    logic.refreshHd();
     logic.update();
   }
 

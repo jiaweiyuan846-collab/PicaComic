@@ -394,6 +394,10 @@ extension ImageExt on ComicReadingPage {
   ImageProvider createImageProvider(
       ReadingType type, ComicReadingPageLogic logic, int index, String target) {
 
+    if (logic.hdEnabled && logic.hd.chapter == logic.order) {
+      final enhanced = logic.hd.ready[index];
+      if (enhanced != null) return MemoryImage(enhanced);
+    }
     return logic.data.createImageProvider(logic.order, index, logic.urls[index]);
   }
 
