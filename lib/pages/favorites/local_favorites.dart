@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'main_favorites_page.dart';
+import '../download_warning.dart';
 import 'network_to_local.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/components/components.dart';
@@ -23,6 +24,21 @@ import '../../network/jm_network/jm_network.dart';
 import '../../network/nhentai_network/nhentai_main_network.dart';
 import '../../network/picacg_network/methods.dart';
 import '../../tools/io_tools.dart';
+
+Future<void> downloadFavorites(List<FavoriteItem> comics) async {
+  final context = App.globalContext!;
+  if (!await confirmCrossSource(context, comics.map((c) {
+    try {
+      return (c.type.comicSource.key, c.name);
+    } catch (_) {
+      return (c.type.name, c.name);
+    }
+  }))) return;
+  for (final comic in comics) {
+    comic.addDownload();
+  }
+  showToast(message: "已添加下载任务".tl);
+}
 
 extension LocalFavoritesExt on FavoriteItem {
   void addDownload() {
@@ -506,8 +522,7 @@ class LocalFavoriteTile extends ComicTile {
         DesktopMenuEntry(
           text: "下载".tl,
           onClick: () {
-            comic.addDownload();
-            showToast(message: "已添加下载任务".tl);
+            downloadFavorites([comic]);
           },
         ),
         DesktopMenuEntry(
@@ -593,8 +608,7 @@ class LocalFavoriteTile extends ComicTile {
                       title: Text("下载".tl),
                       onTap: () {
                         App.globalBack();
-                        comic.addDownload();
-                        showToast(message: "已添加下载任务".tl);
+                        downloadFavorites([comic]);
                       },
                     ),
                     ListTile(

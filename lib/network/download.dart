@@ -1,3 +1,6 @@
+import '../library/fingerprint.dart';
+import '../library/recycle.dart';
+import '../library/search.dart';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -41,6 +44,40 @@ class DownloadManager with _DownloadDb implements Listenable {
   factory DownloadManager() => cache ?? (cache = DownloadManager._create());
 
   DownloadManager._create();
+
+  RecycleBin get recycleBin {
+    final root = path!;
+    return RecycleBin(_db!, root, sanitizeFileName,
+        () => path != root || downloading.isNotEmpty || isDownloading);
+  }
+
+  void libraryChanged() {
+    _DownloadDb._cache.clear();
+    _downloadedFileName.clear();
+    notifyListeners();
+  }
+
+  Iterable<BookInput> libraryBooks({int? limit, int offset = 0}) sync* {
+    final rows = _db!.select(
+        'SELECT * FROM download ORDER BY id LIMIT ? OFFSET ?', [limit ?? -1, offset]);
+    for (final row in rows) {
+      try {
+        final comic = _getComicFromJson(row['id'], row['json'],
+            DateTime.fromMillisecondsSinceEpoch(row['time']), row['directory']);
+        if (comic == null) continue;
+        yield (
+          id: row['id'] as String,
+          title: comic.name,
+          source: comic is CustomDownloadedItem ? comic.sourceKey : comic.type.name,
+          language: languageOf([comic.name, ...comic.tags].join(' ')),
+          directory: sanitizeFileName(row['directory']),
+        );
+      } catch (_) {
+        // A malformed record must not block other books or new downloads.
+        continue;
+      }
+    }
+  }
 
   ///下载目录
   String? path;
@@ -193,6 +230,11 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
     _db = sqlite3.open("$path/download.db");
     _createTable();
+    try {
+      recycleBin.recover();
+    } catch (e) {
+      Log.error('IO', 'Recycle recovery failed: $e');
+    }
     for (var entry in oldData.entries) {
       _addToDb(entry.value, entry.key);
     }

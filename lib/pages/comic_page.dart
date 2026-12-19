@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'download_warning.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -675,6 +676,12 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
   void download();
 
+  Future<void> checkedDownload() async {
+    if (await confirmCrossSource(context, [(sourceKey, title ?? '')])) {
+      download();
+    }
+  }
+
   void openFavoritePanel();
 
   ActionFunc? get openComments => null;
@@ -1248,7 +1255,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                   showToast(message: "已收藏".tl);
                 }
               }),
-              if (width >= 500) buildItem("下载".tl, Icons.download, download),
+              if (width >= 500) buildItem("下载".tl, Icons.download, checkedDownload),
               if (onLike != null)
                 buildItem(likeCount ?? "喜欢".tl,
                     isLiked ? Icons.favorite : Icons.favorite_border, onLike!),
@@ -1316,7 +1323,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                 children: [
                   Expanded(
                     child: FilledButton.tonal(
-                      onPressed: download,
+                      onPressed: checkedDownload,
                       child: Text("下载".tl),
                     ),
                   ),

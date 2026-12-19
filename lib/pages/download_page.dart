@@ -1,3 +1,4 @@
+import 'library_check.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -690,6 +691,16 @@ class DownloadPage extends StatelessWidget {
               }
             },
           ),
+        ),
+      if (!logic.selecting && !logic.searchMode)
+        IconButton(
+          tooltip: '本地查重与回收站',
+          icon: const Icon(Icons.find_in_page_outlined),
+          onPressed: () async {
+            await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const LibraryCheck()));
+            if (context.mounted) logic.refresh();
+          },
         ),
       if (!logic.selecting && !logic.searchMode)
         Tooltip(

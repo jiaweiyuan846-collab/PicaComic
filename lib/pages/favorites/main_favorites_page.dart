@@ -9,7 +9,6 @@ import 'package:pica_comic/components/components.dart';
 import "package:pica_comic/foundation/app.dart";
 import "package:pica_comic/foundation/local_favorites.dart";
 import "package:pica_comic/foundation/log.dart";
-import "package:pica_comic/network/download.dart";
 import "package:pica_comic/tools/translations.dart";
 
 import "../../network/net_fav_to_local.dart";
@@ -149,11 +148,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
               Future.delayed(
                 const Duration(milliseconds: 200),
                 () {
-                  var comics = controller.selectedComics;
-                  for (var comic in comics) {
-                    DownloadManager().addFavoriteDownload(comic);
-                  }
-                  showToast(message: "已添加下载任务".tl);
+                  downloadFavorites(controller.selectedComics.toList());
                 },
               );
             },
@@ -653,10 +648,7 @@ mixin class _LocalFavoritesManager {
   }
 
   void addDownload(String folder) {
-    for (var comic in LocalFavoritesManager().getAllComics(folder)) {
-      comic.addDownload();
-    }
-    showToast(message: "已添加下载任务".tl);
+    downloadFavorites(LocalFavoritesManager().getAllComics(folder).toList());
   }
 }
 

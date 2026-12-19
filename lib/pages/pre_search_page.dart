@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'all_search.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
@@ -278,8 +279,13 @@ class PreSearchPage extends StatelessWidget {
               focusNode: _focusNode,
             ),
           ),
-          const SizedBox(
-            height: 8,
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              icon: const Icon(Icons.travel_explore),
+              label: const Text('全部来源搜索'),
+              onPressed: () => context.to(() => AllSearch(controller.text.trim())),
+            ),
           ),
           buildBody(context)
         ],
