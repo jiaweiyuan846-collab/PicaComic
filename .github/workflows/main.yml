@@ -10,13 +10,13 @@ on:
         default: false
 jobs:
   Build_IOS:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           channel: "stable"
-          architecture: x64
+          architecture: arm64
       - run: |
           if [ -d "/Applications/Xcode_16.4.app" ]; then
             sudo xcode-select --switch /Applications/Xcode_16.4.app
