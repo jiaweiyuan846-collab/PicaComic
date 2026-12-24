@@ -25,7 +25,8 @@ import '../../network/nhentai_network/nhentai_main_network.dart';
 import '../../network/picacg_network/methods.dart';
 import '../../tools/io_tools.dart';
 
-Future<void> downloadFavorites(List<FavoriteItem> comics) async {
+/// Returns false if the user cancelled.
+Future<bool> downloadFavorites(List<FavoriteItem> comics) async {
   final context = App.globalContext!;
   if (!await confirmCrossSource(context, comics.map((c) {
     try {
@@ -33,23 +34,34 @@ Future<void> downloadFavorites(List<FavoriteItem> comics) async {
     } catch (_) {
       return (c.type.name, c.name);
     }
-  }))) return;
+  }))) return false;
+  int added = 0;
   for (final comic in comics) {
-    comic.addDownload();
+    if (comic.addDownload()) added++;
   }
-  showToast(message: "已添加下载任务".tl);
+  final skipped = comics.length - added;
+  showToast(
+      message: skipped == 0
+          ? "已添加下载任务".tl
+          : "已添加 @a 个下载任务, 跳过 @b 个已下载或已在队列中的漫画"
+              .tlParams({"a": added.toString(), "b": skipped.toString()}));
+  return true;
 }
 
 extension LocalFavoritesExt on FavoriteItem {
-  void addDownload() {
-    if (DownloadManager().isExists(toDownloadId())) {
-      return;
+  /// Returns false if the comic is downloaded, queued or can't be downloaded.
+  bool addDownload() {
+    final id = toDownloadId();
+    if (DownloadManager().isExists(id) || DownloadManager().isQueued(id)) {
+      return false;
     }
     try {
       DownloadManager().addFavoriteDownload(this);
+      return true;
     } catch (e) {
       log("Failed to add a download.\n Missing comic source config file.",
           "Download", LogLevel.error);
+      return false;
     }
   }
 
@@ -376,6 +388,7 @@ class LocalFavoriteTile extends ComicTile {
         if (DownloadManager().isExists(comic.toDownloadId())) {
           return Image.file(
             DownloadManager().getCover(comic.toDownloadId()),
+            cacheWidth: coverCacheWidth,
             fit: BoxFit.cover,
             height: double.infinity,
             filterQuality: FilterQuality.medium,
@@ -402,6 +415,7 @@ class LocalFavoriteTile extends ComicTile {
                 cache[comic.target] = file.data!;
                 child = Image.file(
                   file.data!,
+                  cacheWidth: coverCacheWidth,
                   fit: BoxFit.cover,
                   height: double.infinity,
                   filterQuality: FilterQuality.medium,
@@ -416,6 +430,7 @@ class LocalFavoriteTile extends ComicTile {
         } else {
           return Image.file(
             cache[comic.target]!,
+            cacheWidth: coverCacheWidth,
             fit: BoxFit.cover,
             height: double.infinity,
             filterQuality: FilterQuality.medium,

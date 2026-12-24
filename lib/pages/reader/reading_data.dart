@@ -25,6 +25,27 @@ abstract class ReadingData {
 
   FavoriteType get favoriteType;
 
+  /// The comic and its chapter shown at [order]. Differs from this object only
+  /// when several comics are read as one series.
+  (ReadingData, int) resolve(int order) => (this, order);
+
+  /// Used to create the reading history if there is none yet.
+  HistoryMixin? historyModel;
+
+  late History? _history = HistoryManager().findSync(id);
+
+  History? get history => _history;
+
+  /// Creates the history when [historyModel] is known.
+  History? ensureHistory() {
+    if (_history == null && historyModel != null) {
+      HistoryManager().addHistory(
+          History.fromModel(model: historyModel!, ep: 0, page: 0));
+      _history = HistoryManager().findSync(id);
+    }
+    return _history;
+  }
+
   bool checkEpDownloaded(int ep) {
     return !hasEp || downloadedEps.contains(ep-1);
   }
@@ -71,6 +92,111 @@ abstract class ReadingData {
   Future<Res<List<String>>> loadEpNetwork(int ep);
 
   Stream<DownloadProgress> loadImageNetwork(int ep, int page, String url);
+}
+
+class SeriesChapter {
+  const SeriesChapter(this.data, this.ep, this.name);
+
+  final ReadingData data;
+
+  /// Chapter of [data], starts from 1.
+  final int ep;
+
+  final String name;
+}
+
+/// Reads separately downloaded comics as the chapters of one series.
+///
+/// Files, history and favorites stay with the comics, therefore a series can
+/// be split again at any time.
+class SeriesReadingData extends ReadingData {
+  SeriesReadingData(this.title, this.chapters)
+      : assert(chapters.isNotEmpty),
+        eps = {for (var (i, c) in chapters.indexed) i.toString(): c.name};
+
+  @override
+  final String title;
+
+  final List<SeriesChapter> chapters;
+
+  @override
+  final Map<String, String> eps;
+
+  SeriesChapter _at(int order) =>
+      chapters[(order - 1).clamp(0, chapters.length - 1)];
+
+  @override
+  (ReadingData, int) resolve(int order) => (_at(order).data, _at(order).ep);
+
+  /// Where to continue: the comic of this series which was read last.
+  (int ep, int page) get resume {
+    History? latest;
+    int index = 0;
+    for (var (i, chapter) in chapters.indexed) {
+      var history = chapter.data.history;
+      if (history == null) continue;
+      if (latest == null || history.time.isAfter(latest.time)) {
+        latest = history;
+        index = i;
+      }
+      if (identical(latest, history) && chapter.ep == history.ep) {
+        index = i;
+      }
+    }
+    if (latest == null) return (1, 0);
+    if (latest.ep == 0 || latest.page == 0) {
+      // No position: the comic was finished or is still at its first page.
+      return identical(chapters[index].data, chapters.last.data)
+          ? (1, 0)
+          : (index + 1, 0);
+    }
+    return (index + 1, latest.page);
+  }
+
+  @override
+  String get id => "series:$title";
+
+  @override
+  String get downloadId => chapters.first.data.downloadId;
+
+  @override
+  ComicType get type => ComicType.other;
+
+  @override
+  String get sourceKey => chapters.first.data.sourceKey;
+
+  @override
+  bool get hasEp => true;
+
+  @override
+  bool get downloaded => true;
+
+  @override
+  FavoriteType get favoriteType => chapters.first.data.favoriteType;
+
+  @override
+  Future<Res<List<String>>> loadEp(int ep) =>
+      _at(ep).data.loadEp(_at(ep).ep);
+
+  @override
+  Stream<DownloadProgress> loadImage(int ep, int page, String url) =>
+      _at(ep).data.loadImage(_at(ep).ep, page, url);
+
+  @override
+  ImageProvider createImageProvider(int ep, int page, String url) =>
+      _at(ep).data.createImageProvider(_at(ep).ep, page, url);
+
+  @override
+  String buildImageKey(int ep, int page, String url) =>
+      _at(ep).data.buildImageKey(_at(ep).ep, page, url);
+
+  @override
+  Future<Res<List<String>>> loadEpNetwork(int ep) =>
+      _at(ep).data.loadEpNetwork(_at(ep).ep);
+
+  @override
+  Stream<DownloadProgress> loadImageNetwork(int ep, int page, String url) =>
+      _at(ep).data.loadImageNetwork(_at(ep).ep, page, url);
 }
 
 class PicacgReadingData extends ReadingData {
@@ -344,9 +470,12 @@ class NhentaiReadingData extends ReadingData {
 }
 
 class CustomReadingData extends ReadingData{
-  CustomReadingData(this.id, this.title, this.source, this.eps);
+  CustomReadingData(this.id, this.title, this.source, this.eps, [this._key]);
 
   final ComicSource? source;
+
+  /// Downloads stay readable after their source was removed.
+  final String? _key;
 
   @override
   String get downloadId => DownloadManager().generateId(sourceKey, id);
@@ -386,15 +515,16 @@ class CustomReadingData extends ReadingData{
   }
 
   @override
-  String get sourceKey => source?.key ?? "";
+  String get sourceKey => source?.key ?? _key ?? "";
 
   @override
   ComicType get type => ComicType.other;
 
   @override
   String buildImageKey(int ep, int page, String url) =>
-      "$sourceKey$id${eps!.keys.elementAtOrNull(ep-1) ?? id}$url";
+      "$sourceKey$id${eps?.keys.elementAtOrNull(ep-1) ?? id}$url";
 
   @override
-  FavoriteType get favoriteType => FavoriteType(source!.intKey);
+  FavoriteType get favoriteType =>
+      FavoriteType(source?.intKey ?? sourceKey.hashCode);
 }

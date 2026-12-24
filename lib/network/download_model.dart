@@ -149,7 +149,10 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       onError?.call();
       _retryTimes = 0;
     } else {
+      var currentKey = _runtimeKey;
       await Future.delayed(Duration(seconds: 2 << _retryTimes));
+      // paused, stopped or restarted while waiting
+      if (currentKey != _runtimeKey) return;
       start();
     }
   }

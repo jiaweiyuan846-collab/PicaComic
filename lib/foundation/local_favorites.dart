@@ -113,7 +113,7 @@ class FavoriteItem {
         ComicType.hitomi => RegExp(r"\d+(?=\.html)").hasMatch(target)
             ? "hitomi${RegExp(r"\d+(?=\.html)").firstMatch(target)?[0]}"
             : target,
-        ComicType.htManga => "ht$target",
+        ComicType.htManga => "Ht$target",
         ComicType.nhentai => "nhentai$target",
         _ => DownloadManager().generateId(type.comicSource.key, target)
       };
@@ -229,6 +229,8 @@ class FavoriteItem {
       return FavoriteItem.fromHtcomic(comic);
     } else if (comic is NhentaiComicBrief) {
       return FavoriteItem.fromNhentai(comic);
+    } else if (comic is HitomiComicBrief) {
+      return FavoriteItem.fromHitomi(comic);
     } else if (comic is CustomComic) {
       return FavoriteItem.custom(comic);
     }

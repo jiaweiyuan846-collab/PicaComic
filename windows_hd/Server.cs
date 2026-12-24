@@ -10,21 +10,28 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace PicaHD;
 
-record Interface(IPAddress Address, IPAddress Mask, string Name)
+record Interface(IPAddress Address, IPAddress Mask, string Name, bool Reachable = true)
 {
-    public override string ToString() => $"{Address}  ·  {Name}";
+    public override string ToString() => $"{Address}  ·  {Name}" + (Reachable ? "" : "  ·  虚拟网卡，手机通常连不上");
     public static bool Private(IPAddress ip) => ip.GetAddressBytes() is
         [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
     public bool Accept(IPAddress ip) => IPAddress.IsLoopback(Address) ? ip.Equals(IPAddress.Loopback) :
         Private(ip) && Address.GetAddressBytes().Zip(ip.GetAddressBytes(), (a, b) => a ^ b)
           .Zip(Mask.GetAddressBytes(), (d, m) => d & m).All(x => x == 0);
+    static readonly string[] VirtualNames = ["Hyper-V", "vEthernet", "Virtual", "VMware", "TAP-", "VPN", "Tunnel", "WSL"];
+    // The first entry is preselected. Virtual switches are private addresses too, but no
+    // phone can reach them. A real adapter has a gateway, which is the home router.
     public static IEnumerable<Interface> Available() =>
         from nic in NetworkInterface.GetAllNetworkInterfaces()
         where nic.OperationalStatus == OperationalStatus.Up &&
             nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211
-        from addr in nic.GetIPProperties().UnicastAddresses
+        let ip = nic.GetIPProperties()
+        let real = !VirtualNames.Any(n => (nic.Name + " " + nic.Description).Contains(n, StringComparison.OrdinalIgnoreCase))
+        let gateway = ip.GatewayAddresses.Any(g => Private(g.Address))
+        from addr in ip.UnicastAddresses
         where Private(addr.Address) && addr.PrefixLength >= 8
-        select new Interface(addr.Address, addr.IPv4Mask, nic.Name);
+        orderby real && gateway descending, real descending
+        select new Interface(addr.Address, addr.IPv4Mask, nic.Name, real);
 }
 
 // One connection per frame. No paths, filenames, model choices or commands on the wire.
@@ -79,7 +86,9 @@ sealed class Server : IDisposable
                 }, ttl.Token);
                 var header = new byte[56];
                 await tls.ReadExactlyAsync(header, ttl.Token);
-                if (!header.AsSpan(0, 4).SequenceEqual("PHD1"u8) ||
+                // PHD2 returns a high quality JPEG, small enough to replace the original page.
+                bool jpeg = header.AsSpan(0, 4).SequenceEqual("PHD2"u8);
+                if (!jpeg && !header.AsSpan(0, 4).SequenceEqual("PHD1"u8) ||
                    !CryptographicOperations.FixedTimeEquals(header.AsSpan(4, 16), secret)) continue;
                 int length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(20));
                 if (length < 0 || length > 24 * 1024 * 1024) continue;
@@ -92,7 +101,7 @@ sealed class Server : IDisposable
                 if (length != 0)
                 {
                     int last = -1;
-                    output = engine.Enhance(input, ttl.Token, p =>
+                    output = engine.Enhance(input, jpeg, ttl.Token, p =>
                     {
                         if (tcp.Client.Poll(0, SelectMode.SelectRead) && tcp.Available == 0) ttl.Cancel();
                         if (p / 5 != last) { status($"正在增强  ·  {p}%"); last = p / 5; }
@@ -104,7 +113,7 @@ sealed class Server : IDisposable
                 SHA256.HashData(output).CopyTo(response, 4);
                 await tls.WriteAsync(response, ttl.Token);
                 if (length != 0) await tls.WriteAsync(output, ttl.Token);
-                status(length == 0 ? "已配对 · 等待页面" : $"已回传 {Engine.SizeOf(output)}  ·  {sw.ElapsedMilliseconds} ms");
+                status(length == 0 ? "已配对 · 等待页面" : $"已回传 {output.Length / 1024} KiB  ·  {sw.ElapsedMilliseconds} ms");
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (Exception e) { status($"请求未完成 · {e.GetType().Name} · 继续等待"); }

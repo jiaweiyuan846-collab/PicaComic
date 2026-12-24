@@ -42,7 +42,7 @@ sealed class Engine : IDisposable
     }
 
     // 18 convolutions have radius 18. Crop a 20-pixel context on all sides.
-    public byte[] Enhance(byte[] png, CancellationToken token, Action<int> progress)
+    public byte[] Enhance(byte[] png, bool jpeg, CancellationToken token, Action<int> progress)
     {
         var (w, h) = SizeOf(png);
         using var stream = new MemoryStream(png, false);
@@ -97,7 +97,14 @@ sealed class Engine : IDisposable
         try { Marshal.Copy(result, 0, data.Scan0, result.Length); }
         finally { dstImage.UnlockBits(data); }
         using var encoded = new MemoryStream();
-        dstImage.Save(encoded, ImageFormat.Png);
+        if (jpeg)
+        {
+            using var quality = new EncoderParameters(1);
+            quality.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
+            using var opaque = dstImage.Clone(new Rectangle(0, 0, 2 * w, 2 * h), PixelFormat.Format24bppRgb);
+            opaque.Save(encoded, ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid), quality);
+        }
+        else dstImage.Save(encoded, ImageFormat.Png);
         return encoded.ToArray();
     }
 }

@@ -19,6 +19,7 @@ import '../network/jm_network/jm_models.dart';
 import '../network/nhentai_network/models.dart';
 import '../network/picacg_network/models.dart';
 import 'comic_page.dart';
+import 'favorites/local_favorites.dart';
 
 class _Version {
   final ComicSource source;
@@ -379,6 +380,12 @@ class _AllSearchState extends State<AllSearch> {
                           onPressed: () => Navigator.pop(sheet, v),
                           child: const Text('进入详情 · 阅读 / 下载'),
                         ),
+                        TextButton(
+                          onPressed: v.downloaded
+                              ? null
+                              : () => downloadFavorites([v.item]),
+                          child: Text(v.downloaded ? '已下载' : '直接下载'),
+                        ),
                       ],
                     ),
                   ],
@@ -516,11 +523,28 @@ class _AllSearchState extends State<AllSearch> {
               ),
             ),
             if (selected.isNotEmpty)
-              Row(
+              Wrap(
+                spacing: 8,
                 children: [
                   TextButton(
                     onPressed: () => setState(selected.clear),
                     child: const Text('取消选择'),
+                  ),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.download),
+                    onPressed: () async {
+                      // One version of every chosen work, by source priority.
+                      final items = [
+                        for (final ids in results)
+                          if (ids.any(selected.contains))
+                            entries[ids.firstWhere(selected.contains)]!.item
+                      ];
+                      if (await downloadFavorites(items) && mounted) {
+                        setState(selected.clear);
+                      }
+                    },
+                    label: Text(
+                        '下载 ${results.where((ids) => ids.any(selected.contains)).length} 本'),
                   ),
                   FilledButton(
                     onPressed: selected.length < 2
@@ -544,7 +568,7 @@ class _AllSearchState extends State<AllSearch> {
                       child: Text(
                         lanes.isEmpty
                             ? '输入关键词，选择来源后搜索'
-                            : '${results.length} 组 · 点击对比，长按选择合并 · 语言据标签推测',
+                            : '${results.length} 组 · 点击对比，长按多选下载或合并 · 语言据标签推测',
                       ),
                     );
                   }

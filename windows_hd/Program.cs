@@ -18,8 +18,9 @@ static class Program
                 using var engine = new Engine(gpu);
                 var image = File.ReadAllBytes(input);
                 var sw = Stopwatch.StartNew();
-                var result = engine.Enhance(image, CancellationToken.None, _ => { });
-                Console.WriteLine($"{Engine.SizeOf(image)} -> {Engine.SizeOf(result)}, {sw.ElapsedMilliseconds} ms");
+                bool jpeg = output.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase);
+                var result = engine.Enhance(image, jpeg, CancellationToken.None, _ => { });
+                Console.WriteLine($"{Engine.SizeOf(image)} x2, {image.Length} -> {result.Length} bytes, {sw.ElapsedMilliseconds} ms");
                 using var dest = File.Open(output, FileMode.CreateNew);
                 dest.Write(result);
                 return 0;
@@ -36,6 +37,7 @@ static class Program
             if (args is ["--devices"])
             {
                 foreach (var pair in devices) Console.WriteLine(pair);
+                foreach (var nic in Interface.Available()) Console.WriteLine($"{nic.Address} {nic.Reachable}");
                 return 0;
             }
             if (args is ["--loopback", var number])

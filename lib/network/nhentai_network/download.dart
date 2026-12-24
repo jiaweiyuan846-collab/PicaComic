@@ -17,7 +17,7 @@ class NhentaiDownloadedComic extends DownloadedItem {
 
   final String title;
 
-  final double? size;
+  double? size;
 
   final String cover;
 
@@ -44,7 +44,13 @@ class NhentaiDownloadedComic extends DownloadedItem {
 
   @override
   Map<String, dynamic> toJson() =>
-      {'comicID': comicID, 'title': title, 'size': size, 'cover': cover};
+      {
+        'comicID': comicID,
+        'title': title,
+        'size': size,
+        'cover': cover,
+        'tags': tags,
+      };
 
   NhentaiDownloadedComic.fromJson(Map<String, dynamic> json)
       : comicID = json["comicID"],
@@ -54,7 +60,7 @@ class NhentaiDownloadedComic extends DownloadedItem {
         cover = json["cover"];
 
   @override
-  set comicSize(double? value) {}
+  set comicSize(double? value) => size = value;
 
   @override
   List<String> tags;

@@ -326,7 +326,7 @@ class HistoryManager {
       """, [newItem.target]);
     }
     saveData();
-    updateCache();
+    _cachedHistory?[newItem.target] = true;
   }
 
   ///退出阅读器时调用此函数, 修改阅读位置
@@ -370,7 +370,7 @@ class HistoryManager {
   void updateCache() {
     _cachedHistory = {};
     var res = _db.select("""
-        select * from history;
+        select target from history;
       """);
     for (var element in res) {
       _cachedHistory![element["target"] as String] = true;

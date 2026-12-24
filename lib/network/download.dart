@@ -1,11 +1,12 @@
 import '../library/fingerprint.dart';
 import '../library/recycle.dart';
 import '../library/search.dart';
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' hide Row;
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -165,8 +166,12 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
 
     _runInit = false;
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    await _writing;
     _db!.dispose();
     downloading.clear();
+    libraryChanged();
     await init();
     return "ok";
   }
@@ -181,8 +186,14 @@ class DownloadManager with _DownloadDb implements Listenable {
       try {
         var json = const JsonDecoder().convert(file.readAsStringSync());
         for (var item in json["downloading"]) {
-          downloading.add(
-              downloadingItemFromMap(item, _onFinish, _onError, _saveInfo));
+          try {
+            downloading.add(
+                downloadingItemFromMap(item, _onFinish, _onError, _saveInfo));
+          } catch (e, s) {
+            // 单个任务损坏或其漫画源已移除时, 保留其它任务
+            LogManager.addLog(LogLevel.error, "IO",
+                "Failed to restore a download task\n$e\n$s");
+          }
         }
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "IO",
@@ -242,6 +253,8 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   void dispose() {
     _runInit = false;
+    _saveTimer?.cancel();
+    _saveTimer = null;
     downloading.forEach((e) => e.stop());
     downloading.clear();
     _db?.dispose();
@@ -257,16 +270,49 @@ class DownloadManager with _DownloadDb implements Listenable {
     await _initDb();
   }
 
+  Timer? _saveTimer;
+
+  Future<void> _writing = Future.value();
+
+  bool _writeQueued = false;
+
   ///储存当前的下载队列信息, 每完成一张图片的下载调用一次
-  Future<void> _saveInfo() async {
+  ///
+  /// 编码整个队列(包含所有图片链接)的开销很大, 因此进度更新最多每秒写入一次.
+  /// 队列本身发生变化时应当使用[flush]立即写入. 丢失一秒内的进度只会重新下载几张图片.
+  Future<void> _saveInfo({bool flush = false}) async {
     notifyListeners();
-    var data = <String, dynamic>{};
-    data["downloading"] = <Map<String, dynamic>>[];
-    for (var item in downloading) {
-      data["downloading"].add(item.toMap());
+    if (!flush) {
+      _saveTimer ??= Timer(const Duration(seconds: 1), () {
+        _saveTimer = null;
+        _writeInfo();
+      });
+      return;
     }
-    var file = File("$path${pathSep}newDownload.json");
-    await file.writeAsString(const JsonEncoder().convert(data));
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    await _writeInfo();
+  }
+
+  /// 依次写入, 并且先写入临时文件, 避免中断后留下损坏的队列
+  Future<void> _writeInfo() {
+    // 批量添加任务时, 尚未开始的写入会包含之后的变化
+    if (_writeQueued) return _writing;
+    _writeQueued = true;
+    return _writing = _writing.then((_) async {
+      _writeQueued = false;
+      try {
+        var data = const JsonEncoder().convert({
+          "downloading": [for (var item in downloading) item.toMap()]
+        });
+        var temp = File("$path${pathSep}newDownload.json.tmp");
+        await temp.writeAsString(data, flush: true);
+        await temp.rename("$path${pathSep}newDownload.json");
+      } catch (e, s) {
+        LogManager.addLog(
+            LogLevel.error, "IO", "Failed to save download queue\n$e\n$s");
+      }
+    });
   }
 
   /// move comic to first
@@ -281,9 +327,9 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   String generateId(String source, String id) {
-    var comicSource = ComicSource.find(source)!;
-    if (comicSource.matchBriefIdReg != null) {
-      id = RegExp(comicSource.matchBriefIdReg!).firstMatch(id)!.group(1)!;
+    var comicSource = ComicSource.find(source);
+    if (comicSource?.matchBriefIdReg != null) {
+      id = RegExp(comicSource!.matchBriefIdReg!).firstMatch(id)!.group(1)!;
     }
     id = "$source-$id";
     return id;
@@ -293,8 +339,8 @@ class DownloadManager with _DownloadDb implements Listenable {
   void _onFinish() async {
     var task = downloading.removeFirst();
     _addToDb(await task.toDownloadedItem(), task.directory!);
-    await _saveInfo();
-    StateController.findOrNull<DownloadPageLogic>()?.refresh();
+    await _saveInfo(flush: true);
+    StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
       //清除已完成的任务, 开始下一个任务
       downloading.first.start();
@@ -351,7 +397,23 @@ class DownloadManager with _DownloadDb implements Listenable {
     } else {
       downloading.first.start();
     }
-    _saveInfo();
+    _saveInfo(flush: true);
+  }
+
+  /// 是否已在下载队列中
+  bool isQueued(String id) => downloading.any((e) => e.id == id);
+
+  /// 高清版本已覆盖原图, 重新统计大小并丢弃旧图片的缓存
+  Future<void> pagesReplaced(Iterable<String> ids) async {
+    for (var id in ids) {
+      var comic = _getComicWithDb(id);
+      if (comic == null) continue;
+      comic.comicSize = await getFolderSize(
+          Directory("$path/${getDirectory(id)}"));
+      _addToDb(comic, comic.directory!, comic.time);
+    }
+    PaintingBinding.instance.imageCache.clear();
+    libraryChanged();
   }
 
   Future<DownloadedItem?> getComicOrNull(String id) async {
@@ -361,18 +423,17 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///删除已下载的漫画
   Future<void> delete(List<String> ids) async {
     for (var id in ids) {
-      _deleteFromDb(id);
+      // 必须在删除记录前获取目录, 否则文件会残留
       var comic = Directory("$path/${getDirectory(id)}");
+      _deleteFromDb(id);
+      _DownloadDb._cache.remove(id);
       try {
-        comic.delete(recursive: true);
-      } catch (e) {
-        if (e is PathNotFoundException) {
-          //忽略
-        } else {
-          rethrow;
-        }
+        await comic.delete(recursive: true);
+      } on PathNotFoundException {
+        //忽略
       }
     }
+    _downloadedFileName.clear();
   }
 
   /// return error message when error, or null if success.
@@ -388,7 +449,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       var size = Directory("$path/${getDirectory(comic.id)}").getMBSizeSync();
       comic.downloadedEps.remove(ep);
       comic.comicSize = size;
-      _addToDb(comic, comic.directory ?? getDirectory(comic.id));
+      _addToDb(comic, comic.directory ?? getDirectory(comic.id), comic.time);
       return null;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "IO", "$e/n$s");
@@ -497,15 +558,20 @@ DownloadingItem downloadingItemFromMap(
 }
 
 extension AddDownloadExt on DownloadManager {
+  void _startQueue() {
+    _saveInfo(flush: true);
+    if (!isDownloading) {
+      _error = false;
+      downloading.first.start();
+      isDownloading = true;
+    }
+  }
+
   ///添加哔咔漫画下载
   void addPicDownload(ComicItem comic, List<int> downloadEps) {
     downloading.addLast(PicDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, comic.id));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   ///添加E-Hentai下载
@@ -513,22 +579,14 @@ extension AddDownloadExt on DownloadManager {
     final id = getGalleryId(gallery.link);
     downloading.addLast(
         EhDownloadingItem(gallery, _onFinish, _onError, _saveInfo, id, type));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   ///添加禁漫下载
   void addJmDownload(JmComicInfo comic, List<int> downloadEps) {
     downloading.addLast(JmDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, "jm${comic.id}"));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   ///添加Hitomi下载
@@ -536,11 +594,7 @@ extension AddDownloadExt on DownloadManager {
     final id = "hitomi${comic.id}";
     downloading.addLast(HitomiDownloadingItem(
         comic, cover, link, _onFinish, _onError, _saveInfo, id));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   ///添加绅士漫画下载
@@ -548,33 +602,21 @@ extension AddDownloadExt on DownloadManager {
     final id = "Ht${comic.id}";
     downloading
         .addLast(DownloadingHtComic(comic, _onFinish, _onError, _saveInfo, id));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   void addNhentaiDownload(NhentaiComic comic) {
     final id = "nhentai${comic.id}";
     downloading.addLast(
         NhentaiDownloadingItem(comic, _onFinish, _onError, _saveInfo, id));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   void addCustomDownload(ComicInfoData comic, List<int> downloadEps) {
     var id = generateId(comic.sourceKey, comic.comicId);
     downloading.addLast(CustomDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, id));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 
   void addFavoriteDownload(FavoriteItem comic) {
@@ -589,11 +631,7 @@ extension AddDownloadExt on DownloadManager {
     };
     downloading.addLast(
         FavoriteDownloading(comic, _onFinish, _onError, _saveInfo, id));
-    _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    _startQueue();
   }
 }
 
@@ -640,7 +678,43 @@ abstract mixin class _DownloadDb {
         json text
       )
     ''');
+    // 用户手动指定的系列, name为空表示不参与自动合并
+    _db!.execute('''
+      create table if not exists download_series (
+        id text primary key,
+        name text not null
+      )
+    ''');
+    // 已替换为高清版本的图片的sha256
+    _db!.execute('''
+      create table if not exists hd_page (
+        digest text primary key
+      ) without rowid
+    ''');
   }
+
+  Map<String, String> get seriesNames => {
+        for (var row in _db!.select('select id, name from download_series'))
+          row['id'] as String: row['name'] as String
+      };
+
+  /// [name]为null时恢复自动识别, 为空字符串时保持独立
+  void setSeries(Iterable<String> ids, String? name) {
+    for (var id in ids) {
+      if (name == null) {
+        _db!.execute('delete from download_series where id = ?', [id]);
+      } else {
+        _db!.execute(
+            'insert or replace into download_series values (?, ?)', [id, name]);
+      }
+    }
+  }
+
+  bool isHdPage(String digest) => _db!.select(
+      'select 1 from hd_page where digest = ?', [digest]).isNotEmpty;
+
+  void markHdPage(String digest) =>
+      _db!.execute('insert or ignore into hd_page values (?)', [digest]);
 
   void _addToDb(DownloadedItem item, String directory, [DateTime? time]) {
     _db!.execute('''
@@ -670,6 +744,7 @@ abstract mixin class _DownloadDb {
       delete from download
       where id = ?
     ''', [id]);
+    setSeries([id], null);
   }
 
   DownloadedItem? _getComicWithDb(String id) {
@@ -701,16 +776,31 @@ abstract mixin class _DownloadDb {
       select * from download
       order by $order $direction
     ''');
-    return result
-        .map(
-          (e) => _getComicFromJson(
-            e['id'],
-            e['json'],
-            DateTime.fromMillisecondsSinceEpoch(e['time']),
-            e['directory']
-          )!,
-        )
-        .toList();
+    return result.map(_fromRow).whereType<DownloadedItem>().toList();
+  }
+
+  /// 损坏的记录返回null, 避免影响其它漫画
+  static DownloadedItem? _fromRow(Row e) => _getComicFromJson(e['id'],
+      e['json'], DateTime.fromMillisecondsSinceEpoch(e['time']), e['directory']);
+
+  /// 与[getAll]相同, 但解析大量记录时会定期让出主线程, 避免界面卡顿
+  Future<List<DownloadedItem>> loadAll(
+      [String order = 'time', String direction = 'desc']) async {
+    var rows = _db!.select('''
+      select * from download
+      order by $order $direction
+    ''');
+    var res = <DownloadedItem>[];
+    var watch = Stopwatch()..start();
+    for (var row in rows) {
+      var comic = _fromRow(row);
+      if (comic != null) res.add(comic);
+      if (watch.elapsedMilliseconds > 6) {
+        await Future.delayed(Duration.zero);
+        watch.reset();
+      }
+    }
+    return res;
   }
 
   static final _cache = <String, String>{};
@@ -724,7 +814,7 @@ abstract mixin class _DownloadDb {
     ''', [id]);
       directory = result.first['directory'];
       directory = _findAccurateDirectory(directory!);
-      if(_cache.length > 50) {
+      if(_cache.length > 2000) {
         _cache.remove(_cache.keys.first);
       }
       _cache[id] = directory;

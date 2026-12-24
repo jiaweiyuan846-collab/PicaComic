@@ -13,6 +13,8 @@ import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/tags_translation.dart';
 import 'package:pica_comic/tools/translations.dart';
 
+import 'download_selection.dart';
+
 class _SearchPageComicList extends ComicsPage<BaseComic> {
   const _SearchPageComicList({
     super.key,
@@ -20,11 +22,34 @@ class _SearchPageComicList extends ComicsPage<BaseComic> {
     required this.options,
     required this.header,
     required this.sourceKey,
+    required this.selection,
   });
 
   final String keyword;
 
   final List<String> options;
+
+  final DownloadSelection selection;
+
+  /// The comics shown at the moment.
+  static List<BaseComic> shown(String sourceKey, String keyword) {
+    final logic = StateController.findOrNull<ComicsPageLogic<BaseComic>>(
+        tag: tagOf(sourceKey, keyword));
+    return (appdata.settings[25] == "0"
+            ? logic?.comics
+            : logic?.dividedComics?[logic.current]) ??
+        const [];
+  }
+
+  static String tagOf(String sourceKey, String keyword) =>
+      "$sourceKey search page with $keyword";
+
+  @override
+  Widget buildItem(BuildContext context, BaseComic item) => SelectableComic(
+        selection: selection,
+        comic: item,
+        child: super.buildItem(context, item),
+      );
 
   @override
   final String sourceKey;
@@ -39,7 +64,7 @@ class _SearchPageComicList extends ComicsPage<BaseComic> {
   }
 
   @override
-  String? get tag => "$sourceKey search page with $keyword";
+  String? get tag => tagOf(sourceKey, keyword);
 
   @override
   String? get title => null;
@@ -104,7 +129,9 @@ class _SearchResultPage extends StatefulWidget {
 
 class _SearchResultPageState extends State<_SearchResultPage> {
   var controller = TextEditingController();
-  bool _showFab = true;
+  final _showFab = ValueNotifier(true);
+  final selection = DownloadSelection();
+  String? _listKey;
   late String keyword = widget.keyword;
 
   OverlayEntry? get suggestionOverlay => suggestionsController.entry;
@@ -132,6 +159,8 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     if (suggestionOverlay != null) {
       suggestionsController.remove();
     }
+    _showFab.dispose();
+    selection.dispose();
     super.dispose();
   }
 
@@ -197,19 +226,37 @@ class _SearchResultPageState extends State<_SearchResultPage> {
         ],
       );
     }
+    trailing = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [SelectionButton(selection), trailing],
+    );
+
+    final listKey = keyword + options.toString() + sourceKey;
+    if (_listKey != listKey) {
+      _listKey = listKey;
+      selection.reset();
+    }
 
     return Scaffold(
-      floatingActionButton: _showFab
-          ? FloatingActionButton(
-              child: const Icon(Icons.search),
-              onPressed: () {
-                var s = controller.text;
-                setState(() {
-                  keyword = s;
-                });
-              },
-            )
-          : null,
+      bottomNavigationBar: SelectionBar(
+        selection,
+        comics: () => _SearchPageComicList.shown(sourceKey, keyword),
+      ),
+      floatingActionButton: ListenableBuilder(
+        listenable: Listenable.merge([_showFab, selection]),
+        builder: (context, child) => _showFab.value && !selection.active
+            ? child!
+            : const SizedBox(),
+        child: FloatingActionButton(
+          child: const Icon(Icons.search),
+          onPressed: () {
+            var s = controller.text;
+            setState(() {
+              keyword = s;
+            });
+          },
+        ),
+      ),
       body: NotificationListener<ScrollUpdateNotification>(
         onNotification: (notification) {
           if (suggestionsController.entry != null) {
@@ -218,22 +265,20 @@ class _SearchResultPageState extends State<_SearchResultPage> {
           final ScrollDirection direction = notification.scrollDelta! < 0
               ? ScrollDirection.forward
               : ScrollDirection.reverse;
-          var showFab = _showFab;
-          if (direction == ScrollDirection.reverse) {
-            _showFab = false;
-          } else if (direction == ScrollDirection.forward) {
-            _showFab = true;
-          }
-          if (_showFab == showFab) return true;
-          setState(() {});
+          final showFab = direction == ScrollDirection.forward;
+          if (_showFab.value == showFab) return true;
+          _showFab.value = showFab;
+          // Rebuilding the whole list is only needed to pin the search bar.
+          if (SmoothScrollProvider.isMouseScroll) setState(() {});
           return false;
         },
         child: _SearchPageComicList(
           keyword: keyword,
           sourceKey: sourceKey,
-          key: Key(keyword + options.toString() + sourceKey),
+          key: Key(listKey),
+          selection: selection,
           header: SliverPersistentHeader(
-            pinned: _showFab && SmoothScrollProvider.isMouseScroll,
+            pinned: _showFab.value && SmoothScrollProvider.isMouseScroll,
             floating: !SmoothScrollProvider.isMouseScroll,
             delegate: _SliverAppBarDelegate(
               minHeight: 60,

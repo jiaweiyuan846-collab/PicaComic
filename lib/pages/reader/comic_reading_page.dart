@@ -71,7 +71,8 @@ class ComicReadingPage extends StatelessWidget {
 
   final ReadingData readingData;
 
-  late final History? history = HistoryManager().findSync(readingData.id);
+  History? get history =>
+      readingData is SeriesReadingData ? null : readingData.history;
 
   final int initialPage;
 
@@ -169,7 +170,30 @@ class ComicReadingPage extends StatelessWidget {
             StateController.find<ComicReadingPageLogic>(), false)));
   }
 
+  /// Each comic of a series keeps its own history.
+  void _updateSeriesHistory(ComicReadingPageLogic logic, bool updateMePage) {
+    // The chapter is still loading, or failed to load.
+    if (logic.urls.isEmpty) return;
+    final (data, ep) = readingData.resolve(logic.order);
+    final history = data.ensureHistory();
+    if (history == null) return;
+    history.ep = ep;
+    history.page = logic.index.clamp(1, logic.length);
+    history.maxPage = logic.length;
+    if (logic.order == readingData.eps!.length &&
+        logic.index >= logic.length) {
+      history.ep = 0;
+      history.page = 0;
+    }
+    HistoryManager().saveReadHistory(history, updateMePage);
+  }
+
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
+    if (readingData is SeriesReadingData) {
+      _updateSeriesHistory(logic!, updateMePage);
+      return;
+    }
+    if (history == null) return;
     if (readingData.hasEp) {
       if (logic!.order == 1 && logic.index == 1) {
         history?.ep = 0;
@@ -244,11 +268,10 @@ class ComicReadingPage extends StatelessWidget {
       ComicImage.clear();
       StateController.remove<ComicReadingPageLogic>();
       // 更新本地收藏
-      LocalFavoritesManager().onReadEnd(readingData.favoriteId, readingData.favoriteType);
+      final (current, _) = readingData.resolve(logic.order);
+      LocalFavoritesManager().onReadEnd(current.favoriteId, current.favoriteType);
       // 保存历史记录
-      if (history != null) {
-        _updateHistory(logic, true);
-      }
+      _updateHistory(logic, true);
       // 退出全屏
       if (logic.isFullScreen) {
         logic.fullscreen();
@@ -258,7 +281,7 @@ class ComicReadingPage extends StatelessWidget {
       }
       // 更新漫画详情页面
       Future.microtask(() {
-        if (BaseComicPage.tagsStack.isNotEmpty) {
+        if (history != null && BaseComicPage.tagsStack.isNotEmpty) {
           BaseComicPage.tagsStack.last.updateHistory(history);
         }
       });
@@ -285,7 +308,8 @@ class ComicReadingPage extends StatelessWidget {
           floatingActionButton: buildEpChangeButton(logic),
           body: StateBuilder<ComicReadingPageLogic>(builder: (logic) {
             if (logic.isLoading) {
-              history?.readEpisode.add(logic.order);
+              final (data, ep) = readingData.resolve(logic.order);
+              data.ensureHistory()?.readEpisode.add(ep);
               loadInfo(logic);
               return const Center(
                 child: CircularProgressIndicator(),
@@ -472,7 +496,16 @@ class ComicReadingPage extends StatelessWidget {
 
   void loadInfo(ComicReadingPageLogic logic) async {
     logic.urls = [];
-    var res = await readingData.loadEp(logic.order);
+    final order = logic.order;
+    Res<List<String>> res;
+    try {
+      res = await readingData.loadEp(order);
+    } catch (e) {
+      // e.g. the downloaded chapter was deleted
+      res = Res(null, errorMessage: e.toString());
+    }
+    // Another chapter was opened while this one was loading.
+    if (order != logic.order) return;
     if (res.error) {
       logic.errorMessage = res.errorMessage;
     } else {

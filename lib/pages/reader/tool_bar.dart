@@ -116,47 +116,49 @@ extension ToolBar on ComicReadingPage {
                         icon: const Icon(Icons.favorite_outline),
                         onPressed: () async {
                           try {
+                            // 系列阅读时, 收藏属于当前章节所在的漫画
+                            final (data, ep) = readingData.resolve(logic.order);
                             final id =
-                                "${logic.data.sourceKey}-${logic.data.id}";
+                                "${data.sourceKey}-${data.id}";
                             var image = await _persistentCurrentImage();
                             if (image != null) {
                               image = image.split("/").last;
                               var otherInfo = <String, dynamic>{};
-                              if (logic.data.type == ReadingType.ehentai) {
+                              if (data.type == ReadingType.ehentai) {
                                 otherInfo["gallery"] =
-                                    (logic.data as EhReadingData)
+                                    (data as EhReadingData)
                                         .gallery
                                         .toJson();
-                              } else if (logic.data.type ==
+                              } else if (data.type ==
                                   ReadingType.hitomi) {
                                 otherInfo["hitomi"] =
-                                    (readingData as HitomiReadingData)
+                                    (data as HitomiReadingData)
                                         .images
                                         .map((e) => e.toMap())
                                         .toList();
-                                otherInfo["galleryId"] = readingData.id;
-                              } else if (logic.data.type == ReadingType.jm) {
+                                otherInfo["galleryId"] = data.id;
+                              } else if (data.type == ReadingType.jm) {
                                 otherInfo["jmEpNames"] =
-                                    readingData.eps!.values.toList();
-                                otherInfo["epsId"] = readingData.eps!.keys
-                                    .elementAt(logic.order - 1);
-                                otherInfo["bookId"] = readingData.id;
+                                    data.eps!.values.toList();
+                                otherInfo["epsId"] = data.eps!.keys
+                                    .elementAt(ep - 1);
+                                otherInfo["bookId"] = data.id;
                               }
-                              if (logic.data.type != ComicType.other) {
+                              if (data.type != ComicType.other) {
                                 otherInfo["eps"] =
-                                    readingData.eps?.keys.toList() ?? [];
+                                    data.eps?.keys.toList() ?? [];
                               } else {
-                                otherInfo["eps"] = readingData.eps;
+                                otherInfo["eps"] = data.eps;
                               }
                               otherInfo["url"] = logic.urls[logic.index - 1];
                               var favorite = ImageFavorite(
                                   id,
                                   image,
-                                  readingData.title,
-                                  logic.order,
+                                  data.title,
+                                  ep,
                                   logic.index,
                                   otherInfo);
-                              if (!ImageFavoriteManager.exist(id, logic.order, logic.index)) {
+                              if (!ImageFavoriteManager.exist(id, ep, logic.index)) {
                                 ImageFavoriteManager.add(favorite);
                                 showToast(message: "已添加至图片收藏".tl);
                               } else {

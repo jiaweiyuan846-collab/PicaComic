@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -62,6 +63,7 @@ class ImageManager {
     await wait(url);
     loadingItems[url] = DownloadProgress(0, 1, url, "");
     CachingFile? caching;
+    bool limited = false;
 
     try {
       final key = url;
@@ -86,15 +88,11 @@ class ImageManager {
         realUrl = url.replaceFirst("s.exhentai.org", "ehgt.org");
       }
       if (realUrl.contains("ehgt.org")) {
-        if (ehgtLoading < 3) {
-          ehgtLoading++;
-          await Future.delayed(const Duration(milliseconds: 10));
-        } else {
-          while (ehgtLoading > 2) {
-            await Future.delayed(const Duration(milliseconds: 200));
-          }
-          ehgtLoading++;
+        while (ehgtLoading > 2) {
+          await Future.delayed(const Duration(milliseconds: 50));
         }
+        ehgtLoading++;
+        limited = true;
       }
       var dioRes = await dio.get<ResponseBody>(realUrl,
           options:
@@ -102,7 +100,7 @@ class ImageManager {
       if (dioRes.data == null) {
         throw Exception("Empty Data");
       }
-      List<int> imageData = [];
+      var imageData = BytesBuilder(copy: false);
       int? expectedBytes;
       try {
         expectedBytes =
@@ -111,7 +109,7 @@ class ImageManager {
         //忽略
       }
       await for (var res in dioRes.data!.stream) {
-        imageData.addAll(res);
+        imageData.add(res);
         await cachingFile.writeBytes(res);
         var progress = DownloadProgress(imageData.length,
             (expectedBytes ?? imageData.length + 1), url, savePath);
@@ -121,12 +119,13 @@ class ImageManager {
       await cachingFile.close();
       var ext = getExt(dioRes);
       CacheManager().setType(key, ext);
+      var result = imageData.takeBytes();
       yield DownloadProgress(
-        imageData.length,
-        imageData.length,
+        result.length,
+        result.length,
         url,
         savePath,
-        Uint8List.fromList(imageData),
+        result,
         ext,
       );
     } catch (e, s) {
@@ -140,7 +139,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
-      if (url.contains("ehgt.org") || url.contains("s.exhentai.org")) {
+      if (limited) {
         ehgtLoading--;
       }
       loadingItems.remove(url);
@@ -246,7 +245,7 @@ class ImageManager {
       var imgKey = readerLink.split('/')[4];
 
       int totalBytes = 0;
-      List<int> data = [];
+      var data = BytesBuilder(copy: false);
 
       if (gallery.auth?["mpvKey"] != null) {
         Future<(String image, String nl)> getImageFromApi([String? nl]) async {
@@ -392,7 +391,7 @@ class ImageManager {
             await for (var b in stream) {
               await cachingFile.writeBytes(b);
               currentBytes += b.length;
-              data.addAll(b);
+              data.add(b);
               var progress = DownloadProgress(
                 currentBytes,
                 expectedBytes + 1,
@@ -426,14 +425,15 @@ class ImageManager {
       }
 
       await cachingFile.close();
-      var ext = detectFileType(data).ext.replaceFirst(('.'), '');
+      var result = data.takeBytes();
+      var ext = detectFileType(result).ext.replaceFirst(('.'), '');
       CacheManager().setType(key, ext);
       yield DownloadProgress(
         totalBytes,
         totalBytes,
         cacheKey,
         savePath,
-        Uint8List.fromList(data),
+        result,
         ext,
       );
     } catch (e, s) {
@@ -503,9 +503,9 @@ class ImageManager {
         }
       }
       var currentBytes = 0;
-      var data = <int>[];
+      var data = BytesBuilder(copy: false);
       await for (var b in stream) {
-        data.addAll(b);
+        data.add(b);
         await cachingFile.writeBytes(b);
         currentBytes += b.length;
         var progress = DownloadProgress(
@@ -517,7 +517,7 @@ class ImageManager {
       var ext = getExt(res);
       CacheManager().setType(key, ext);
       yield DownloadProgress(currentBytes, currentBytes, url, savePath,
-          Uint8List.fromList(data), ext);
+          data.takeBytes(), ext);
     } catch (e) {
       caching?.cancel();
       if (e is DioException && e.type == DioExceptionType.badResponse) {
@@ -559,7 +559,7 @@ class ImageManager {
 
       var dio = logDio();
 
-      var bytes = <int>[];
+      var received = BytesBuilder(copy: false);
       String? ext;
       try {
         var res = await dio.get<ResponseBody>(
@@ -573,16 +573,18 @@ class ImageManager {
         var stream = res.data!.stream;
         await for (var b in stream) {
           //不直接写入文件, 因为需要对图片进行重组, 处理完成后再写入
-          bytes.addAll(b);
+          received.add(b);
           //构建虚假的进度条, 因为无法获取jm文件大小
-          var total = max(1 << 20, bytes.length + 1);
-          var progress = DownloadProgress(bytes.length, total, url, savePath);
+          var total = max(1 << 20, received.length + 1);
+          var progress =
+              DownloadProgress(received.length, total, url, savePath);
           yield progress;
           loadingItems[urlWithoutParam] = progress;
         }
       } catch (e) {
         rethrow;
       }
+      var bytes = received.takeBytes();
       var progress = DownloadProgress(
         bytes.length,
         (bytes.length / 0.75).toInt(),
@@ -593,7 +595,7 @@ class ImageManager {
       loadingItems[urlWithoutParam] = progress;
       if (url.split('.').last != "gif") {
         bytes = await startRecombineAndWriteImage(
-            Uint8List.fromList(bytes), epsId, scrambleId, bookId, savePath);
+            bytes, epsId, scrambleId, bookId, savePath);
       }
       await cachingFile.writeBytes(bytes);
       await cachingFile.close();
@@ -603,7 +605,7 @@ class ImageManager {
         bytes.length,
         url,
         savePath,
-        Uint8List.fromList(bytes),
+        bytes,
         ext,
       );
       yield progress;
@@ -658,7 +660,7 @@ class ImageManager {
               headers: config['headers'] ?? {'user-agent': webUA},
               responseType: ResponseType.stream));
 
-      List<int> imageData = [];
+      var imageData = BytesBuilder(copy: false);
 
       int? expectedBytes = res.data!.contentLength;
       if (expectedBytes == -1) {
@@ -671,7 +673,7 @@ class ImageManager {
         if (!shouldModifyData) {
           await caching.writeBytes(data);
         }
-        imageData.addAll(data);
+        imageData.add(data);
         var progress = DownloadProgress(
           imageData.length,
           (expectedBytes ?? imageData.length + 1),
@@ -686,8 +688,7 @@ class ImageManager {
 
       if (shouldModifyData) {
         var data = (config['onResponse']
-            as JSInvokable)(Uint8List.fromList(imageData));
-        imageData.clear();
+            as JSInvokable)(imageData.takeBytes());
         if (data is! Uint8List) {
           throw "Invalid Config: onImageLoad.onResponse return invalid type\n"
               "Expected: Uint8List(ArrayBuffer)\n"
@@ -706,7 +707,7 @@ class ImageManager {
         length,
         url,
         savePath,
-        result ?? Uint8List.fromList(imageData),
+        result ?? imageData.takeBytes(),
         ext,
       );
     } catch (e) {
@@ -723,17 +724,16 @@ class ImageManager {
     }
   }
 
-  Future<void> wait(String cacheKey) {
-    int timeout = 50;
-    return Future.doWhile(() async {
-      await Future.delayed(const Duration(milliseconds: 300));
-      timeout--;
-      if (timeout == 0) {
-        loadingItems.remove(cacheKey);
-        return false;
-      }
-      return loadingItems[cacheKey] != null;
-    });
+  /// Wait until no other request is loading [cacheKey], then reserve it.
+  ///
+  /// The caller must remove the key from [loadingItems] when it is done.
+  Future<void> wait(String cacheKey) async {
+    // about 15 seconds
+    for (int i = 0; i < 150 && loadingItems[cacheKey] != null; i++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    // Reserved without a gap, otherwise two waiting requests would both start.
+    loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
   }
 
   Stream<DownloadProgress> getCustomThumbnail(
@@ -775,7 +775,7 @@ class ImageManager {
               headers: config['headers'] ?? {'user-agent': webUA},
               responseType: ResponseType.stream));
 
-      List<int> imageData = [];
+      var imageData = BytesBuilder(copy: false);
 
       int? expectedBytes = res.data!.contentLength;
       if (expectedBytes == -1) {
@@ -788,7 +788,7 @@ class ImageManager {
         if (!shouldModifyData) {
           await caching.writeBytes(data);
         }
-        imageData.addAll(data);
+        imageData.add(data);
         var progress = DownloadProgress(imageData.length,
             expectedBytes ?? (imageData.length + 1), url, savePath);
         yield progress;
@@ -799,8 +799,7 @@ class ImageManager {
 
       if (shouldModifyData) {
         var data = (config['onResponse']
-            as JSInvokable)(Uint8List.fromList(imageData));
-        imageData.clear();
+            as JSInvokable)(imageData.takeBytes());
         if (data is! Uint8List) {
           throw "Invalid Config: onImageLoad.onResponse return invalid type\n"
               "Expected: Uint8List(ArrayBuffer)\n"
@@ -812,7 +811,7 @@ class ImageManager {
 
       await caching.close();
       yield DownloadProgress(
-          1, 1, url, savePath, result ?? Uint8List.fromList(imageData));
+          1, 1, url, savePath, result ?? imageData.takeBytes());
     } catch (e) {
       Log.error("Network", "Failed to load a image:\nUrl:$url\nError:$e");
       caching?.cancel();

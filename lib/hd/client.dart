@@ -28,6 +28,43 @@ class HdError implements Exception {
   String toString() => message;
 }
 
+/// No connection could be made. The message tells the user what to check.
+class HdUnreachable extends HdError {
+  const HdUnreachable(super.message);
+
+  static Future<HdUnreachable> of(
+      SocketException error, InternetAddress address) async {
+    final code = error.osError?.errorCode;
+    // ECONNREFUSED on Darwin, Linux and Windows.
+    if (code == 61 || code == 111 || code == 1225 || code == 10061) {
+      return HdUnreachable(
+          '电脑 ${address.address} 拒绝了连接。Pica HD 可能已停止或重启过，请在电脑上重新启动服务，再扫描新的配对码');
+    }
+    var local = <String>[];
+    try {
+      local = [
+        for (final nic
+            in await NetworkInterface.list(type: InternetAddressType.IPv4))
+          for (final a in nic.addresses) a.address
+      ];
+    } catch (_) {
+      // Only used to give a better hint.
+    }
+    return HdUnreachable(explain(address.address, local));
+  }
+
+  static String explain(String computer, List<String> local) {
+    String subnet(String ip) => ip.substring(0, ip.lastIndexOf('.'));
+    if (local.isNotEmpty &&
+        !local.any((ip) => subnet(ip) == subnet(computer))) {
+      return '连不上电脑 $computer，本机地址是 ${local.join('、')}，两者不在同一网段。'
+          '请在电脑端 Pica HD 停止服务，把网卡换成与本机同网段的地址，再重新扫码';
+    }
+    return '连接电脑 $computer 超时。请检查：① 系统设置 → 隐私与安全性 → 本地网络，允许本 App；'
+        '② 电脑防火墙允许 PicaHD；③ 路由器没有开启访客或设备隔离';
+  }
+}
+
 Future<Digest> hashBytes(Uint8List data) =>
     Isolate.run(() => sha256.convert(data));
 
@@ -35,6 +72,10 @@ class HdClient {
   final InternetAddress address;
   final int port;
   final Uint8List ticket;
+
+  /// Whether the computer can return JPEG. Older versions only know PNG, which
+  /// is several times larger.
+  bool compact = true;
   HdClient._(this.address, this.port, this.ticket);
 
   factory HdClient.parse(String text) {
@@ -69,7 +110,30 @@ class HdClient {
   }
 
   Future<void> ping(HdCancel cancel) async {
-    await exchange(Uint8List(0), cancel);
+    try {
+      compact = true;
+      await exchange(Uint8List(0), cancel);
+    } on HdUnreachable {
+      rethrow;
+    } catch (_) {
+      cancel.check();
+      // Versions before JPEG support close the connection.
+      compact = false;
+      await exchange(Uint8List(0), cancel);
+    }
+  }
+
+  Future<SecureSocket> _connect() async {
+    try {
+      return await SecureSocket.connect(address, port,
+          context: SecurityContext(withTrustedRoots: false),
+          onBadCertificate: _pinned,
+          timeout: const Duration(seconds: 5));
+    } on SocketException catch (e) {
+      throw await HdUnreachable.of(e, address);
+    } on TlsException {
+      throw const HdError('电脑身份校验失败，请重新扫描电脑上当前显示的配对码');
+    }
   }
 
   Future<Uint8List> exchange(Uint8List png, HdCancel cancel) async {
@@ -77,10 +141,7 @@ class HdClient {
     if (png.length > 24 * mib) throw const HdError('单页超过 24 MiB');
     final digest = await hashBytes(png);
     cancel.check();
-    final socket = await SecureSocket.connect(address, port,
-        context: SecurityContext(withTrustedRoots: false),
-        onBadCertificate: _pinned,
-        timeout: const Duration(seconds: 5));
+    final socket = await _connect();
     cancel.socket = socket;
     final timer = Timer(const Duration(seconds: 65), socket.destroy);
     try {
@@ -89,7 +150,7 @@ class HdClient {
         throw const HdError('电脑证书不匹配');
       }
       final header = Uint8List(56)
-        ..setAll(0, ascii.encode('PHD1'))
+        ..setAll(0, ascii.encode(compact ? 'PHD2' : 'PHD1'))
         ..setRange(4, 20, ticket, 16)
         ..setAll(24, digest.bytes);
       ByteData.sublistView(header).setUint32(20, png.length);

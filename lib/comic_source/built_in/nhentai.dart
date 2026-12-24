@@ -166,6 +166,7 @@ class _NhentaiComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        cacheWidth: coverCacheWidth,
         image: CachedImageProvider(
           comic.cover,
           headers: {

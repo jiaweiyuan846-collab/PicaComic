@@ -28,67 +28,83 @@ class FavoriteDownloading extends DownloadingItem{
 
   late DownloadingItem downloadLogic;
 
+  /// Incremented when a running request must not take effect any more.
+  int _request = 0;
+
   @override
   void start() async{
-    await onStart();
+    final request = ++_request;
+    try {
+      await _loadInfo();
+    } catch(e, s) {
+      if(request != _request) return;
+      Log.error("Download", "$e\n$s");
+      retry();
+      return;
+    }
+    // Paused, cancelled or moved while the comic info was loading.
+    var queue = DownloadManager().downloading;
+    if(request != _request || !identical(queue.firstOrNull, this)) return;
+    queue.removeFirst();
+    queue.addFirst(downloadLogic);
     downloadLogic.start();
   }
 
   @override
-  Future<void> onStart() async{
-    try {
-      switch(comic.type.key){
-        case 0: {
-          var comicItem = await PicacgNetwork().getComicInfo(comic.target);
-          downloadLogic = PicDownloadingItem(
-              comicItem.data, List.generate(comicItem.data.eps.length,
-                  (index) => index), onFinish, onError, updateInfo, id);
+  void pause() {
+    _request++;
+    super.pause();
+  }
+
+  @override
+  void stop() {
+    _request++;
+    super.stop();
+  }
+
+  Future<void> _loadInfo() async{
+    switch(comic.type.key){
+      case 0: {
+        var comicItem = await PicacgNetwork().getComicInfo(comic.target);
+        downloadLogic = PicDownloadingItem(
+            comicItem.data, List.generate(comicItem.data.eps.length,
+                (index) => index), onFinish, onError, updateInfo, id);
+      }
+      case 1: {
+        var gallery = await EhNetwork().getGalleryInfo(comic.target);
+        downloadLogic = EhDownloadingItem(gallery.data,
+            onFinish, onError, updateInfo, id, 0);
+      }
+      case 2: {
+        var jmComic = await JmNetwork().getComicInfo(comic.target);
+        var downloadedEp = List.generate(jmComic.data.epNames.length, (index) => index);
+        if(downloadedEp.isEmpty) {
+          downloadedEp.add(0);
         }
-        case 1: {
-          var gallery = await EhNetwork().getGalleryInfo(comic.target);
-          downloadLogic = EhDownloadingItem(gallery.data,
-              onFinish, onError, updateInfo, id, 0);
-        }
-        case 2: {
-          var jmComic = await JmNetwork().getComicInfo(comic.target);
-          var downloadedEp = List.generate(jmComic.data.epNames.length, (index) => index);
-          if(downloadedEp.isEmpty) {
-            downloadedEp.add(0);
-          }
-          downloadLogic = JmDownloadingItem(jmComic.data, downloadedEp,
-              onFinish, onError, updateInfo, id);
-        }
-        case 3: {
-          var hitomiComic = await HiNetwork().getComicInfo(comic.target);
-          downloadLogic = HitomiDownloadingItem(hitomiComic.data,
-              comic.coverPath, comic.target, onFinish, onError, updateInfo, id);
-        }
-        case 4: {
-          var htComic = await HtmangaNetwork().getComicInfo(comic.target);
-          downloadLogic = DownloadingHtComic(htComic.data, onFinish, onError, updateInfo, id);
-        }
-        case 6: {
-          var nhComic = await NhentaiNetwork().getComicInfo(comic.target);
-          downloadLogic = NhentaiDownloadingItem(nhComic.data, onFinish, onError, updateInfo, id);
-        }
-        default: {
-          var comicSource = comic.type.comicSource;
-          var comicInfoData = await comicSource.loadComicInfo!(comic.target);
-          var downloadedEp = List.generate(comicInfoData.data.chapters?.length ?? 0, (index) => index);
-          downloadLogic = CustomDownloadingItem(comicInfoData.data, downloadedEp,
-              onFinish, onError, updateInfo, id);
-        }
+        downloadLogic = JmDownloadingItem(jmComic.data, downloadedEp,
+            onFinish, onError, updateInfo, id);
+      }
+      case 3: {
+        var hitomiComic = await HiNetwork().getComicInfo(comic.target);
+        downloadLogic = HitomiDownloadingItem(hitomiComic.data,
+            comic.coverPath, comic.target, onFinish, onError, updateInfo, id);
+      }
+      case 4: {
+        var htComic = await HtmangaNetwork().getComicInfo(comic.target);
+        downloadLogic = DownloadingHtComic(htComic.data, onFinish, onError, updateInfo, id);
+      }
+      case 6: {
+        var nhComic = await NhentaiNetwork().getComicInfo(comic.target);
+        downloadLogic = NhentaiDownloadingItem(nhComic.data, onFinish, onError, updateInfo, id);
+      }
+      default: {
+        var comicSource = comic.type.comicSource;
+        var comicInfoData = await comicSource.loadComicInfo!(comic.target);
+        var downloadedEp = List.generate(comicInfoData.data.chapters?.length ?? 0, (index) => index);
+        downloadLogic = CustomDownloadingItem(comicInfoData.data, downloadedEp,
+            onFinish, onError, updateInfo, id);
       }
     }
-    catch(e, s) {
-      Log.error("Download", "$e$s");
-      onError?.call();
-      return;
-    }
-    pause();
-    DownloadManager().downloading.removeFirst();
-    DownloadManager().downloading.addFirst(downloadLogic);
-    downloadLogic.start();
   }
 
   @override

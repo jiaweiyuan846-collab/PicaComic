@@ -107,6 +107,7 @@ class _HiComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        cacheWidth: coverCacheWidth,
         image: CachedImageProvider(
           comic.cover,
           headers: {"User-Agent": webUA, "Referer": "https://hitomi.la/"},

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -44,8 +45,32 @@ class CacheManager {
     } catch (e) {
       // ignore
     }
-    compute((path) => Directory(path).size, cachePath)
-        .then((value) => _currentSize = value);
+    _db.execute('CREATE INDEX IF NOT EXISTS cache_expires ON cache (expires)');
+    _measure();
+  }
+
+  Future<void> _measure() async {
+    try {
+      _currentSize = await compute((path) => Directory(path).size, cachePath);
+    } catch (e) {
+      // files may be removed while measuring, try again at the next check
+    }
+  }
+
+  /// Checking after every image would block loading, the limits are not exact.
+  static const _checkInterval = 50;
+
+  static const _maxCount = 2000;
+
+  int _written = 0;
+
+  Future<void> _onWritten(int bytes) async {
+    if (_currentSize != null) {
+      _currentSize = _currentSize! + bytes;
+    }
+    if (++_written % _checkInterval == 0 || currentSize > _limitSize) {
+      await checkCache();
+    }
   }
 
   factory CacheManager() => instance ??= CacheManager._create();
@@ -90,12 +115,7 @@ class CacheManager {
     _db.execute('''
       INSERT OR REPLACE INTO cache (key, dir, name, expires) VALUES (?, ?, ?, ?)
     ''', [key, dir.toString(), name, expires]);
-    if(_currentSize != null) {
-      _currentSize = _currentSize! + data.length;
-    }
-    if(_currentSize != null && _currentSize! > _limitSize){
-      await checkCache();
-    }
+    await _onWritten(data.length);
   }
 
   Future<CachingFile> openWrite(String key) async{
@@ -137,6 +157,17 @@ class CacheManager {
       return;
     }
     _isChecking = true;
+    try {
+      await _clean();
+    } finally {
+      _isChecking = false;
+    }
+  }
+
+  Future<void> _clean() async{
+    if(_currentSize == null) {
+      await _measure();
+    }
     var res = _db.select('''
       SELECT * FROM cache
       WHERE expires < ?
@@ -146,6 +177,7 @@ class CacheManager {
       var name = row[2] as String;
       var file = File('$cachePath/$dir/$name');
       if(await file.exists()){
+        _currentSize = currentSize - await file.length();
         await file.delete();
       }
     }
@@ -162,10 +194,7 @@ class CacheManager {
       count = res2.first[0] as int;
     }
 
-    compute((path) => Directory(path).size, cachePath)
-        .then((value) => _currentSize = value);
-
-    while((_currentSize != null && _currentSize! > _limitSize) ||  count > 2000){
+    while((currentSize > _limitSize || count > _maxCount) && count > 0){
       var res = _db.select('''
         SELECT * FROM cache
         ORDER BY expires ASC
@@ -183,10 +212,7 @@ class CacheManager {
             DELETE FROM cache
             WHERE key = ?
           ''', [key]);
-          _currentSize = _currentSize! - size;
-          if(_currentSize! <= _limitSize){
-            break;
-          }
+          _currentSize = currentSize - size;
         } else {
           _db.execute('''
             DELETE FROM cache
@@ -194,9 +220,11 @@ class CacheManager {
           ''', [key]);
         }
         count--;
+        if(currentSize <= _limitSize && count <= _maxCount){
+          break;
+        }
       }
     }
-    _isChecking = false;
   }
 
   Future<void> delete(String key) async{
@@ -274,24 +302,26 @@ class CachingFile{
 
   final File file;
 
-  final List<int> _buffer = [];
+  final _buffer = BytesBuilder(copy: false);
+
+  int _length = 0;
 
   Future<void> writeBytes(List<int> data) async{
-    _buffer.addAll(data);
+    _buffer.add(data);
+    _length += data.length;
     if(_buffer.length > 1024 * 1024){
-      await file.writeAsBytes(_buffer, mode: FileMode.append);
-      _buffer.clear();
+      await file.writeAsBytes(_buffer.takeBytes(), mode: FileMode.append);
     }
   }
 
   Future<void> close() async{
     if(_buffer.isNotEmpty){
-      await file.writeAsBytes(_buffer, mode: FileMode.append);
+      await file.writeAsBytes(_buffer.takeBytes(), mode: FileMode.append);
     }
     CacheManager()._db.execute('''
       INSERT OR REPLACE INTO cache (key, dir, name, expires) VALUES (?, ?, ?, ?)
     ''', [key, dir, name, DateTime.now().millisecondsSinceEpoch + 7 * 24 * 60 * 60 * 1000]);
-    await CacheManager().checkCache();
+    await CacheManager()._onWritten(_length);
   }
 
   Future<void> cancel() async{
@@ -300,6 +330,7 @@ class CachingFile{
 
   void reset() {
     _buffer.clear();
+    _length = 0;
     if(file.existsSync()) {
       file.deleteSync();
     }

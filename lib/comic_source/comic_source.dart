@@ -522,7 +522,9 @@ class ComicInfoData with HistoryMixin {
         cover = json["cover"],
         description = json["description"],
         tags = _generateMap(json["tags"]),
-        chapters = Map<String, String>.from(json["chapters"]),
+        chapters = json["chapters"] == null
+            ? null
+            : Map<String, String>.from(json["chapters"]),
         sourceKey = json["sourceKey"],
         comicId = json["comicId"],
         thumbnails = null,

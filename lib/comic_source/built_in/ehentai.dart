@@ -320,6 +320,7 @@ class _EhGalleryTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        cacheWidth: coverCacheWidth,
         image: CachedImageProvider(
           gallery.coverPath,
           headers: {

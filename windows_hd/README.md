@@ -28,6 +28,6 @@
 
 ## 本地测试
 
-PicaHD.exe --devices 枚举 DXGI 适配器。--ui-check 在内存中绘制主窗体和测试二维码，不监听。--benchmark 输入.png 新输出.png 0 在所选显卡运行基准，拒绝覆盖已有文件。--loopback 0 只供测试通过标准管道启动，绑定 127.0.0.1 随机端口，关闭输入结束。
+PicaHD.exe --devices 枚举 DXGI 适配器和可选网卡，True 表示带网关的实际网卡。--ui-check 在内存中绘制主窗体和测试二维码，不监听。--benchmark 输入.png 新输出.png 0 在所选显卡运行基准，输出文件以 .jpg 结尾时保存 JPEG，拒绝覆盖已有文件。--loopback 0 只供测试通过标准管道启动，绑定 127.0.0.1 随机端口，关闭输入结束。
 
 设置 PICA_HD_EXE 为发布程序绝对路径，PICA_HD_SAMPLE 为包含自造 tiny.png（64×80）和 sample.png（720×1024）的目录，再运行 flutter test --no-pub。未设置 PICA_HD_EXE 时仅跳过需要 Windows GPU 的集成用例。

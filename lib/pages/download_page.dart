@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import '../library/series.dart';
 import 'library_check.dart';
 import '../hd/panel.dart';
 import 'package:dio/dio.dart';
@@ -5,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
-import 'package:pica_comic/foundation/history.dart';
+
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
@@ -41,108 +44,105 @@ import 'package:pica_comic/components/components.dart';
 import 'htmanga/ht_comic_page.dart';
 
 extension ReadComic on DownloadedItem {
-  void read({int? ep}) async {
+  ReadingData get readingData {
     final comic = this;
-    if (comic.type == DownloadType.picacg) {
-      var history =
-          await History.findOrCreate((comic as DownloadedComic).comicItem);
-      App.globalTo(
-        () => ComicReadingPage.picacg(
-          comic.id,
-          ep ?? history.ep,
-          comic.eps,
-          comic.name,
-          initialPage: ep == null ? history.page : 0,
-        ),
-      );
-    } else if (comic.type == DownloadType.ehentai) {
-      var history =
-          await History.findOrCreate((comic as DownloadedGallery).gallery);
-      App.globalTo(
-        () => ComicReadingPage.ehentai(
-          (comic).gallery,
-          initialPage: ep == null ? history.page : 0,
-        ),
-      );
-    } else if (comic.type == DownloadType.jm) {
-      var history =
-          await History.findOrCreate((comic as DownloadedJmComic).comic);
-      App.globalTo(
-        () => ComicReadingPage.jmComic(
-          comic.comic,
-          ep ?? history.ep,
-          initialPage: ep == null ? history.page : 0,
-        ),
-      );
-    } else if (comic.type == DownloadType.hitomi) {
-      var history =
-          await History.findOrCreate((comic as DownloadedHitomiComic).comic);
-      App.globalTo(
-        () => ComicReadingPage.hitomi(
-          comic.comic,
-          comic.link,
-          initialPage: ep == null ? history.page : 0,
-        ),
-      );
-    } else if (comic.type == DownloadType.htmanga) {
-      var history =
-          await History.findOrCreate((comic as DownloadedHtComic).comic);
-      App.globalTo(
-        () => ComicReadingPage.htmanga(
+    return switch (comic) {
+      DownloadedComic() =>
+        PicacgReadingData(comic.name, comic.id, comic.eps)
+          ..historyModel = comic.comicItem,
+      DownloadedGallery() =>
+        EhReadingData(comic.gallery)..historyModel = comic.gallery,
+      DownloadedJmComic() => JmReadingData(
+          comic.comic.name,
           comic.comic.id,
+          comic.comic.series.values.toList(),
+          comic.comic.epNames,
+        )..historyModel = comic.comic,
+      DownloadedHitomiComic() => HitomiReadingData(
           comic.comic.title,
-          initialPage: ep == null ? history.page : 0,
-        ),
-      );
-    } else if (comic.type == DownloadType.nhentai) {
-      var nc = NhentaiComic(
-          comic.id.replaceFirst("nhentai", ""),
-          comic.name,
-          comic.subTitle,
-          (comic as NhentaiDownloadedComic).cover,
-          {},
-          false,
-          [],
-          [],
-          "");
-      var history = await History.findOrCreate(nc);
-      App.globalTo(
-        () => ComicReadingPage.nhentai(
-          comic.id.replaceFirst("nhentai", ""),
-          comic.title,
-          initialPage: ep == null ? history.page : 0,
-        ),
-      );
-    } else if (comic.type == DownloadType.other) {
-      comic as CustomDownloadedItem;
-      var data = ComicInfoData(
-        name,
-        subTitle,
-        comic.cover,
-        null,
-        {},
-        null,
-        null,
-        null,
-        0,
-        null,
-        comic.sourceKey,
-        comic.id.replaceFirst("${comic.sourceKey}-", ""),
-      );
-      var history = await History.findOrCreate(data);
-      App.globalTo(
-        () => ComicReadingPage(
-          CustomReadingData(
-            data.target,
-            data.title,
-            ComicSource.find(comic.sourceKey),
-            comic.chapters,
-          ),
-          ep == null ? history.page : 0,
-          ep ?? history.ep,
-        ),
+          comic.comic.target,
+          comic.comic.files,
+          comic.link,
+        )..historyModel = comic.comic,
+      DownloadedHtComic() => HtReadingData(comic.comic.title, comic.comic.id)
+        ..historyModel = comic.comic,
+      NhentaiDownloadedComic() =>
+        NhentaiReadingData(comic.title, comic.id.replaceFirst("nhentai", ""))
+          ..historyModel = NhentaiComic(comic.id.replaceFirst("nhentai", ""),
+              comic.name, comic.subTitle, comic.cover, {}, false, [], [], ""),
+      CustomDownloadedItem() => () {
+          final id = comic.id.replaceFirst("${comic.sourceKey}-", "");
+          return CustomReadingData(id, comic.name,
+              ComicSource.find(comic.sourceKey), comic.chapters, comic.sourceKey)
+            ..historyModel = ComicInfoData(comic.name, comic.subTitle,
+                comic.cover, null, {}, null, null, null, 0, null,
+                comic.sourceKey, id);
+        }(),
+      _ => throw UnimplementedError(),
+    };
+  }
+
+  void read({int? ep}) {
+    final data = readingData;
+    final history = data.ensureHistory();
+    App.globalTo(
+      () => ComicReadingPage(
+        data,
+        ep == null ? history?.page ?? 0 : 0,
+        data.hasEp ? ep ?? history?.ep ?? 0 : 1,
+      ),
+    );
+  }
+
+  String get sourceTitle {
+    final comic = this;
+    return comic is CustomDownloadedItem ? comic.sourceName : type.name;
+  }
+}
+
+extension ReadSeries on Series<DownloadedItem> {
+  /// Every downloaded chapter in reading order, with the comic it belongs to.
+  List<(DownloadedItem, SeriesChapter)> get chapters {
+    final core = SeriesTitle.parse(items.first.name).core;
+    return [
+      for (final item in items) ..._chaptersOf(item, core),
+    ];
+  }
+
+  static Iterable<(DownloadedItem, SeriesChapter)> _chaptersOf(
+      DownloadedItem item, String core) sync* {
+    final data = item.readingData;
+    final label = volumeLabel(item.name, core);
+    final eps = item.eps;
+    for (final i in item.downloadedEps.toList()..sort()) {
+      final name = eps.elementAtOrNull(i) ?? "${i + 1}";
+      yield (
+        item,
+        SeriesChapter(data, i + 1, eps.length < 2 ? label : "$label · $name")
       );
     }
+  }
+
+  double? get size {
+    double total = 0;
+    for (final item in items) {
+      if (item.comicSize == null) return null;
+      total += item.comicSize!;
+    }
+    return total;
+  }
+
+  /// [order] starts from 1, null to continue reading.
+  void read([int? order]) {
+    if (!merged) {
+      items.first.read();
+      return;
+    }
+    final all = [for (final (_, chapter) in chapters) chapter];
+    if (all.isEmpty) return;
+    final data = SeriesReadingData(title, all);
+    final (ep, page) = order == null ? data.resume : (order, 0);
+    App.globalTo(() => ComicReadingPage(data, page, ep));
   }
 }
 
@@ -156,13 +156,13 @@ class DownloadPageLogic extends StateController {
   ///已选择的数量
   int selectedNum = 0;
 
-  ///已选择的漫画
+  ///已选择的漫画, 与[comics]对应
   var selected = <bool>[];
 
-  ///已下载的漫画
-  var comics = <DownloadedItem>[];
+  ///显示的漫画, 同一系列合并为一项
+  var comics = <Series<DownloadedItem>>[];
 
-  var baseComics = <DownloadedItem>[];
+  var baseComics = <Series<DownloadedItem>>[];
 
   bool searchMode = false;
 
@@ -171,47 +171,120 @@ class DownloadPageLogic extends StateController {
   String keyword = "";
   String keyword_ = "";
 
-  void change() {
-    loading = !loading;
-    try {
-      update();
-    } catch (e) {
-      //忽视
-    }
+  /// 是否自动合并同系列漫画
+  static bool get mergeSeries =>
+      appdata.settings[26].length < 3 || appdata.settings[26][2] != "0";
+
+  static set mergeSeries(bool value) {
+    appdata.settings[26] =
+        appdata.settings[26].substring(0, 2) + (value ? "1" : "0");
+    appdata.updateSettings();
+  }
+
+  /// 已选择的漫画, 系列展开为其中的所有漫画
+  List<DownloadedItem> get selectedComics => [
+        for (int i = 0; i < selected.length; i++)
+          if (selected[i]) ...comics[i].items
+      ];
+
+  int _request = 0;
+
+  bool _started = false;
+
+  /// 首次加载, 等待页面切换动画结束后再构建列表
+  void start() async {
+    if (_started) return;
+    _started = true;
+    await Future.wait(
+        [load(), Future.delayed(const Duration(milliseconds: 300))]);
+    loading = false;
+    update();
+  }
+
+  /// 重新读取已下载的漫画, 保留搜索和选择状态
+  Future<void> load() async {
+    final request = ++_request;
+    final order = switch (appdata.settings[26][0]) {
+      "0" => 'time',
+      "1" => 'title',
+      "2" => 'subtitle',
+      "3" => 'size',
+      _ => throw UnimplementedError(),
+    };
+    final manager = DownloadManager();
+    final items = await manager.loadAll(
+        order, appdata.settings[26][1] == "1" ? 'asc' : 'desc');
+    if (request != _request) return;
+    final names = manager.seriesNames;
+    final merge = mergeSeries;
+    baseComics = groupSeries(
+      items,
+      title: (e) => e.name,
+      source: (e) => e is CustomDownloadedItem ? e.sourceKey : e.type.name,
+      // 其它漫画源的副标题是上传者, 不能用于区分作者
+      author: (e) => e.type == DownloadType.picacg || e.type == DownloadType.jm
+          ? e.subTitle
+          : '',
+      override: (e) => names[e.id] ?? (merge ? null : ''),
+    );
+    final ids = {for (final comic in selectedComics) comic.id};
+    _filter();
+    // 新加入系列的漫画未被用户选择过, 不能让它随系列一起被删除
+    selected = [
+      for (final series in comics) series.items.every((e) => ids.contains(e.id))
+    ];
+    selectedNum = selected.where((e) => e).length;
+    if (selectedNum == 0 && ids.isNotEmpty) selecting = false;
+  }
+
+  void _filter() {
+    keyword_ = keyword;
+    comics = [
+      for (final series in baseComics)
+        if (keyword == "" ||
+            series.title.toLowerCase().contains(keyword) ||
+            series.items.any((e) =>
+                e.name.toLowerCase().contains(keyword) ||
+                e.subTitle.toLowerCase().contains(keyword)))
+          series
+    ];
   }
 
   void find() {
     if (keyword == keyword_) {
       return;
     }
-    keyword_ = keyword;
-    comics.clear();
-    if (keyword == "") {
-      comics.addAll(baseComics);
-    } else {
-      for (var element in baseComics) {
-        if (element.name.toLowerCase().contains(keyword) ||
-            element.subTitle.toLowerCase().contains(keyword)) {
-          comics.add(element);
-        }
-      }
-    }
-    resetSelected(comics.length);
+    _filter();
+    resetSelected();
   }
 
   @override
   void refresh() {
     searchMode = false;
     selecting = false;
-    selectedNum = 0;
-    selected.clear();
-    comics.clear();
-    change();
+    keyword = "";
+    _filter();
+    resetSelected();
+    reload();
   }
 
-  void resetSelected(int length) {
-    selected = List.generate(length, (index) => false);
+  Future<void> reload() async {
+    await load();
+    update();
+  }
+
+  void onDownloadFinished() => unawaited(reload());
+
+  void resetSelected() {
+    selected = List.filled(comics.length, false);
     selectedNum = 0;
+  }
+
+  void toggle(int index) {
+    selected[index] = !selected[index];
+    selected[index] ? selectedNum++ : selectedNum--;
+    selecting = selectedNum != 0;
+    update();
   }
 }
 
@@ -224,13 +297,7 @@ class DownloadPage extends StatelessWidget {
         init: DownloadPageLogic(),
         builder: (logic) {
           if (logic.loading) {
-            Future.wait([
-              getComics(logic),
-              Future.delayed(const Duration(milliseconds: 300))
-            ]).then((v) {
-              logic.resetSelected(logic.comics.length);
-              logic.change();
-            });
+            logic.start();
             return const Scaffold(
               body: Center(
                 child: CircularProgressIndicator(),
@@ -262,48 +329,60 @@ class DownloadPage extends StatelessWidget {
     );
   }
 
-  Future<void> getComics(DownloadPageLogic logic) async {
-    var order = '', direction = 'desc';
-    switch (appdata.settings[26][0]) {
-      case "0":
-        order = 'time';
-      case "1":
-        order = 'title';
-      case "2":
-        order = 'subtitle';
-      case "3":
-        order = 'size';
-      default:
-        throw UnimplementedError();
-    }
-    if (appdata.settings[26][1] == "1") {
-      direction = 'asc';
-    }
-    logic.comics = DownloadManager().getAll(order, direction);
-    logic.baseComics = logic.comics.toList();
+  void deleteComics(BuildContext context, DownloadPageLogic logic,
+      List<DownloadedItem> comics) {
+    showConfirmDialog(
+        App.globalContext!,
+        "确认删除".tl,
+        "将删除 @count 本漫画, 此操作无法撤销, 是否继续?"
+            .tlParams({"count": comics.length.toString()}), () async {
+      try {
+        await downloadManager.delete([for (final comic in comics) comic.id]);
+      } catch (e) {
+        showToast(message: e.toString());
+      }
+      logic.selecting = false;
+      logic.resetSelected();
+      logic.reload();
+    });
   }
 
-  Future<void> export(DownloadPageLogic logic) async {
-    var comics = <DownloadedItem>[];
-    for (int i = 0; i < logic.selected.length; i++) {
-      if (logic.selected[i]) {
-        comics.add(logic.comics[i]);
-      }
-    }
-    if (comics.isEmpty) {
-      return;
-    }
-    bool res;
-    if (comics.length > 1) {
-      res = await exportComics(comics);
-    } else {
-      res = await exportComic(
-          comics.first.id, comics.first.name, comics.first.eps);
-    }
-    App.globalBack();
-    if (!res) {
-      showToast(message: "导出失败".tl);
-    }
+  static void setSeries(DownloadPageLogic logic,
+      Iterable<DownloadedItem> comics, String? name) {
+    downloadManager.setSeries([for (final comic in comics) comic.id], name);
+    logic.selecting = false;
+    logic.resetSelected();
+    logic.reload();
+  }
+
+  void mergeSelected(DownloadPageLogic logic) {
+    final comics = logic.selectedComics;
+    final controller =
+        TextEditingController(text: displayTitle(comics.first.name));
+    showDialog(
+      context: App.globalContext!,
+      builder: (context) => AlertDialog(
+        title: Text("合并为系列".tl),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(labelText: "系列名称".tl),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => App.globalBack(), child: Text("取消".tl)),
+          TextButton(
+            onPressed: () {
+              final name = controller.text.trim();
+              if (name.isEmpty) return;
+              App.globalBack();
+              setSeries(logic, comics, name);
+            },
+            child: Text("确认".tl),
+          ),
+        ],
+      ),
+    );
   }
 
   void downloadFont() async {
@@ -339,11 +418,8 @@ class DownloadPage extends StatelessWidget {
 
   void exportAsPdf(DownloadedItem? comic, DownloadPageLogic logic) async {
     if (comic == null) {
-      for (int i = 0; i < logic.selected.length; i++) {
-        if (logic.selected[i]) {
-          comic = logic.comics[i];
-        }
-      }
+      final comics = logic.selectedComics;
+      if (comics.length == 1) comic = comics.first;
     }
     if (comic == null) {
       showToast(message: "请选择一个漫画".tl);
@@ -375,12 +451,23 @@ class DownloadPage extends StatelessWidget {
     }
   }
 
-  Widget buildItem(BuildContext context, DownloadPageLogic logic, int index) {
-    bool selected = logic.selected[index];
-    var type = logic.comics[index].type.name;
-    if (logic.comics[index].type == DownloadType.other) {
-      type = (logic.comics[index] as CustomDownloadedItem).sourceName;
+  void showExporting(Future<bool> Function() task) async {
+    // 等待菜单关闭
+    await Future.delayed(const Duration(milliseconds: 200));
+    final controller = showLoadingDialog(App.globalContext!,
+        barrierDismissible: false, allowCancel: false, message: "打包中".tl);
+    final res = await task();
+    controller.close();
+    if (!res) {
+      showToast(message: "导出失败".tl);
     }
+  }
+
+  Widget buildItem(BuildContext context, DownloadPageLogic logic, int index) {
+    final selected = logic.selected[index];
+    final series = logic.comics[index];
+    final first = series.items.first;
+    final size = series.size;
     return Padding(
       padding: const EdgeInsets.all(2),
       child: Container(
@@ -390,120 +477,59 @@ class DownloadPage extends StatelessWidget {
                 : Colors.transparent,
             borderRadius: const BorderRadius.all(Radius.circular(16))),
         child: DownloadedComicTile(
-          name: logic.comics[index].name,
-          author: logic.comics[index].subTitle,
-          imagePath: downloadManager.getCover(logic.comics[index].id),
-          type: type,
-          tag: logic.comics[index].tags,
-          onTap: () async {
+          name: series.title,
+          author: first.subTitle,
+          imagePath: downloadManager.getCover(first.id),
+          type: series.merged
+              ? "${first.sourceTitle} · ${"共 @count 本".tlParams({
+                      "count": series.items.length.toString()
+                    })}"
+              : first.sourceTitle,
+          count: series.items.length,
+          tag: first.tags,
+          onTap: () {
             if (logic.selecting) {
-              logic.selected[index] = !logic.selected[index];
-              logic.selected[index] ? logic.selectedNum++ : logic.selectedNum--;
-              if (logic.selectedNum == 0) {
-                logic.selecting = false;
-              }
-              logic.update();
+              logic.toggle(index);
             } else {
-              showInfo(index, logic, context);
+              showInfo(series, logic, context);
             }
           },
-          size: () {
-            if (logic.comics[index].comicSize != null) {
-              return logic.comics[index].comicSize!.toStringAsFixed(2);
-            } else {
-              return "未知大小".tl;
-            }
-          }.call(),
+          size: size?.toStringAsFixed(2) ?? "未知大小".tl,
           onLongTap: () {
             if (logic.selecting) return;
-            logic.selected[index] = true;
-            logic.selectedNum++;
-            logic.selecting = true;
-            logic.update();
+            logic.toggle(index);
           },
           onSecondaryTap: (details) {
             showDesktopMenu(App.globalContext!,
                 Offset(details.globalPosition.dx, details.globalPosition.dy), [
               DesktopMenuEntry(
                 text: "阅读".tl,
-                onClick: () {
-                  logic.comics[index].read();
-                },
+                onClick: () => series.read(),
               ),
               DesktopMenuEntry(
                 text: "删除".tl,
-                onClick: () {
-                  showConfirmDialog(context, "确认删除".tl, "此操作无法撤销, 是否继续?".tl,
-                      () {
-                    downloadManager.delete([logic.comics[index].id]);
-                    logic.comics.removeAt(index);
-                    logic.selected.removeAt(index);
-                    logic.update();
-                  });
-                },
+                onClick: () => deleteComics(context, logic, series.items),
               ),
               DesktopMenuEntry(
                 text: "导出".tl,
-                onClick: () =>
-                    Future.delayed(const Duration(milliseconds: 200), () {
-                  Future<void>.delayed(
-                    const Duration(milliseconds: 200),
-                    () => showDialog(
-                      context: App.globalContext!,
-                      barrierDismissible: false,
-                      barrierColor: Colors.black26,
-                      builder: (context) => SimpleDialog(
-                        children: [
-                          SizedBox(
-                            width: 200,
-                            height: 200,
-                            child: Center(
-                              child: SizedBox(
-                                width: 50,
-                                height: 80,
-                                child: Column(
-                                  children: [
-                                    const SizedBox(
-                                      height: 10,
-                                    ),
-                                    const CircularProgressIndicator(),
-                                    const SizedBox(
-                                      height: 9,
-                                    ),
-                                    Text("打包中".tl)
-                                  ],
-                                ),
-                              ),
-                            ),
-                          )
-                        ],
-                      ),
-                    ),
-                  );
-                  Future<void>.delayed(const Duration(milliseconds: 500),
-                      () async {
-                    var res = await exportComic(logic.comics[index].id,
-                        logic.comics[index].name, logic.comics[index].eps);
-                    App.globalBack();
-                    if (res) {
-                      //忽视
-                    } else {
-                      showToast(message: "导出失败".tl);
-                    }
-                  });
-                }),
+                onClick: () => showExporting(() => series.merged
+                    ? exportComics(series.items)
+                    : exportComic(first.id, first.name, first.eps)),
               ),
-              DesktopMenuEntry(
-                text: "导出为pdf".tl,
-                onClick: () {
-                  exportAsPdf(logic.comics[index], logic);
-                },
-              ),
+              if (!series.merged)
+                DesktopMenuEntry(
+                  text: "导出为pdf".tl,
+                  onClick: () => exportAsPdf(first, logic),
+                ),
               DesktopMenuEntry(
                 text: "查看漫画详情".tl,
                 onClick: () {
                   Future.delayed(const Duration(milliseconds: 300), () {
-                    toComicInfoPage(logic.comics[index]);
+                    if (series.merged) {
+                      showInfo(series, logic, App.globalContext!);
+                    } else {
+                      toComicInfoPage(first);
+                    }
                   });
                 },
               ),
@@ -511,9 +537,9 @@ class DownloadPage extends StatelessWidget {
                 text: "复制路径".tl,
                 onClick: () {
                   Future.delayed(const Duration(milliseconds: 300), () {
-                    var path =
-                        "${downloadManager.path}/${downloadManager.getDirectory(logic.comics[index].id)}";
-                    Clipboard.setData(ClipboardData(text: path));
+                    final paths = series.items.map((e) =>
+                        "${downloadManager.path}/${downloadManager.getDirectory(e.id)}");
+                    Clipboard.setData(ClipboardData(text: paths.join("\n")));
                   });
                 },
               ),
@@ -526,17 +552,15 @@ class DownloadPage extends StatelessWidget {
 
   void toComicInfoPage(DownloadedItem comic) => _toComicInfoPage(comic);
 
-  void showInfo(int index, DownloadPageLogic logic, BuildContext context) {
+  void showInfo(Series<DownloadedItem> series, DownloadPageLogic logic,
+      BuildContext context) {
+    final view = series.merged
+        ? DownloadedSeriesInfoView(series, logic)
+        : DownloadedComicInfoView(series.items.first, logic);
     if (UiMode.m1(context)) {
-      showModalBottomSheet(
-          context: context,
-          builder: (context) {
-            return DownloadedComicInfoView(logic.comics[index], logic);
-          });
+      showModalBottomSheet(context: context, builder: (context) => view);
     } else {
-      showSideBar(App.globalContext!,
-          DownloadedComicInfoView(logic.comics[index], logic),
-          useSurfaceTintColor: true);
+      showSideBar(App.globalContext!, view, useSurfaceTintColor: true);
     }
   }
 
@@ -549,32 +573,7 @@ class DownloadPage extends StatelessWidget {
             logic.update();
           } else {
             if (logic.selectedNum == 0) return;
-            showDialog(
-                context: context,
-                builder: (dialogContext) {
-                  return AlertDialog(
-                    title: Text("删除".tl),
-                    content: Text("要删除已选择的项目吗? 此操作无法撤销".tl),
-                    actions: [
-                      TextButton(
-                          onPressed: () => App.globalBack(),
-                          child: Text("取消".tl)),
-                      TextButton(
-                          onPressed: () async {
-                            App.globalBack();
-                            var comics = <String>[];
-                            for (int i = 0; i < logic.selected.length; i++) {
-                              if (logic.selected[i]) {
-                                comics.add(logic.comics[i].id);
-                              }
-                            }
-                            await downloadManager.delete(comics);
-                            logic.refresh();
-                          },
-                          child: Text("确认".tl)),
-                    ],
-                  );
-                });
+            deleteComics(context, logic, logic.selectedComics);
           }
         },
         child: logic.selecting
@@ -614,10 +613,7 @@ class DownloadPage extends StatelessWidget {
           ? IconButton(
           onPressed: () {
             logic.selecting = false;
-            logic.selectedNum = 0;
-            for (int i = 0; i < logic.selected.length; i++) {
-              logic.selected[i] = false;
-            }
+            logic.resetSelected();
             logic.update();
           },
           icon: const Icon(Icons.close))
@@ -660,6 +656,16 @@ class DownloadPage extends StatelessWidget {
                                   changed = true;
                                 },
                                 values: ["时间", "漫画名", "作者名", "大小"].tl,
+                              ),
+                            ),
+                            ListTile(
+                              title: Text("自动合并同系列漫画".tl),
+                              trailing: StatefulSwitch(
+                                initialValue: DownloadPageLogic.mergeSeries,
+                                onChanged: (b) {
+                                  DownloadPageLogic.mergeSeries = b;
+                                  changed = true;
+                                },
                               ),
                             ),
                             ListTile(
@@ -735,8 +741,7 @@ class DownloadPage extends StatelessWidget {
                         child: const Text('电脑超分 · HD'),
                         onTap: () {
                           final ids = [
-                            for (int i = 0; i < logic.selected.length; i++)
-                              if (logic.selected[i]) logic.comics[i].id
+                            for (final comic in logic.selectedComics) comic.id
                           ];
                           Future.microtask(() {
                             if (context.mounted) {
@@ -749,13 +754,31 @@ class DownloadPage extends StatelessWidget {
                     PopupMenuItem(
                       child: Text("全选".tl),
                       onTap: () {
-                        for (int i = 0; i < logic.selected.length; i++) {
-                          logic.selected[i] = true;
-                        }
+                        logic.selected =
+                            List.filled(logic.comics.length, true);
                         logic.selectedNum = logic.comics.length;
                         logic.update();
                       },
                     ),
+                    if (logic.selectedComics.length > 1)
+                      PopupMenuItem(
+                        child: Text("合并为系列".tl),
+                        onTap: () => Future.delayed(
+                          const Duration(milliseconds: 200),
+                          () => mergeSelected(logic),
+                        ),
+                      ),
+                    if (logic.selectedNum > 0)
+                      PopupMenuItem(
+                        child: Text("拆开系列".tl),
+                        onTap: () => setSeries(logic, logic.selectedComics, ""),
+                      ),
+                    if (logic.selectedNum > 0)
+                      PopupMenuItem(
+                        child: Text("恢复自动识别系列".tl),
+                        onTap: () =>
+                            setSeries(logic, logic.selectedComics, null),
+                      ),
                     PopupMenuItem(
                       child: Text("导出".tl),
                       onTap: () => exportSelectedComic(context, logic),
@@ -779,14 +802,11 @@ class DownloadPage extends StatelessWidget {
                       child: Text("查看漫画详情".tl),
                       onTap: () => Future.delayed(
                           const Duration(milliseconds: 200), () {
-                        if (logic.selectedNum != 1) {
+                        final comics = logic.selectedComics;
+                        if (comics.length != 1) {
                           showToast(message: "请选择一个漫画".tl);
                         } else {
-                          for (int i = 0; i < logic.selected.length; i++) {
-                            if (logic.selected[i]) {
-                              toComicInfoPage(logic.comics[i]);
-                            }
-                          }
+                          toComicInfoPage(comics.first);
                         }
                       }),
                     ),
@@ -849,12 +869,7 @@ class DownloadPage extends StatelessWidget {
   }
 
   void backupSelectedToIosFiles(BuildContext context, DownloadPageLogic logic) {
-    final selectedComics = <DownloadedItem>[];
-    for (int i = 0; i < logic.selected.length; i++) {
-      if (logic.selected[i]) {
-        selectedComics.add(logic.comics[i]);
-      }
-    }
+    final selectedComics = logic.selectedComics;
     if (selectedComics.isEmpty) {
       showToast(message: "请选择漫画".tl);
       return;
@@ -866,42 +881,10 @@ class DownloadPage extends StatelessWidget {
     if (logic.selectedNum == 0) {
       showToast(message: "请选择漫画".tl);
     } else {
-      Future<void>.delayed(
-        const Duration(milliseconds: 200),
-        () => showDialog(
-          context: App.globalContext!,
-          barrierColor: Colors.black26,
-          barrierDismissible: false,
-          builder: (context) => const SimpleDialog(
-            children: [
-              SizedBox(
-                width: 200,
-                height: 200,
-                child: Center(
-                  child: SizedBox(
-                    width: 50,
-                    height: 75,
-                    child: Column(
-                      children: [
-                        SizedBox(
-                          height: 10,
-                        ),
-                        CircularProgressIndicator(),
-                        SizedBox(
-                          height: 9,
-                        ),
-                        Text("打包中")
-                      ],
-                    ),
-                  ),
-                ),
-              )
-            ],
-          ),
-        ),
-      );
-      Future<void>.delayed(
-          const Duration(milliseconds: 500), () => export(logic));
+      final comics = logic.selectedComics;
+      showExporting(() => comics.length > 1
+          ? exportComics(comics)
+          : exportComic(comics.first.id, comics.first.name, comics.first.eps));
     }
   }
 
@@ -935,9 +918,7 @@ class DownloadPage extends StatelessWidget {
                             if (folder == null) {
                               return;
                             }
-                            for (int i = 0; i < logic.selected.length; i++) {
-                              if (logic.selected[i]) {
-                                var comic = logic.comics[i];
+                            for (var comic in logic.selectedComics) {
                                 LocalFavoritesManager().addComic(
                                     folder!,
                                     switch (comic.type) {
@@ -990,7 +971,6 @@ class DownloadPage extends StatelessWidget {
                                       DownloadType.favorite =>
                                         throw UnimplementedError(),
                                     });
-                              }
                             }
                             App.globalBack();
                           },
@@ -1149,6 +1129,106 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView> {
   }
 }
 
+/// Chapters of comics which were downloaded separately but belong together.
+class DownloadedSeriesInfoView extends StatelessWidget {
+  const DownloadedSeriesInfoView(this.series, this.logic, {super.key});
+
+  final Series<DownloadedItem> series;
+
+  final DownloadPageLogic logic;
+
+  void showComic(BuildContext context, DownloadedItem comic) {
+    App.globalBack();
+    const DownloadPage().showInfo(
+        Series(comic.name, [comic], false), logic, App.globalContext!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chapters = series.chapters;
+    return Material(
+      type: MaterialType.transparency,
+      child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              series.title,
+              style: const TextStyle(fontSize: 22),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              itemCount: chapters.length,
+              itemBuilder: (context, i) {
+                final (comic, chapter) = chapters[i];
+                return ListTile(
+                  contentPadding: const EdgeInsets.only(left: 8),
+                  title: Text(chapter.name,
+                      maxLines: 2, overflow: TextOverflow.ellipsis),
+                  onTap: () => series.read(i + 1),
+                  trailing: PopupMenuButton<void Function()>(
+                    onSelected: (action) => action(),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: () => showComic(context, comic),
+                        child: Text("管理章节".tl),
+                      ),
+                      PopupMenuItem(
+                        value: () {
+                          App.globalBack();
+                          DownloadPage.setSeries(logic, [comic], "");
+                        },
+                        child: Text("移出系列".tl),
+                      ),
+                      PopupMenuItem(
+                        value: () {
+                          App.globalBack();
+                          const DownloadPage()
+                              .deleteComics(App.globalContext!, logic, [comic]);
+                        },
+                        child: Text("删除".tl),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          SizedBox(
+            height: 50,
+            child: Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonal(
+                    onPressed: () {
+                      App.globalBack();
+                      DownloadPage.setSeries(logic, series.items, "");
+                    },
+                    child: Text("拆开系列".tl),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => series.read(),
+                    child: Text("继续阅读".tl),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(height: MediaQuery.of(context).padding.bottom),
+        ],
+      ),
+    ));
+  }
+}
+
 class DownloadedComicTile extends ComicTile {
   final String size;
   final File imagePath;
@@ -1171,11 +1251,40 @@ class DownloadedComicTile extends ComicTile {
   String get description => "${size}MB";
 
   @override
-  Widget get image => Image.file(
-        imagePath,
-        fit: BoxFit.cover,
-        height: double.infinity,
-      );
+  Widget get image {
+    final cover = Image.file(
+      imagePath,
+      cacheWidth: coverCacheWidth,
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+      errorBuilder: (_, __, ___) => const Icon(Icons.error_outline),
+    );
+    if (count < 2) return cover;
+    return Stack(
+      children: [
+        Positioned.fill(child: cover),
+        Positioned(
+          right: 4,
+          top: 4,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.black.withOpacity(0.6),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              "×$count",
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Comics in this series, the brief layout has no room for the badge.
+  final int count;
 
   @override
   void onTap_() => onTap();
@@ -1205,6 +1314,7 @@ class DownloadedComicTile extends ComicTile {
       required this.onSecondaryTap,
       required this.type,
       required this.tag,
+      this.count = 1,
       super.key});
 }
 

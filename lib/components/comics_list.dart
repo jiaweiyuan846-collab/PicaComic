@@ -313,7 +313,10 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
 
               body = NotificationListener<ScrollUpdateNotification>(
                 onNotification: (notifications) {
-                  if (notifications.scrollDelta != null) {
+                  // Only the selector on the right side depends on it.
+                  if (notifications.scrollDelta != null &&
+                      showPageIndicator &&
+                      appdata.settings[64] == "1") {
                     if (notifications.scrollDelta! > 0 &&
                         logic.showFloatingButton) {
                       logic.showFloatingButton = false;

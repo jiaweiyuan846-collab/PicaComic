@@ -77,6 +77,9 @@ sealed class MainWindow : Form
             start.Enabled = false; active.Cancel(); return;
         }
         var nic = (Interface)network.SelectedItem!;
+        if (!nic.Reachable && MessageBox.Show(this,
+            $"{nic.Address} 属于虚拟网卡，手机通常连不上。\n仍要使用这个地址吗？", "Pica HD",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         int index = ((KeyValuePair<int, string>)gpu.SelectedItem!).Key;
         using var cts = new CancellationTokenSource();
         active = cts;
@@ -93,7 +96,7 @@ sealed class MainWindow : Form
             using var server = await Task.Run(() => new Server(nic, index, Status));
             ShowTicket(server.Pairing);
             copy.Enabled = true;
-            state.Text = "等待手机连接 · Real-ESRGAN / DirectML";
+            state.Text = $"等待手机连接 · {nic.Address} · Real-ESRGAN / DirectML";
             await Task.Run(() => server.Run(cts.Token));
             state.Text = "已停止 · 配对码失效";
         }

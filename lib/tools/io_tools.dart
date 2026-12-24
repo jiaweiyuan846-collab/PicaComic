@@ -21,14 +21,10 @@ import 'package:zip_flutter/zip_flutter.dart';
 
 import '../foundation/app.dart';
 
-Future<double> getFolderSize(Directory path) async {
-  double total = 0;
-  for (var f in path.listSync(recursive: true)) {
-    if (FileSystemEntity.typeSync(f.path) == FileSystemEntityType.file) {
-      total += File(f.path).lengthSync() / 1024 / 1024;
-    }
-  }
-  return total;
+/// Size in MB. Runs in an isolate, a comic may have thousands of files.
+Future<double> getFolderSize(Directory directory) {
+  var path = directory.path;
+  return Isolate.run(() => Directory(path).getMBSizeSync());
 }
 
 Future<bool> exportComic(String id, String name,

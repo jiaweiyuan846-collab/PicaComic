@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../library/fingerprint.dart';
+import '../network/download.dart';
 import 'client.dart';
 
 typedef HdRequest = Future<Uint8List> Function(
@@ -12,10 +13,26 @@ typedef HdRequest = Future<Uint8List> Function(
 typedef HdProgress = void Function(
     int done, int total, int reused, String message);
 
+/// Content hashes of pages that already are enhanced versions. Without them a
+/// second run would enlarge a replaced page again.
+abstract interface class HdMarks {
+  bool contains(String digest);
+  void add(String digest);
+}
+
+class _DownloadMarks implements HdMarks {
+  @override
+  bool contains(String digest) => DownloadManager().isHdPage(digest);
+  @override
+  void add(String digest) => DownloadManager().markHdPage(digest);
+}
+
 class HdLibrary {
-  HdLibrary(this.base, this.cache, this.space, {this.limit = 256 * mib});
+  HdLibrary(this.base, this.cache, this.space, this.marks,
+      {this.limit = 256 * mib});
   final Directory base, cache;
   final Future<int> Function() space;
+  final HdMarks marks;
   int limit;
   static Future<HdLibrary>? _local;
   static Future<HdLibrary> get local => _local ??= _open();
@@ -28,7 +45,7 @@ class HdLibrary {
       return (await const MethodChannel('pica/hd')
               .invokeMethod<int>('available')) ??
           0;
-    });
+    }, _DownloadMarks());
   }
 
   String _book(String id) => sha256.convert(utf8.encode(id)).toString();
@@ -127,6 +144,7 @@ class HdLibrary {
       throw const HdError('原图为空或过大');
     }
     final key = await hashBytes(original);
+    if (marks.contains('$key')) return (bytes: original, reused: true);
     final offline = File('${folder(book).path}/$key.hd');
     final temporary = File('${cache.path}/$key.hd');
     final saved = await _read(offline);
@@ -150,8 +168,71 @@ class HdLibrary {
     return (bytes: bytes, reused: hit != null);
   }
 
+  /// Overwrites a downloaded page with its enhanced version and returns whether
+  /// existing work was reused.
+  ///
+  /// The page keeps its file name, so a single rename swaps the content: an
+  /// interruption leaves either the complete original or the complete result.
+  /// Readers detect the image format by content.
+  Future<bool> replacePage(String root, String book, File file,
+      HdRequest request, HdCancel cancel) async {
+    final original = await file.readAsBytes();
+    cancel.check();
+    if (original.isEmpty) throw const HdError('原图为空或过大');
+    final key = await hashBytes(original);
+    if (marks.contains('$key')) return true;
+    final offline = File('${folder(book).path}/$key.hd');
+    final temporary = File('${cache.path}/$key.hd');
+    final hit = await _read(offline) ?? await _read(temporary);
+    cancel.check();
+    if (hit == null) await reserve(16 * mib);
+    final bytes = hit ?? await request(original, cancel);
+    if (bytes.isEmpty) throw const HdError('回传内容为空');
+    final digest = await hashBytes(bytes);
+    await reserve(bytes.length);
+    final temp = File('$root/$_work/$digest.part');
+    await temp.parent.create(recursive: true);
+    try {
+      await temp.writeAsBytes(bytes, flush: true);
+      if (await temp.length() != bytes.length) {
+        throw const HdError('写入不完整，原图未改动');
+      }
+      cancel.check();
+      // Marked first: a mark without a file is harmless, the reverse is not.
+      marks.add('$digest');
+      await temp.rename(file.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
+    if (await offline.exists()) await offline.delete();
+    if (await temporary.exists()) await temporary.delete();
+    return hit != null;
+  }
+
+  /// On the same volume as the downloads, but outside of every comic because
+  /// the reader counts the files of a chapter.
+  static const _work = '.pica-hd-work';
+
+  Future<void> _clearWork(String root) async {
+    final dir = Directory('$root/$_work');
+    if (await dir.exists()) await dir.delete(recursive: true);
+  }
+
+  /// With [replace] the enhanced pages take the place of the originals,
+  /// otherwise they are stored as separate copies.
   Future<void> batch(String root, Map<String, String> books, HdRequest request,
-      HdCancel cancel, HdProgress progress) async {
+      HdCancel cancel, HdProgress progress,
+      {bool replace = false}) async {
+    if (replace) await _clearWork(root);
+    try {
+      await _batch(root, books, request, cancel, progress, replace);
+    } finally {
+      if (replace) await _clearWork(root);
+    }
+  }
+
+  Future<void> _batch(String root, Map<String, String> books,
+      HdRequest request, HdCancel cancel, HdProgress progress, bool replace) async {
     final pages = <(String, File)>[];
     for (final entry in books.entries) {
       final path = childPath(root, entry.value);
@@ -180,9 +261,14 @@ class HdLibrary {
       progress(done, pages.length, reused, '处理第 ${done + 1} 页');
       try {
         if (await file.length() > 24 * mib) throw const HdError('单页过大');
-        final bytes = await file.readAsBytes();
-        final result = await page(id, bytes, request, cancel, persist: true);
-        if (result.reused) reused++;
+        final bool hit;
+        if (replace) {
+          hit = await replacePage(root, id, file, request, cancel);
+        } else {
+          final bytes = await file.readAsBytes();
+          hit = (await page(id, bytes, request, cancel, persist: true)).reused;
+        }
+        if (hit) reused++;
       } on HdError catch (e) {
         if (!e.message.startsWith('单页') &&
             !e.message.startsWith('仅支持') &&
@@ -195,7 +281,7 @@ class HdLibrary {
       done++;
     }
     progress(done, pages.length, reused,
-        failed == 0 ? '全部完成' : '跳过 $failed 页损坏或过大的图片');
+        failed == 0 ? '全部完成' : '已完成，$failed 页损坏、过大或是动图，保留了原图');
   }
 }
 

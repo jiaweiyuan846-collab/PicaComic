@@ -8,10 +8,16 @@ import 'package:shimmer_animation/shimmer_animation.dart';
 
 import '../../foundation/app.dart';
 import '../../network/res.dart';
+import '../download_selection.dart';
 
 class SearchPageComicList extends StatefulWidget {
   const SearchPageComicList(
-      {super.key, required this.keyword, required this.head});
+      {super.key,
+      required this.keyword,
+      required this.head,
+      required this.selection});
+
+  final DownloadSelection selection;
 
   final String keyword;
 
@@ -30,7 +36,10 @@ class _SearchPageComicListState
         widget.head,
         SliverGrid(
           delegate: SliverChildBuilderDelegate(
-            (context, index) => HitomiComicTileDynamicLoading(data[index]),
+            (context, index) => HitomiComicTileDynamicLoading(
+              data[index],
+              selection: widget.selection,
+            ),
             childCount: data.length,
           ),
           gridDelegate: SliverGridDelegateWithComics(),
@@ -56,37 +65,53 @@ class HitomiSearchPage extends StatefulWidget {
 class _HitomiSearchPageState extends State<HitomiSearchPage> {
   late String keyword;
   var controller = TextEditingController();
+  final selection = DownloadSelection();
 
   @override
   void initState() {
     keyword = widget.keyword;
+    controller.text = keyword;
     super.initState();
   }
 
   @override
+  void dispose() {
+    controller.dispose();
+    selection.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    controller.text = keyword;
-    return SearchPageComicList(
-      keyword: keyword,
-      key: Key(keyword),
-      head: SliverPersistentHeader(
-        floating: true,
-        delegate: _SliverAppBarDelegate(
-          minHeight: 60,
-          maxHeight: 0,
-          child: FloatingSearchBar(
-            onSearch: (s) {
-              App.back(context);
-              if (s == "") return;
-              setState(() {
-                keyword = s;
-              });
-            },
-            controller: controller,
+    return Scaffold(
+      bottomNavigationBar: SelectionBar(
+        selection,
+        comics: () => selection.seen.values,
+      ),
+      body: SearchPageComicList(
+        keyword: keyword,
+        key: Key(keyword),
+        selection: selection,
+        head: SliverPersistentHeader(
+          floating: true,
+          delegate: _SliverAppBarDelegate(
+            minHeight: 60,
+            maxHeight: 0,
+            child: FloatingSearchBar(
+              onSearch: (s) {
+                if (s == "" || s == keyword) return;
+                setState(() {
+                  keyword = s;
+                  selection.reset();
+                });
+              },
+              controller: controller,
+              trailing: SelectionButton(selection),
+            ),
           ),
         ),
-      ),
-    ).paddingTop(context.padding.top);
+      ).paddingTop(context.padding.top),
+    );
   }
 }
 
@@ -121,9 +146,11 @@ class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
 
 class HitomiComicTileDynamicLoading extends StatefulWidget {
   const HitomiComicTileDynamicLoading(this.id,
-      {Key? key, this.addonMenuOptions})
+      {Key? key, this.addonMenuOptions, this.selection})
       : super(key: key);
   final int id;
+
+  final DownloadSelection? selection;
 
   final List<ComicTileMenuOption>? addonMenuOptions;
 
@@ -134,43 +161,49 @@ class HitomiComicTileDynamicLoading extends StatefulWidget {
 
 class _HitomiComicTileDynamicLoadingState
     extends State<HitomiComicTileDynamicLoading> {
-  HitomiComicBrief? comic;
-  bool onScreen = true;
+  static final cache = <int, HitomiComicBrief>{};
 
-  static List<HitomiComicBrief> cache = [];
+  HitomiComicBrief? comic;
 
   @override
-  void dispose() {
-    onScreen = false;
-    super.dispose();
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void didUpdateWidget(HitomiComicTileDynamicLoading oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id) load();
+  }
+
+  void load() async {
+    final id = widget.id;
+    comic = cache[id];
+    if (comic != null) return;
+    final res = await HiNetwork().getComicInfoBrief(id.toString());
+    if (res.error) {
+      if (mounted) showToast(message: res.errorMessage!);
+      return;
+    }
+    cache[id] = res.data;
+    if (mounted && id == widget.id) {
+      setState(() {
+        comic = res.data;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    for (var cachedComic in cache) {
-      var id = RegExp(r"\d+(?=\.html)").firstMatch(cachedComic.link)![0]!;
-      if (id == widget.id.toString()) {
-        comic = cachedComic;
-      }
-    }
-    if (comic == null) {
-      HiNetwork().getComicInfoBrief(widget.id.toString()).then((c) {
-        if (c.error) {
-          showToast(message: c.errorMessage!);
-          return;
-        }
-        cache.add(c.data);
-        if (onScreen) {
-          setState(() {
-            comic = c.data;
-          });
-        }
-      });
-
-      return buildLoadingWidget();
-    } else {
-      return buildComicTile(context, comic!, 'hitomi');
-    }
+    final comic = this.comic;
+    if (comic == null) return buildLoadingWidget();
+    final tile = buildComicTile(context, comic, 'hitomi',
+        addonMenuOptions: widget.addonMenuOptions);
+    final selection = widget.selection;
+    return selection == null
+        ? tile
+        : SelectableComic(selection: selection, comic: comic, child: tile);
   }
 
   Widget buildPlaceHolder() {

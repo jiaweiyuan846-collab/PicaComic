@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../network/download.dart';
+import '../tools/keep_screen_on.dart';
 import 'client.dart';
 import 'library.dart';
 
@@ -15,13 +17,20 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
   final input = TextEditingController();
   HdCancel? active;
   int done = 0, total = 0, reused = 0, cache = 0, offline = 0, limit = 256;
-  String message = '原图始终保留，高清副本单独存放。';
+  String message = '';
+
+  /// Overwrite the downloaded pages instead of storing separate copies.
+  bool replace = true;
+  static const _replaceKey = 'hd.replaceOriginal';
   bool get busy => active != null;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     sizes();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) setState(() => replace = prefs.getBool(_replaceKey) ?? true);
+    });
   }
 
   @override
@@ -78,7 +87,7 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
           ? '已停止，已完成页面保留'
           : e is HdError
               ? e.message
-              : '未完成，请检查配对、网络或空间后重试';
+              : '未完成（${e.runtimeType}），请检查配对、网络或空间后重试';
     } finally {
       if (mounted) {
         setState(() => active = null);
@@ -105,6 +114,8 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
     final lib = await HdLibrary.local;
     if (HdSession.batchActive) throw const HdError('已有批量任务');
     HdSession.batchActive = true;
+    // The batch stops when the system locks the screen.
+    setKeepScreenOn();
     try {
       done = total = reused = 0;
       await lib.batch(
@@ -120,9 +131,15 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
             message = s;
           });
         }
-      });
+      }, replace: replace);
     } finally {
-      HdSession.batchActive = false;
+      cancelKeepScreenOn();
+      try {
+        // Also after a cancelled batch, its finished pages are already replaced.
+        if (replace) await dm.pagesReplaced(widget.books);
+      } finally {
+        HdSession.batchActive = false;
+      }
     }
   }
 
@@ -223,7 +240,21 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
           else ...[
             Text('整本增强 · 已选 ${widget.books.length} 本',
                 style: Theme.of(context).textTheme.titleMedium),
-            const Text('只处理已下载章节。请保持本页在前台，离开或进入后台会停止。再次选择同一批漫画可复用完成页。'),
+            const Text('只处理已下载章节。请保持本页在前台，离开或进入后台会停止。再次选择同一批漫画会跳过已完成的页。'),
+            SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('完成后直接替换原图'),
+                subtitle: Text(replace
+                    ? '每页校验通过后才覆盖，原图不保留且无法恢复'
+                    : '原图保留，高清副本单独存放，会多占空间'),
+                value: replace,
+                onChanged: busy
+                    ? null
+                    : (v) async {
+                        setState(() => replace = v);
+                        (await SharedPreferences.getInstance())
+                            .setBool(_replaceKey, v);
+                      }),
             FilledButton.icon(
                 icon: const Icon(Icons.auto_awesome_outlined),
                 onPressed: busy || client == null ? null : () => run(batch),
@@ -232,7 +263,7 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
           const SizedBox(height: 14),
           if (busy || total > 0)
             LinearProgressIndicator(value: total == 0 ? null : done / total),
-          if (total > 0) Text('已检查 $done / $total 页 · 复用 $reused 页'),
+          if (total > 0) Text('已检查 $done / $total 页 · 其中 $reused 页无需重新处理'),
           Text(message,
               style: TextStyle(color: Theme.of(context).colorScheme.primary)),
           if (busy)

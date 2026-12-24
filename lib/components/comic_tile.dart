@@ -1,5 +1,9 @@
 part of 'components.dart';
 
+/// Covers are decoded at this width in lists. Enough for a tile on a 3x screen,
+/// while the original may need ten times the memory.
+const coverCacheWidth = 540;
+
 class ComicTileMenuOption {
   final String title;
   final IconData icon;
@@ -90,6 +94,15 @@ abstract class ComicTile extends StatelessWidget {
                           setState(() {
                             favorite = true;
                           });
+                        },
+                      ),
+                    if (favoriteItem != null)
+                      ListTile(
+                        leading: const Icon(Icons.download),
+                        title: Text("下载".tl),
+                        onTap: () {
+                          context.pop();
+                          downloadFavorites([favoriteItem!]);
                         },
                       ),
                     if (read != null)
@@ -198,6 +211,12 @@ abstract class ComicTile extends StatelessWidget {
         DesktopMenuEntry(
           text: "阅读".tl,
           onClick: () => Future.microtask(read!),
+        ),
+      if (favoriteItem != null)
+        DesktopMenuEntry(
+          text: "下载".tl,
+          onClick: () =>
+              Future.microtask(() => downloadFavorites([favoriteItem!])),
         ),
       DesktopMenuEntry(
         text: "搜索".tl,
@@ -647,6 +666,7 @@ class NormalComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        cacheWidth: coverCacheWidth,
         image: CachedImageProvider(
           coverPath,
           headers: headers,
@@ -772,6 +792,7 @@ class CustomComicTile extends ComicTile {
 
   @override
   Widget get image => AnimatedImage(
+        cacheWidth: coverCacheWidth,
         image: StreamImageProvider(
             () =>
                 ImageManager().getCustomThumbnail(comic.cover, comic.sourceKey),

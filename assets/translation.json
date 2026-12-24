@@ -587,7 +587,18 @@
     "新复制: @copied 本  跳过: @skipped 本  失败: @failed 本": "新複製: @copied 本  略過: @skipped 本  失敗: @failed 本",
     "文件明细: 复制 @copied / 跳过 @skipped": "檔案明細: 複製 @copied / 略過 @skipped",
     "保存位置:「文件」App → 我的 iPhone → Pica Comic → PicaComic_Backup": "儲存位置:「檔案」App → 我的 iPhone → Pica Comic → PicaComic_Backup",
-    "正在取消...": "正在取消..."
+    "正在取消...": "正在取消...",
+    "已添加 @a 个下载任务, 跳过 @b 个已下载或已在队列中的漫画": "已添加 @a 個下載任務, 跳過 @b 個已下載或已在佇列中的漫畫",
+    "共 @count 本": "共 @count 本",
+    "将删除 @count 本漫画, 此操作无法撤销, 是否继续?": "將刪除 @count 本漫畫, 此操作無法撤銷, 是否繼續?",
+    "自动合并同系列漫画": "自動合併同系列漫畫",
+    "合并为系列": "合併為系列",
+    "拆开系列": "拆開系列",
+    "恢复自动识别系列": "恢復自動識別系列",
+    "系列名称": "系列名稱",
+    "移出系列": "移出系列",
+    "管理章节": "管理章節",
+    "多选下载": "多選下載"
   },
   "en_US": {
     "有可用更新": "Updates available",
@@ -1181,6 +1192,17 @@
     "新复制: @copied 本  跳过: @skipped 本  失败: @failed 本": "Copied: @copied  Skipped: @skipped  Failed: @failed",
     "文件明细: 复制 @copied / 跳过 @skipped": "Files: @copied copied / @skipped skipped",
     "保存位置:「文件」App → 我的 iPhone → Pica Comic → PicaComic_Backup": "Saved to: Files App → On My iPhone → Pica Comic → PicaComic_Backup",
-    "正在取消...": "Cancelling..."
+    "正在取消...": "Cancelling...",
+    "已添加 @a 个下载任务, 跳过 @b 个已下载或已在队列中的漫画": "Added @a downloads, skipped @b already downloaded or queued",
+    "共 @count 本": "@count volumes",
+    "将删除 @count 本漫画, 此操作无法撤销, 是否继续?": "@count comics will be deleted. This cannot be undone. Continue?",
+    "自动合并同系列漫画": "Group comics of the same series",
+    "合并为系列": "Merge into a series",
+    "拆开系列": "Split series",
+    "恢复自动识别系列": "Detect series automatically",
+    "系列名称": "Series name",
+    "移出系列": "Remove from series",
+    "管理章节": "Manage chapters",
+    "多选下载": "Select to download"
   }
 }

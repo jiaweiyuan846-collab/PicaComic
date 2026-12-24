@@ -51,10 +51,10 @@ class ComicReadingPageLogic extends StateController {
       hd.reset();
       return;
     }
-    final ep = order;
+    final (data, ep) = this.data.resolve(order);
     final chapter = urls;
     final book = data.downloadId;
-    unawaited(hd.focus(ep, (index - 1).clamp(0, chapter.length - 1),
+    unawaited(hd.focus(order, (index - 1).clamp(0, chapter.length - 1),
         chapter.length, (i, job) async {
       final lib = await HdLibrary.local;
       job.check();

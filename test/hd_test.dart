@@ -2,9 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/hd/client.dart';
 import 'package:pica_comic/hd/library.dart';
+
+class Marks implements HdMarks {
+  final digests = <String>{};
+  @override
+  void add(String digest) => digests.add(digest);
+  @override
+  bool contains(String digest) => digests.contains(digest);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -13,7 +22,7 @@ void main() {
   setUp(() {
     dir = Directory.systemTemp.createTempSync('pica-hd-test-');
     lib = HdLibrary(Directory('${dir.path}/persistent'),
-        Directory('${dir.path}/cache'), () async => 2048 * mib,
+        Directory('${dir.path}/cache'), () async => 2048 * mib, Marks(),
         limit: 45);
   });
   tearDown(() => dir.deleteSync(recursive: true));
@@ -82,7 +91,7 @@ void main() {
         throwsA(isA<HdError>()));
     await lib.clear(lib.folder('id'));
     expect(await lib.size(lib.base), 0);
-    final low = HdLibrary(lib.base, lib.cache, () async => 64 * mib);
+    final low = HdLibrary(lib.base, lib.cache, () async => 64 * mib, Marks());
     await expectLater(low.page('id', a, send, cancel, persist: true),
         throwsA(isA<HdError>()));
   });
@@ -127,6 +136,100 @@ void main() {
     for (final (i, path) in paths.indexed) {
       expect(File('${dir.path}/$path').readAsBytesSync(), [i]);
     }
+  });
+  group('replacing the originals', () {
+    final books = {'a': 'first', 'b': 'second'};
+    late List<File> pages;
+    List<int> contents() => [for (final p in pages) p.readAsBytesSync().first];
+    void ignore(int a, int b, int c, String d) {}
+    Future<void> replace(HdRequest send, [HdCancel? cancel, HdProgress? p]) =>
+        lib.batch(dir.path, books, send, cancel ?? HdCancel(), p ?? ignore,
+            replace: true);
+    Future<Uint8List> enhance(Uint8List data, HdCancel _) async =>
+        Uint8List.fromList([data.first + 100, 1, 2]);
+
+    setUp(() {
+      Directory('${dir.path}/first/1').createSync(recursive: true);
+      Directory('${dir.path}/second').createSync();
+      pages = [
+        for (final (i, path) in [
+          'first/1/0.png',
+          'first/1/1.jpg',
+          'second/0.webp',
+          'first/cover.jpg'
+        ].indexed)
+          File('${dir.path}/$path')..writeAsBytesSync([i])
+      ];
+    });
+    tearDown(() {
+      expect(Directory('${dir.path}/.pica-hd-work').existsSync(), isFalse);
+    });
+
+    test('keeps names, covers and page count, uses no second copy', () async {
+      await replace(enhance);
+      expect(contents(), [100, 101, 102, 3]);
+      expect(Directory('${dir.path}/first/1').listSync(), hasLength(2));
+      expect(await lib.size(lib.base), 0);
+      expect(await lib.size(lib.cache), 0);
+    });
+    test('never enhances a replaced page again', () async {
+      int calls = 0, reused = 0;
+      Future<Uint8List> count(Uint8List data, HdCancel c) {
+        calls++;
+        return enhance(data, c);
+      }
+
+      await replace(count);
+      await replace(count, null, (_, __, r, ____) => reused = r);
+      expect((calls, reused), (3, 3));
+      expect(contents(), [100, 101, 102, 3]);
+      final shown = await lib.page(
+          'a', pages.first.readAsBytesSync(), null, HdCancel(),
+          persist: false);
+      expect(shown.bytes.first, 100);
+    });
+    test('failure or cancel leaves complete pages and can be resumed',
+        () async {
+      int calls = 0;
+      await expectLater(
+          replace((data, c) async =>
+              ++calls == 2 ? throw const HdUnreachable('lost') : enhance(data, c)),
+          throwsA(isA<HdUnreachable>()));
+      expect(contents(), [100, 1, 2, 3]);
+      final cancel = HdCancel();
+      await expectLater(replace((data, c) {
+        cancel.cancel();
+        return enhance(data, c);
+      }, cancel), throwsA(isA<HdError>()));
+      expect(contents(), [100, 1, 2, 3]);
+      await replace(enhance);
+      expect(contents(), [100, 101, 102, 3]);
+    });
+    test('unsupported pages are skipped and stay untouched', () async {
+      String last = '';
+      await replace(
+          (data, c) async => data.first == 1
+              ? throw const HdError('仅支持静态图')
+              : enhance(data, c),
+          null,
+          (_, __, ___, m) => last = m);
+      expect(contents(), [100, 1, 102, 3]);
+      expect(last, contains('1 页'));
+    });
+    test('a copy stored earlier is used instead of the computer', () async {
+      await lib.batch(dir.path, books, enhance, HdCancel(), ignore);
+      expect(contents(), [0, 1, 2, 3]);
+      await replace((_, __) => throw StateError('not needed'));
+      expect(contents(), [100, 101, 102, 3]);
+      expect(await lib.size(lib.base), 0);
+    });
+  });
+  test('unreachable computers are explained by their network', () {
+    expect(HdUnreachable.explain('172.25.112.1', ['192.168.0.12']),
+        contains('不在同一网段'));
+    expect(HdUnreachable.explain('192.168.0.107', ['192.168.0.12']),
+        contains('防火墙'));
+    expect(HdUnreachable.explain('192.168.0.107', []), contains('防火墙'));
   });
   final exe = Platform.environment['PICA_HD_EXE'];
   test(
@@ -197,7 +300,7 @@ void main() {
             }
             return client.enhance(bytes, cancel);
           }, HdCancel(), (_, __, ___, ____) {}),
-          throwsA(isA<SocketException>()));
+          throwsA(isA<HdUnreachable>()));
       expect(await lib.size(lib.folder('x')), greaterThan(0));
       expect(await lib.size(lib.folder('y')), 0);
       int reused = 0;
@@ -213,8 +316,20 @@ void main() {
       final offline =
           await lib.page('y', input, null, HdCancel(), persist: false);
       expect(offline.reused, true);
-      expect(ByteData.sublistView(offline.bytes).getUint32(16), 1440);
-      expect(ByteData.sublistView(offline.bytes).getUint32(20), 2048);
+      Future<(int, int)> sizeOf(Uint8List data) async {
+        final image = await ui.ImageDescriptor.encoded(
+            await ui.ImmutableBuffer.fromUint8List(data));
+        return (image.width, image.height);
+      }
+
+      expect(await sizeOf(offline.bytes), (1440, 2048));
+      await lib.batch(dir.path, books, client.enhance, HdCancel(),
+          (_, __, ___, ____) {},
+          replace: true);
+      final replaced = File('${dir.path}/two/0.png').readAsBytesSync();
+      expect(await sizeOf(replaced), (1440, 2048));
+      // JPEG, although older versions of the computer program return PNG.
+      expect(replaced.sublist(0, 2), client.compact ? [0xff, 0xd8] : [137, 80]);
     } finally {
       p.stdin.writeln('stop');
       await p.stdin.close();
