@@ -1,0 +1,31 @@
+# Unsigned iOS build on Codemagic, as an alternative to .github/workflows/main.yml.
+# No triggering section: builds only start by hand from the Codemagic web page.
+workflows:
+  ios-unsigned:
+    name: Build IOS (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: 3.50.3
+      xcode: 16.4
+      cocoapods: default
+    scripts:
+      - name: Show tool versions
+        script: |
+          xcodebuild -version
+          flutter --version
+      - name: Get packages
+        script: flutter pub get
+      - name: Build without code signing
+        script: flutter build ios --release --no-codesign
+      - name: Package the IPA
+        script: |
+          set -e
+          cd build/ios/iphoneos
+          rm -rf Payload app-ios.ipa
+          mkdir Payload
+          cp -R Runner.app Payload/
+          zip -qry app-ios.ipa Payload
+          ls -lh app-ios.ipa
+    artifacts:
+      - build/ios/iphoneos/app-ios.ipa
