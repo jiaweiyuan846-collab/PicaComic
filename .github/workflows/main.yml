@@ -10,7 +10,7 @@ on:
         default: false
 jobs:
   Build_IOS:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
