@@ -192,5 +192,68 @@ void main() {
       expect(compare(volA, volB).identical, isFalse);
       expect(() => manager.recycleBin.move(volA, volB), throwsStateError);
     });
+
+    test('baseline: checkLibrary accepts complete multi-chapter comic with blank chapter title', () async {
+      final staged = root.createTempSync('cat1-staged-ok-');
+      addTearDown(() {
+        if (staged.existsSync()) staged.deleteSync(recursive: true);
+      });
+      final db = sqlite3.open('${staged.path}/download.db');
+      db.execute('''
+        CREATE TABLE download (
+          id text primary key, title text, subtitle text,
+          time int, directory text, size int, json text
+        )
+      ''');
+      db.dispose();
+      _insertPicacgComic(
+        '${staged.path}/download.db',
+        id: 'comicBlank',
+        title: 'Comic Blank Ep',
+        directory: 'comicBlank',
+        chapters: ['Ep 1', '', 'Ep 3'],
+        downloadedChapters: [0, 2],
+      );
+      Directory('${staged.path}/comicBlank/1').createSync(recursive: true);
+      File('${staged.path}/comicBlank/1/0.png').writeAsBytesSync(_validPngA);
+      Directory('${staged.path}/comicBlank/3').createSync(recursive: true);
+      File('${staged.path}/comicBlank/3/0.png').writeAsBytesSync(_validPngA);
+
+      expect(await DownloadManager.checkLibrary(staged), isTrue);
+    });
+
+    test('checkLibrary must reject missing chapter directory even when blank chapter titles shrink eps.length', () async {
+      final staged = root.createTempSync('cat1-staged-miss-');
+      addTearDown(() {
+        if (staged.existsSync()) staged.deleteSync(recursive: true);
+      });
+      final db = sqlite3.open('${staged.path}/download.db');
+      db.execute('''
+        CREATE TABLE download (
+          id text primary key, title text, subtitle text,
+          time int, directory text, size int, json text
+        )
+      ''');
+      db.dispose();
+      // DownloadedComic.eps filters blank titles via getNoBlankList(), so
+      // ['Ep 1', '', 'Ep 3'] has eps.length == 2 while chapter index 2 (folder '3')
+      // is recorded in downloadedChapters.
+      _insertPicacgComic(
+        '${staged.path}/download.db',
+        id: 'comicBlank',
+        title: 'Comic Blank Ep',
+        directory: 'comicBlank',
+        chapters: ['Ep 1', '', 'Ep 3'],
+        downloadedChapters: [0, 2],
+      );
+      Directory('${staged.path}/comicBlank/1').createSync(recursive: true);
+      File('${staged.path}/comicBlank/1/0.png').writeAsBytesSync(_validPngA);
+      // Chapter 3 directory is completely missing from the backup.
+
+      await expectLater(
+        DownloadManager.checkLibrary(staged),
+        throwsA(isA<IncompleteLibrary>()),
+      );
+    });
   });
 }
