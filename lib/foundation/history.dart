@@ -345,7 +345,7 @@ class HistoryManager {
   }
 
   /// [tick] is null if [row] is of a version without the clock. Nobody knows
-  /// whether its position is newer, so it never replaces one.
+  /// whether its position is newer, so it never replaces one that was read.
   void _mergeRow(List<Object?> row, int? tick, bool reading) {
     final target = row[0] as String;
     final existing = _db.select("SELECT * FROM history WHERE target = ?;", [target]);
@@ -362,7 +362,6 @@ class HistoryManager {
       _db.execute("UPDATE history SET finished = 1 WHERE target = ?;", [target]);
     }
     final stamp = _tickOf(target);
-    if (tick == null && stamp == null) return;
     // Opening the page of a comic creates an entry, but nothing was read then.
     final read = local.ep > 0 || local.readEpisode.isNotEmpty;
     final mine = max(stamp ?? 0, read ? local.time.millisecondsSinceEpoch : 0);
@@ -372,6 +371,16 @@ class HistoryManager {
     }.join(',');
     final ep = row[6] as int, page = row[7] as int;
     final moved = ep != local.ep || page != local.page;
+    if (tick == null && stamp == null && !read) {
+      // There is nothing to compare, any position is better than none.
+      if (ep == 0 && readEpisode.isEmpty) return;
+      _db.execute("""
+        UPDATE history
+        SET time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+        WHERE target = ?;
+      """, [row[4], ep, page, readEpisode, row[9], target]);
+      return;
+    }
     // Both devices have to choose the same one if the ticks are equal.
     final newer = tick != null &&
         (tick > mine ||

@@ -852,10 +852,13 @@ Future<bool> importData(
 /// backup is only saved after everything else, so an interrupted import is
 /// repeated. Never starts an upload.
 ///
-/// * [restore]: apply the settings even if they are not newer.
+/// * [restore]: apply the settings even if they are not newer, and bring back
+///   the favorites that were deleted on this device.
 /// * [keepSettings]: only merge favorites, history and tags.
 /// * [manual]: replace all settings and, if there are any, the downloads.
 ///   Throws an [UnusableLibrary] if those are not complete.
+/// * [again]: a version without the clocks merged it before. Change nothing if
+///   it has none, that would only bring back what was deleted since.
 /// * [onIncomplete]: gets the names of the comics that are not complete, and
 ///   returns whether to import everything else. Those that this device already
 ///   has are kept. Without it nothing is imported.
@@ -864,6 +867,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     {bool restore = false,
     bool keepSettings = false,
     bool manual = false,
+    bool again = false,
     Future<bool> Function(List<String> names)? onIncomplete,
     void Function(String)? onNotice}) async {
   final path = App.dataPath;
@@ -891,6 +895,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     var library = Directory('$staging/download');
     final cookies = File('$staging/cookies.db');
     var unreadable = 0;
+    final bool older;
     try {
       await Isolate.run(() => extractZip(file, staging));
       for (final item in Directory(staging).listSync()) {
@@ -925,7 +930,8 @@ Future<Map<String, dynamic>> importBackup(String file,
           old.existsSync() ? old : File('$staging/local_favorite.db'));
       // Older versions merge a backup without the progress and the deletions in
       // it, so theirs do not contain all of it.
-      if (clock.isEmpty && favoriteClock.isEmpty) json.remove("merged");
+      older = clock.isEmpty && favoriteClock.isEmpty;
+      if (older) json.remove("merged");
       if (cookies.existsSync() && cookies.lengthSync() > 0) {
         CookieJarSql.check(cookies);
       }
@@ -934,6 +940,8 @@ Future<Map<String, dynamic>> importBackup(String file,
     } catch (e) {
       throw FormatException('Damaged backup: $e');
     }
+
+    if (again && older) return json;
 
     var useLibrary = manual && library.existsSync();
     var skipped = const <String>[];
@@ -992,7 +1000,8 @@ Future<Map<String, dynamic>> importBackup(String file,
               reader.data.resolve(seen.order).$1.id
         },
         mergeFavorites: (db) => LocalFavoritesManager()
-            .mergeBackup(db, favorites, favoriteClock, manual: manual));
+            .mergeBackup(db, favorites, favoriteClock,
+                manual: manual, restore: restore));
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {

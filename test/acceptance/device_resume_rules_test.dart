@@ -554,6 +554,27 @@ void main() {
       });
     });
 
+    test('restoring from the cloud keeps what is deleted there', () async {
+      await onA(() async {
+        addFavorites('Shelf', ['a', 'b']);
+        await upload();
+      });
+      await onB(() async {
+        await download();
+        delete('Shelf', 'b');
+        await upload();
+      });
+      await onA(() async {
+        server.failure = 'offline';
+        delete('Shelf', 'a');
+        await Webdav.idle;
+        server.failure = '';
+        expect(inFolder('Shelf'), {'b'});
+        expect(await Webdav.downloadData(server.config), isTrue);
+        expect(inFolder('Shelf'), {'a'});
+      });
+    });
+
     test('a deletion during the export does not damage the backup', () async {
       late String file;
       await onA(() async {
@@ -669,6 +690,177 @@ void main() {
       });
     });
   });
+
+  group('update of a device that synced with an older version',
+      skip: zipMissing, () {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    const day = 86400;
+    final left = '${now - 40 * day}.picadata';
+    final month = '${now - 30 * day}.picadata';
+    final between = '${now - 3 * day}.picadata';
+    final recent = '$now.picadata';
+
+    late List<int> betweenData;
+
+    /// B has all but [left] as merged, without what is new in [recent].
+    Future<void> prepare() async {
+      late List<int> monthData, recentData;
+      await cluster.on(cluster.deviceA, () async {
+        Future<List<int>> pack(String name) async =>
+            File(await export(name)).readAsBytesSync();
+        addFavorites('Shelf', ['gone', 'kept']);
+        monthData = await pack('month');
+        delete('Shelf', 'gone');
+        await read('between', 4);
+        betweenData = await pack('between');
+        HistoryManager().remove('between');
+        await read('book', 9);
+        recentData = await pack('recent');
+        HistoryManager().remove('book');
+      });
+      await cluster.on(cluster.deviceB, () async {
+        await HistoryManager().addHistory(makeHistory('book', page: 2));
+        addFavorites('Shelf', ['kept']);
+        forgetClocks();
+      });
+      await onB(() async {
+        Webdav.importer = (_) async => true;
+        server.files.addAll({'/$left': monthData, '/$recent': recentData});
+        await download();
+        server.files['/$month'] = monthData;
+        await download();
+        Webdav.importer = null;
+        expect(Webdav.state.seen.keys, {month, recent});
+        expect(Webdav.state.deferred.keys, {left});
+        final file = File('${root.path}/webdav_sync.json');
+        final json = jsonDecode(file.readAsStringSync()) as Map;
+        file.writeAsStringSync(jsonEncode(json..remove('clock')));
+        Webdav.reset();
+      });
+    }
+
+    test('merges the last day once more, and not what is older', () async {
+      await prepare();
+      await onB(() async {
+        server.failure = 'get';
+        expect(await Webdav.downloadData(), isFalse);
+        server.failure = '';
+        Webdav.reset(); // a restart
+        server.files['/$between'] = betweenData;
+        server.requests.clear();
+        await download();
+        List<String> loaded() =>
+            server.requests.where((r) => r.startsWith('GET')).toList();
+        expect(loaded(), ['GET /$recent', 'GET /$between']);
+        expect((page('book'), page('between')), (9, 4));
+        expect(inFolder('Shelf'), {'kept'});
+        expect(Webdav.state.deferred.keys, {left});
+
+        Webdav.reset();
+        server.requests.clear();
+        await download();
+        expect(loaded(), isEmpty);
+      });
+    });
+
+    test('does not merge what an older version uploaded again', () async {
+      final older = '${now - 60}.picadata';
+      await cluster.on(cluster.deviceA, () async {
+        addFavorites('Shelf', ['gone', 'kept']);
+        await read('removed', 5);
+        ImageFavoriteManager.add(
+            const ImageFavorite('image', '', 'image', 1, 1, {}));
+        forgetClocks();
+        server.files['/$older'] =
+            File(await export('older')).readAsBytesSync();
+        delete('Shelf', 'gone');
+        HistoryManager().remove('removed');
+        ImageFavoriteManager.delete(
+            const ImageFavorite('image', '', 'image', 1, 1, {}));
+        await read('book', 9);
+        server.files['/$recent'] =
+            File(await export('recent')).readAsBytesSync();
+      });
+      await cluster.on(cluster.deviceB, () async {
+        await HistoryManager().addHistory(makeHistory('book', page: 2));
+        addFavorites('Shelf', ['kept']);
+        forgetClocks();
+      });
+      await onB(() async {
+        Webdav.importer = (_) async => true;
+        await download();
+        Webdav.importer = null;
+        expect(Webdav.state.seen.keys, {older, recent});
+        final file = File('${root.path}/webdav_sync.json');
+        final json = jsonDecode(file.readAsStringSync()) as Map;
+        file.writeAsStringSync(jsonEncode(json..remove('clock')));
+        Webdav.reset();
+
+        server.requests.clear();
+        await download();
+        expect(server.requests, contains('GET /$older'));
+        expect(page('book'), 9);
+        expect(inFolder('Shelf'), {'kept'});
+        expect(page('removed'), isNull);
+        expect(ImageFavoriteManager.exist('image', 1, 1), isFalse);
+
+        // It is noted as merged.
+        Webdav.reset();
+        server.requests.clear();
+        await download();
+        expect(server.requests.where((r) => r.startsWith('GET')), isEmpty);
+
+        // One that this device does not know is merged as always.
+        server.files['/${now - 30}.picadata'] = server.files['/$older']!;
+        await download();
+        expect(inFolder('Shelf'), {'gone', 'kept'});
+        expect(page('removed'), 5);
+        expect(ImageFavoriteManager.exist('image', 1, 1), isTrue);
+      });
+    });
+
+    test('an upload before that does not hide backups from others', () async {
+      await prepare();
+      await cluster.on(cluster.deviceB, () async {
+        // Others only trust the list of merged backups if there is a clock.
+        appdata.settings[45] = '';
+        await read('other', 3);
+        expect(await Webdav.uploadData(server.config), isTrue);
+      });
+      await onA(() async {
+        expect(page('book'), isNull);
+        await download();
+        expect(page('book'), 9);
+      });
+    });
+  });
+
+  test('without any clock only an entry that was not read gets a position',
+      () async {
+    late String file;
+    await onA(() async {
+      await read('opened', 7, ep: 3, episodes: {1, 3});
+      await read('read', 7, ep: 3, episodes: {1, 3});
+      forgetClocks();
+      file = await export('older');
+    });
+    await onB(() async {
+      await HistoryManager().addHistory(
+          makeHistory('opened', ep: 0, page: 0, readEpisode: {}));
+      await HistoryManager()
+          .addHistory(makeHistory('read', ep: 2, page: 4, readEpisode: {2}));
+      forgetClocks();
+      await merge(file);
+      for (final (target, ep, page, episodes) in [
+        ('opened', 3, 7, {1, 3}),
+        ('read', 2, 4, {1, 2, 3}),
+      ]) {
+        final history = HistoryManager().findSync(target)!;
+        expect((history.ep, history.page), (ep, page), reason: target);
+        expect(history.readEpisode, episodes, reason: target);
+      }
+    });
+  }, skip: zipMissing);
 
   test('a backup of an older version does not cover others', () async {
     await onA(() async {

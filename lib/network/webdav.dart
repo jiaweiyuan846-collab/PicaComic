@@ -44,6 +44,11 @@ class SyncState {
   /// How many milliseconds the clock of the server is ahead of this device.
   int clockOffset = 0;
 
+  /// The file is from a version that merged backups without the progress and
+  /// the deletions in them. Such a file has no clock. It is saved without one
+  /// until [WebdavBackups._recheck] is done.
+  bool outdated = false;
+
   SyncState(this.file) {
     try {
       if (!file.existsSync()) return;
@@ -58,6 +63,7 @@ class SyncState {
       this.seen = seen;
       this.own = own;
       this.deferred = deferred;
+      outdated = json['clock'] is! int;
     } catch (_) {
       Log.warning('Sync', 'The sync state is not readable');
     }
@@ -71,6 +77,7 @@ class SyncState {
     own = {};
     deferred = {};
     parts = {};
+    outdated = false;
   }
 
   /// Learn the time from a response of the server. All devices use the same
@@ -105,7 +112,7 @@ class SyncState {
             'deferred': deferred,
             'parts': parts.toList(),
             'pending': pending,
-            'clock': clockOffset,
+            if (!outdated) 'clock': clockOffset,
           }),
           flush: true);
       temp.renameSync(file.path);
@@ -147,6 +154,10 @@ class WebdavBackups {
   /// How many older backups the last [pull] found and did not merge.
   int newlyDeferred = 0;
 
+  /// An older version merged the backup that [pull] is importing, see
+  /// [_recheck]. If it has no clock either, there is nothing new in it.
+  bool again = false;
+
   static int? _version(dav.File file) {
     if (file.isDir != false) return null;
     final match = RegExp(r'^(\d+)\.picadata$').firstMatch(file.name ?? '');
@@ -167,6 +178,8 @@ class WebdavBackups {
   static String _identity(dav.File file) => '${file.size}|${file.eTag ?? ''}|'
       '${file.mTime?.toUtc().toIso8601String() ?? ''}';
 
+  static String _againIdentity(dav.File file) => 'again ${_identity(file)}';
+
   bool _isKnown(dav.File file) =>
       state.seen[file.name] == _identity(file) ||
       state.own[file.name] == _identity(file);
@@ -177,6 +190,23 @@ class WebdavBackups {
   void _setSeen(dav.File file) {
     state.seen[file.name!] = _identity(file);
     state.deferred.remove(file.name);
+  }
+
+  /// After an update, merge the known backups of the last day once more. Those
+  /// before could bring back what was deleted since, like in the first sync.
+  void _recheck(List<dav.File> backups) {
+    if (!state.outdated || backups.isEmpty) return;
+    final newest = _version(backups.first) ?? 0;
+    for (final file in backups) {
+      final version = _version(file);
+      if (version == null || version < newest - 86400) continue;
+      // No file has this identity. The name stays, this is not a first sync.
+      if (state.seen[file.name] == _identity(file)) {
+        state.seen[file.name!] = _againIdentity(file);
+      }
+    }
+    state.outdated = false;
+    state.save();
   }
 
   String _key(dav.File file) =>
@@ -206,6 +236,7 @@ class WebdavBackups {
     newlyDeferred = 0;
     final backups = candidates(files);
     if (backups.isEmpty) return PullResult.empty;
+    _recheck(backups);
     // Other devices can replace every known backup while this one is offline.
     final firstSync =
         state.seen.isEmpty && state.own.isEmpty && state.deferred.isEmpty;
@@ -242,6 +273,7 @@ class WebdavBackups {
         if (size != null && size != File(path).lengthSync()) {
           throw const HttpException('Interrupted download');
         }
+        again = !restore && state.seen[file.name] == _againIdentity(file);
         try {
           final data = await import(path);
           _damaged.remove(_key(file));
@@ -304,6 +336,8 @@ class WebdavBackups {
   Future<(int, bool)> publish(
       int now, Future<String> Function(int) export) async {
     final files = await client.readDir(directory);
+    // Otherwise the new one tells others that it contains them.
+    _recheck(candidates(files));
     final last = files.map(_version).nonNulls.fold(0, max);
     final version = max(now, last + 1);
     final local = File(await export(version));
@@ -438,10 +472,15 @@ class Webdav {
   }
 
   static Future<Map<String, dynamic>> _import(String path,
-      {bool restore = false, bool keepSettings = false}) async {
+      {bool restore = false,
+      bool keepSettings = false,
+      bool again = false}) async {
     if (importer == null) {
       return importBackup(path,
-          restore: restore, keepSettings: keepSettings, onNotice: _notices.add);
+          restore: restore,
+          keepSettings: keepSettings,
+          again: again,
+          onNotice: _notices.add);
     }
     if (!await importer!(path)) throw StateError('Import failed');
     return {};
@@ -474,7 +513,8 @@ class Webdav {
         final restore = config != null;
         // Local settings are newer than those in the cloud when uploading.
         final result = await backups.pull(
-            (path) => _import(path, restore: restore, keepSettings: upload),
+            (path) => _import(path,
+                restore: restore, keepSettings: upload, again: backups.again),
             restore: restore,
             older: older);
         _onlyDamaged = result == PullResult.damaged;
@@ -500,7 +540,7 @@ class Webdav {
         if (result == PullResult.failed) return false;
       }
       final (version, foreign) = await backups.publish(
-          DateTime.now().millisecondsSinceEpoch ~/ 1000, exporter);
+          Webdav.now() ~/ 1000, exporter);
       if (_queuedUpload == null) _setPending(false);
       appdata.settings[46] = version.toString();
       await appdata.updateSettings(false);
