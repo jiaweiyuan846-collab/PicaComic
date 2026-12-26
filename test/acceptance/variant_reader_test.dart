@@ -464,4 +464,90 @@ void main() {
       },
     );
   });
+
+  // =========================================================================
+  // Category 4-A: SeriesReadingData marks partially downloaded last book done
+  // =========================================================================
+  group('Category 4-A: series must not mark last volume finished when unread chapters remain', () {
+    testWidgets(
+      'baseline: finishing the true last chapter of the last volume marks it done (0, 0)',
+      (tester) async {
+        appdata.settings[9] = '1';
+        appdata.settings[90] = '1';
+        final vol1 = h.createComic([2], initialEp: 0, initialPage: 0);
+        vol1.historyModel = FakeHistoryModel(vol1.id, title: 'Vol 1');
+        final vol2 = h.createComic([2], initialEp: 0, initialPage: 0);
+        vol2.historyModel = FakeHistoryModel(vol2.id, title: 'Vol 2');
+
+        final series = SeriesReadingData('Series Baseline', [
+          SeriesChapter(vol1, 1, 'Vol 1'),
+          SeriesChapter(vol2, 1, 'Vol 2'),
+        ]);
+
+        await h.open(tester, series, ep: 2, page: 2);
+        await h.settle(tester);
+        await h.close(tester);
+
+        h.expectDb(vol2, ep: 0, page: 0, maxPage: 2, readEpisode: {1});
+        final reopened = SeriesReadingData('Series Baseline', [
+          SeriesChapter(vol1, 1, 'Vol 1'),
+          SeriesChapter(vol2, 1, 'Vol 2'),
+        ]);
+        expect(reopened.resume, (1, 0));
+      },
+    );
+
+    testWidgets(
+      'must-fix: finishing ch1 of a 3-chapter last volume (only ch1 downloaded) must not mark it finished (0, 0)',
+      (tester) async {
+        appdata.settings[9] = '1';
+        appdata.settings[90] = '1';
+        final vol1 = h.createComic([2], initialEp: 0, initialPage: 0);
+        vol1.historyModel = FakeHistoryModel(vol1.id, title: 'Vol 1');
+        // vol2 has 3 chapters in total, but only chapter 1 is downloaded in this series.
+        final vol2 = h.createComic([2, 2, 2], initialEp: 0, initialPage: 0);
+        vol2.historyModel = FakeHistoryModel(vol2.id, title: 'Vol 2');
+
+        final series = SeriesReadingData('Series Partial', [
+          SeriesChapter(vol1, 1, 'Vol 1'),
+          SeriesChapter(vol2, 1, 'Vol 2 · 第1话'),
+        ]);
+
+        await h.open(tester, series, ep: 2, page: 2);
+        await h.settle(tester);
+        expect(
+          h.logic().shownImages.map((e) => (e.$1.order, e.$2 + 1)),
+          contains((2, 2)),
+        );
+        await h.close(tester);
+
+        final snap = h.readDb(vol2.id);
+        expect(snap, isNotNull);
+        expect(
+          (snap!.ep, snap.page),
+          (1, 2),
+          reason:
+              'vol2 still has chapters 2 and 3 unread; finishing downloaded ch1 must not reset its history to finished (0, 0)',
+        );
+        expect(snap.readEpisode, {1});
+
+        // After chapter 2 of vol2 is downloaded later, resuming the series must stay on vol2 instead of resetting to vol1.
+        final vol2Later = FakeReadingData(vol2.id, [2, 2, 2])
+          ..historyModel = FakeHistoryModel(vol2.id, title: 'Vol 2');
+        final vol1Later = FakeReadingData(vol1.id, [2])
+          ..historyModel = FakeHistoryModel(vol1.id, title: 'Vol 1');
+        final expandedSeries = SeriesReadingData('Series Partial', [
+          SeriesChapter(vol1Later, 1, 'Vol 1'),
+          SeriesChapter(vol2Later, 1, 'Vol 2 · 第1话'),
+          SeriesChapter(vol2Later, 2, 'Vol 2 · 第2话'),
+        ]);
+        expect(
+          expandedSeries.resume,
+          (2, 2),
+          reason:
+              'Resuming series after downloading ch2 must continue from vol2 ch1 p2 instead of jumping back to vol1',
+        );
+      },
+    );
+  });
 }
