@@ -228,7 +228,7 @@ void main() {
           final part = write('running/.$i-1.part');
           final page = write('running/${i % 200}.jpg');
           await Future.delayed(Duration.zero);
-          part.renameSync('${manager.path}/running/n$i.png');
+          part.renameSync('${manager.path}/running/n$round-$i.png');
           manager.cancel('unknown'); // saves the queue
           // Not possible while it is copied, a download tries it once.
           try {
