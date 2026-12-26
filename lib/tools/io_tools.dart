@@ -924,6 +924,68 @@ Future<bool?> runExportData(bool includeDownload) async {
   return true;
 }
 
+/// Import failed and rolling back original sources/cookies also failed;
+/// the originals were preserved at [path].
+class _ImportRollbackPreserved implements Exception {
+  final String message;
+  final Object cause;
+
+  const _ImportRollbackPreserved(this.message, this.cause);
+
+  @override
+  String toString() => '$message ($cause)';
+}
+
+/// Move un-restored originals out of [staging] to a protected folder under
+/// [dataPath] that is never auto-cleaned.
+({String? path, bool keepStaging}) _preserveFailedRollback(
+    String dataPath, String staging) {
+  final oldSources = Directory('$staging/old_sources');
+  final oldCookies = File('$staging/previous_cookies.db');
+  final hasSources = oldSources.existsSync();
+  final hasCookies = oldCookies.existsSync();
+  if (!hasSources && !hasCookies) return (path: null, keepStaging: false);
+
+  final recoveryRoot = Directory('$dataPath/import_recovery');
+  Directory? target;
+  var movedAny = false;
+  var keepStaging = false;
+  try {
+    recoveryRoot.createSync(recursive: true);
+    final dirName = findFreeName(
+        [recoveryRoot.path], 'backup_${DateTime.now().millisecondsSinceEpoch}');
+    target = Directory('${recoveryRoot.path}/$dirName')..createSync();
+  } catch (_) {
+    return (path: staging, keepStaging: true);
+  }
+  if (hasSources) {
+    try {
+      oldSources.renameSync('${target.path}/comic_source');
+      movedAny = true;
+    } catch (_) {
+      keepStaging = true;
+    }
+  }
+  if (hasCookies) {
+    try {
+      oldCookies.renameSync('${target.path}/cookies.db');
+      movedAny = true;
+    } catch (_) {
+      keepStaging = true;
+    }
+  }
+  if (!movedAny) {
+    try {
+      target.deleteSync();
+    } catch (_) {}
+    return (path: staging, keepStaging: true);
+  }
+  return (
+    path: keepStaging ? '${target.path}, $staging' : target.path,
+    keepStaging: keepStaging
+  );
+}
+
 /// Why the last [importData] failed, or what it had to leave out.
 String? importMessage;
 
@@ -972,6 +1034,7 @@ Future<bool> importData(
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
     importMessage = switch (e) {
+      _ImportRollbackPreserved() => e.message,
       UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
       FormatException() => "文件已损坏, 当前的数据未改动".tl,
       StateError() => e.message,
@@ -1015,6 +1078,7 @@ Future<Map<String, dynamic>> importBackup(String file,
   Future<void> Function(bool success)? finishLibrary;
   void Function()? undoCookies;
   void Function()? undoSources;
+  var keepStaging = false;
   try {
     // Read everything before changing anything.
     final Map<String, dynamic> json;
@@ -1125,7 +1189,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     }
     LocalFavoritesManager().updateUI();
     return json;
-  } catch (_) {
+  } catch (err) {
     await undoAppdata?.call();
     try {
       undoCookies?.call();
@@ -1137,10 +1201,19 @@ Future<Map<String, dynamic>> importBackup(String file,
     } catch (e) {
       Log.error("importData", "Could not restore comic sources ($e)");
     }
+    final preserved = _preserveFailedRollback(path, staging);
+    if (preserved.keepStaging) keepStaging = true;
+    if (preserved.path case final savedPath?) {
+      final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
+      onNotice?.call(notice);
+      throw _ImportRollbackPreserved(notice, err);
+    }
     rethrow;
   } finally {
     await finishLibrary?.call(false);
-    await Directory(staging).deleteIgnoreError(recursive: true);
+    if (!keepStaging) {
+      await Directory(staging).deleteIgnoreError(recursive: true);
+    }
   }
 }
 

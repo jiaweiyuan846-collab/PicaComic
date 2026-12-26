@@ -644,7 +644,8 @@
     "WebDAV 配置无效: 地址、用户名、密码和路径不能包含分号 (;)": "WebDAV 設定無效: 位址、使用者名稱、密碼和路徑不能包含分號 (;)",
     "WebDAV 配置格式无效": "WebDAV 設定格式無效",
     "WebDAV 地址不能为空": "WebDAV 位址不能為空",
-    "WebDAV 地址格式无效, 请以 http:// 或 https:// 开头": "WebDAV 位址格式無效, 請以 http:// 或 https:// 開頭"
+    "WebDAV 地址格式无效, 请以 http:// 或 https:// 开头": "WebDAV 位址格式無效, 請以 http:// 或 https:// 開頭",
+    "撤销失败, 原来的图源和登录信息已保存到": "撤銷失敗, 原來的圖源和登入資訊已儲存到"
   },
   "en_US": {
     "有可用更新": "Updates available",
@@ -1295,6 +1296,7 @@
     "WebDAV 配置无效: 地址、用户名、密码和路径不能包含分号 (;)": "Invalid WebDAV config: URL, username, password, and path cannot contain semicolons (;)",
     "WebDAV 配置格式无效": "Invalid WebDAV config format",
     "WebDAV 地址不能为空": "WebDAV URL cannot be empty",
-    "WebDAV 地址格式无效, 请以 http:// 或 https:// 开头": "Invalid WebDAV URL format; must start with http:// or https://"
+    "WebDAV 地址格式无效, 请以 http:// 或 https:// 开头": "Invalid WebDAV URL format; must start with http:// or https://",
+    "撤销失败, 原来的图源和登录信息已保存到": "Rollback failed; original sources and login data were saved to"
   }
 }
