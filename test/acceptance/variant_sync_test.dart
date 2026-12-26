@@ -457,4 +457,56 @@ void main() {
           reason: 'must not overwrite local state with older backup when newest is intact');
     });
   });
+
+  group('Category 2: touching or destroying old files before new ones are ready', () {
+    late Directory libDir;
+
+    setUp(() async {
+      manager.dispose();
+      await manager.idle;
+      libDir = root.createTempSync('cat2-lib-');
+      appdata.settings[22] = libDir.path;
+      await manager.init();
+    });
+
+    tearDown(() async {
+      manager.dispose();
+      await manager.idle;
+      if (libDir.existsSync()) libDir.deleteSync(recursive: true);
+    });
+
+    test('baseline: runningExportComic creates zip without touching unrelated files', () async {
+      Directory('${libDir.path}/expSafe/1').createSync(recursive: true);
+      File('${libDir.path}/expSafe/1/0.png').writeAsBytesSync(_validPngA);
+      final unrelated = File('${libDir.path}/keep.zip')..writeAsStringSync('UNRELATED');
+
+      final ok = await runningExportComic(
+        ExportComicData('expSafe', libDir.path, 'ExpSafe', ['Ep 1'], 'expSafe'),
+      );
+      expect(ok, isTrue);
+      expect(unrelated.readAsStringSync(), 'UNRELATED');
+    });
+
+    test('runningExportComic failure must not overwrite or delete an existing same-named zip in download dir', () async {
+      // Pre-existing user archive with the same name as the comic in download dir.
+      final existing = File('${libDir.path}/ExistingZip.zip')
+        ..writeAsBytesSync(utf8.encode('PRECIOUS-OLD-ARCHIVE'));
+      final originalBytes = existing.readAsBytesSync();
+
+      // Comic folder contains a non-numeric subdirectory so _zipComics fails mid-run.
+      Directory('${libDir.path}/existingComic/bad-subdir').createSync(recursive: true);
+      File('${libDir.path}/existingComic/1/0.png')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(_validPngA);
+
+      final ok = await runningExportComic(
+        ExportComicData('existingComic', libDir.path, 'ExistingZip', ['Ep 1'], 'existingComic'),
+      );
+      expect(ok, isFalse);
+      expect(existing.existsSync(), isTrue,
+          reason: 'failed comic export must not delete pre-existing same-named zip');
+      expect(existing.readAsBytesSync(), originalBytes,
+          reason: 'failed comic export must preserve pre-existing zip bytes intact');
+    });
+  });
 }
