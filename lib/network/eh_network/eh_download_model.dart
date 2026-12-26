@@ -164,6 +164,9 @@ class EhDownloadingItem extends DownloadingItem{
   /// still waits for something does not go on.
   int _run = 0;
 
+  @override
+  int get currentRun => downloadType == 0 ? super.currentRun : _run;
+
   String? _downloadLink;
 
   int _currentSpeed = 0;
@@ -252,13 +255,20 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _run++;
       _downloader?.stop();
-      // It still saves its progress and has the archive open.
-      await _downloader?.exited;
-      await _downloader?.unpacking;
-      var directory = Directory(path);
+      await FolderWork.add(path, _removeFolder());
+    }
+  }
+
+  Future<void> _removeFolder() async {
+    // It still saves its progress and has the archive open.
+    await FolderWork.of(path);
+    var directory = Directory(path);
+    try {
       if(await directory.exists()) {
         await directory.delete(recursive: true);
       }
+    } catch(e, s) {
+      log("Failed to remove a canceled download\n$e\n$s", "IO", LogLevel.error);
     }
   }
 
@@ -403,7 +413,7 @@ class _IsolateDownloader{
     final proxy = await getProxy();
     if (_stopped) return;
     final exit = ReceivePort();
-    exited = exit.first;
+    exited = FolderWork.add(savePath, exit.first);
     final spawned = await Isolate.spawn<_DownloadData>(run, _DownloadData(
         port.sendPort, url, savePath, proxy),
         onExit: exit.sendPort);
@@ -423,7 +433,8 @@ class _IsolateDownloader{
       } else if(message == "finish"){
         isolate?.kill(priority: Isolate.immediate);
         isolate = null;
-        final unpacked = await (unpacking = _unpack());
+        final unpacked =
+            await (unpacking = FolderWork.add(savePath, _unpack()));
         if (_stopped) return;
         if (unpacked) {
           updateInfo(total+1, total+1, 0);

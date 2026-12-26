@@ -36,6 +36,33 @@ extension FileExtension on File{
   }
 
   String get extension => path.split('.').last;
+
+  /// Replace the content at once. If the app ends, the previous content is left,
+  /// and nobody ever sees a half-written file: not a backup that is made
+  /// meanwhile, and not somebody who deletes the file right afterwards.
+  ///
+  /// Only for small files.
+  void replaceSync(List<int> bytes) {
+    final temp = File("$path.tmp");
+    try {
+      temp.writeAsBytesSync(bytes);
+      temp.renameSync(path);
+    } catch (_) {
+      if (temp.existsSync()) temp.deleteSync();
+      rethrow;
+    }
+  }
+
+  void replaceWithStringSync(String data) => replaceSync(utf8.encode(data));
+
+  /// A file that is removed while its folder is measured has no size.
+  int get _sizeSync {
+    try {
+      return lengthSync();
+    } on PathNotFoundException {
+      return 0;
+    }
+  }
 }
 
 extension DirectoryExtension on Directory{
@@ -47,7 +74,7 @@ extension DirectoryExtension on Directory{
     double total = 0;
     for(var f in listSync(recursive: true)){
       if(FileSystemEntity.typeSync(f.path)==FileSystemEntityType.file){
-        total += File(f.path).lengthSync()/1024/1024;
+        total += File(f.path)._sizeSync/1024/1024;
       }
     }
     return total;
@@ -58,7 +85,7 @@ extension DirectoryExtension on Directory{
     int total = 0;
     for(var f in listSync(recursive: true)){
       if(FileSystemEntity.typeSync(f.path)==FileSystemEntityType.file){
-        total += await File(f.path).length();
+        total += File(f.path)._sizeSync;
       }
     }
     return total;

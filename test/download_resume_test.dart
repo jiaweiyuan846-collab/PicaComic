@@ -83,10 +83,6 @@ void main() {
     await manager.init();
   });
   tearDown(() async {
-    for (final item in manager.downloading) {
-      item.pause();
-    }
-    manager.downloading.clear();
     manager.dispose();
     await deleteLibraries();
   });
@@ -104,7 +100,7 @@ void main() {
     Directory('${root.path}/dataTemp').createSync();
     expect(await importData('${root.path}/missing.picadata'), isFalse);
     // The files were deleted asynchronously.
-    await Future.delayed(const Duration(milliseconds: 200));
+    await manager.idle;
     expect(manager.downloading.single, same(task));
     expect(file.readAsBytesSync(), png);
   });
@@ -116,7 +112,7 @@ void main() {
     manager.isDownloading = true;
     final file = page(task, '1/1.png');
     manager.dispose();
-    await Future.delayed(const Duration(milliseconds: 200));
+    await manager.idle;
     expect(file.readAsBytesSync(), png);
     expect(manager.isDownloading, isFalse);
   });
@@ -126,7 +122,7 @@ void main() {
     manager.downloading.add(task);
     final file = page(task, '1/1.png');
     manager.cancel('test');
-    await Future.delayed(const Duration(milliseconds: 200));
+    await manager.idle;
     expect(file.existsSync(), isFalse);
     expect(manager.downloading, isEmpty);
   });

@@ -304,7 +304,10 @@ class ReaderTestHarness {
     FakeImage.picture = await createPicture(10, 14);
   }
 
-  void tearDownAll() {
+  Future<void> tearDownAll() async {
+    // The queue is saved a second after the start.
+    DownloadManager().dispose();
+    await DownloadManager().idle;
     try {
       if (root.existsSync()) {
         root.deleteSync(recursive: true);

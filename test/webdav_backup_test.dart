@@ -354,7 +354,7 @@ void main() {
       server.files['/1600000000.picadata'] = zip;
       expect(await Webdav.uploadData(), isTrue);
       expect(syncProblem, contains('较早的备份未合并'));
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Webdav.idle;
       expect(imported, ['GET $old']);
       expect(server.requests.where((r) => r.startsWith('PUT')), hasLength(1));
       expect(Webdav.state.deferred, hasLength(1));
@@ -406,13 +406,17 @@ void main() {
         server.failure = '';
         server.requests.clear();
         Webdav.syncData();
-        await Future.delayed(const Duration(seconds: 1));
+        await until(() => !Webdav.state.pending);
+        await Webdav.idle;
         expect(server.requests.where((r) => r.startsWith('PUT')), hasLength(1));
         Webdav.reset();
         expect(Webdav.state.pending, isFalse);
 
         server.requests.clear();
         Webdav.syncData();
+        await until(() => server.requests.isNotEmpty);
+        await Webdav.idle;
+        // Time for an upload, which must not come.
         await Future.delayed(const Duration(seconds: 1));
         expect(server.requests, ['PROPFIND /']);
       });

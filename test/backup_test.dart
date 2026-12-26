@@ -69,6 +69,7 @@ void main() {
   });
   tearDown(() async {
     appdata.settings[45] = '';
+    await Webdav.idle;
     await server.stop();
     manager.dispose();
     await deleteLibraries();
@@ -85,7 +86,7 @@ void main() {
   });
 
   /// Uploads that were started without waiting for them.
-  Future<void> settle() => Future.delayed(const Duration(milliseconds: 300));
+  Future<void> settle() => Webdav.idle;
 
   History entry(String target, [int page = 1]) => History.fromMap({
         'type': 0,

@@ -50,6 +50,7 @@ void main() {
   });
   tearDown(() async {
     appdata.settings[45] = '';
+    await Webdav.idle;
     await server.stop();
   });
   tearDownAll(() {
@@ -133,6 +134,7 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 250));
       versions.add(version());
     }
+    await Webdav.idle;
     expect(versions, hasLength(2));
     expect(server.requests.where((r) => r.startsWith('PUT')), hasLength(1));
   });

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,21 +43,25 @@ Directory createLibrary() {
   return _libraries.last;
 }
 
-/// After the download manager was disposed.
+/// After the download manager was disposed. A file that is still open is a
+/// fault, and must not be hidden by trying again.
 Future<void> deleteLibraries() async {
-  for (final library in _libraries) {
-    for (int i = 0; library.existsSync(); i++) {
-      try {
-        library.deleteSync(recursive: true);
-      } on FileSystemException {
-        // The download queue is saved a second after the start, and that may
-        // be going on right now.
-        if (i == 20) rethrow;
-        await Future.delayed(const Duration(milliseconds: 50));
-      }
-    }
-  }
+  await DownloadManager().idle;
+  final libraries = _libraries.toList();
   _libraries.clear();
+  for (final library in libraries) {
+    if (library.existsSync()) library.deleteSync(recursive: true);
+  }
+}
+
+/// Waits for [done] however long the computer needs. The limit only ends a test
+/// that would never finish.
+Future<void> until(bool Function() done) async {
+  final watch = Stopwatch()..start();
+  while (!done()) {
+    if (watch.elapsed > const Duration(minutes: 1)) fail('Never happened');
+    await Future.delayed(const Duration(milliseconds: 20));
+  }
 }
 
 /// What a device knows after it starts for the first time.

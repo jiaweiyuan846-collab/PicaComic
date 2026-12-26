@@ -509,7 +509,18 @@ void clearUserData(BuildContext context) {
                   onPressed: () => App.globalBack(), child: Text("取消".tl)),
               TextButton(
                   onPressed: () async {
-                    await clearAppdata();
+                    App.globalBack();
+                    // A running sync has to end first.
+                    var dialog = showLoadingDialog(App.globalContext!,
+                        barrierDismissible: false, allowCancel: false);
+                    try {
+                      await clearAppdata();
+                    } catch (e, s) {
+                      Log.error("clearAppdata", "$e\n$s");
+                      dialog.close();
+                      showToast(message: "未能删除所有数据".tl);
+                      return;
+                    }
                     App.offAll(() => const WelcomePage());
                     MyApp.updater?.call();
                   },
