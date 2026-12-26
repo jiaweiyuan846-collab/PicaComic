@@ -1,0 +1,484 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqlite3/sqlite3.dart' show sqlite3;
+
+import 'reader_test_harness.dart';
+
+const _key = 'nextmore';
+
+/// More tests for the page shown after the end of a comic, see
+/// `test/next/next_book_page_test.dart` for the agreed ones.
+void main() {
+  final h = ReaderTestHarness();
+  final favorites = LocalFavoritesManager();
+  String? searchError;
+  var found = <CustomComic>[];
+  final searched = <String>[];
+
+  setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
+    await h.setUpAll();
+  });
+
+  setUp(() async {
+    h.resetSettings();
+    appdata.settings[91] = '1000';
+    appdata.settings[92] = '1';
+    appdata.searchHistory = [];
+    searchError = null;
+    found = [];
+    searched.clear();
+    for (final folder in favorites.folderNames.toList()) {
+      favorites.deleteFolder(folder);
+    }
+    final downloads = DownloadManager().getAll();
+    if (downloads.isNotEmpty) {
+      await DownloadManager().delete([for (final e in downloads) e.id]);
+    }
+    ComicSource.sources.add(ComicSource.named(
+      name: 'S',
+      key: _key,
+      filePath: '',
+      searchPageData: SearchPageData.named(loadPage: (keyword, page, _) async {
+        searched.add(keyword);
+        appdata.searchHistory.add(keyword);
+        if (searchError != null) return Res.error(searchError!);
+        return Res(found, subData: 1);
+      }),
+      loadComicInfo: (id) async => Res(ComicInfoData(
+          'Book $id', '', '', '', {}, null, null, null, 0, null, _key, id)),
+      loadComicPages: (id, ep) async => const Res.error('no connection'),
+    ));
+  });
+
+  tearDown(() => ComicSource.sources.removeWhere((s) => s.key == _key));
+
+  tearDownAll(h.tearDownAll);
+
+  _Data comic(String id, List<int> lengths,
+      {String author = '', String? title, bool chapters = true}) {
+    final data = _Data(id, lengths, title ?? 'Book $id', author, chapters);
+    HistoryManager().addHistory(History(HistoryType(_key.hashCode),
+        DateTime.now(), data.title, author, '', 0, 0, id, {}, null));
+    return data;
+  }
+
+  void favorite(String folder, String id) {
+    if (!favorites.folderNames.contains(folder)) favorites.createFolder(folder);
+    favorites.addComic(
+        folder,
+        FavoriteItem(
+          target: id,
+          name: 'Book $id',
+          coverPath: '',
+          author: '',
+          type: FavoriteType(_key.hashCode),
+          tags: const [],
+        ));
+  }
+
+  void download(String id) {
+    final manager = DownloadManager();
+    final dir = Directory('${manager.path}/$id')..createSync(recursive: true);
+    File('${dir.path}/cover.jpg').writeAsBytesSync(kTinyPngBytes);
+    File('${dir.path}/0.png').writeAsBytesSync(kTinyPngBytes);
+    final db = sqlite3.open('${manager.path}/download.db');
+    db.execute('insert or replace into download values (?,?,?,?,?,?,?)', [
+      '$_key-$id', 'Book $id', '', 1, id, 1, //
+      jsonEncode({
+        'comicSize': 1.0, 'downloadedEps': [0], 'chapters': null, //
+        'id': '$_key-$id', 'name': 'Book $id', 'subTitle': '',
+        'tags': <String>[], 'sourceKey': _key, 'sourceName': 'S',
+        'cover': '', 'comicId': id,
+      }),
+    ]);
+    db.dispose();
+    manager.libraryChanged();
+  }
+
+  final marker = find.text('接着看');
+
+  /// Rests at the end of the list, without having pulled the page out.
+  Future<void> toEnd(WidgetTester tester) async {
+    final position = h.logic().scrollController.position;
+    for (int i = 0; i < 100 && position.extentAfter > 0; i++) {
+      await h.scroll(tester, 200);
+    }
+    await h.settle(tester);
+    expect(position.extentAfter, 0);
+    expect(h.logic().isAtNextBook, isFalse);
+    expect(marker, findsNothing);
+  }
+
+  Future<void> pull(WidgetTester tester, double distance) async {
+    final gesture = await tester.startGesture(const Offset(250, 700));
+    final step = distance / 20;
+    for (int i = 0; i < 20; i++) {
+      await gesture.moveBy(Offset(0, -step),
+          timeStamp: Duration(milliseconds: 50 * (i + 1)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    // Rests before lifting the finger, so that only the distance counts
+    await gesture.moveBy(Offset.zero,
+        timeStamp: const Duration(milliseconds: 1500));
+    await gesture.up(timeStamp: const Duration(milliseconds: 1600));
+    await h.settle(tester);
+  }
+
+  group('continuous mode', () {
+    testWidgets('a short pull springs back, a longer one opens the page',
+        (tester) async {
+      final d = comic('pull', [4]);
+      await h.open(tester, d);
+      await toEnd(tester);
+      final offset = h.logic().scrollController.offset;
+
+      await pull(tester, 90);
+      expect(h.logic().isAtNextBook, isFalse);
+      expect(marker, findsNothing);
+      expect(h.logic().scrollController.offset, offset);
+
+      await pull(tester, 300);
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(tester.getTopLeft(marker).dy, lessThan(100));
+
+      // Swiping down returns to the same place
+      await pull(tester, -300);
+      expect(h.logic().isAtNextBook, isFalse);
+      expect(marker, findsNothing);
+      expect(h.logic().scrollController.offset, offset);
+      await h.close(tester);
+      h.expectDb(d, ep: 0, page: 0, maxPage: 4, readEpisode: {1});
+    });
+
+    testWidgets('a fling which reaches the end does not open the page',
+        (tester) async {
+      final d = comic('fling', [4]);
+      await h.open(tester, d);
+      await tester.flingFrom(
+          const Offset(250, 800), const Offset(0, -600), 8000);
+      await tester.pumpAndSettle();
+      expect(h.logic().scrollController.position.extentAfter, 0);
+      expect(h.logic().isAtNextBook, isFalse);
+      expect(marker, findsNothing);
+      await h.close(tester);
+    });
+
+    testWidgets('waits for a last image which is still loading',
+        (tester) async {
+      final d = comic('held', [4]);
+      FakeImage.hold('held/1/4');
+      await h.open(tester, d);
+      for (int i = 0; i < 12; i++) {
+        await h.scroll(tester, 400);
+      }
+      await h.settle(tester);
+      expect(h.logic().isAtNextBook, isFalse);
+      await h.close(tester);
+      expect(h.readDb('held')!.ep, 1);
+    });
+
+    testWidgets('steady auto scroll stops at the end, then the page opens',
+        (tester) async {
+      favorite('A', 'auto');
+      favorite('A', 'auto2');
+      final d = comic('auto', [4]);
+      await h.open(tester, d);
+      h.logic().toggleAutoScroll();
+      expect(h.logic().autoScrolling, isTrue);
+      for (int i = 0; i < 400 && h.logic().autoScrolling; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(h.logic().autoScrolling, isFalse);
+      // Time to look at the last screen
+      await tester.pump(const Duration(seconds: 2));
+      expect(marker, findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      await h.settle(tester, steps: 12);
+      expect(h.logic().isAtNextBook, isTrue);
+      // Stays there, the next comic is not opened by itself
+      await tester.pump(const Duration(seconds: 30));
+      expect(h.logic().data, d);
+      expect(h.logic().isAtNextBook, isTrue);
+      await h.close(tester);
+      expect(h.readDb('auto2'), isNull);
+    });
+
+    testWidgets('a change of the safe area does not keep it from opening',
+        (tester) async {
+      await h.open(tester, comic('inset', [4]));
+      h.logic().toggleAutoScroll();
+      for (int i = 0; i < 400 && h.logic().autoScrolling; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      tester.view.padding = const FakeViewPadding(bottom: 30);
+      await tester.pump(const Duration(seconds: 4));
+      await h.settle(tester, steps: 12);
+      expect(h.logic().isAtNextBook, isTrue);
+      await h.close(tester);
+    });
+
+    testWidgets('auto scroll waiting for the next chapter keeps the last page',
+        (tester) async {
+      final d = comic('wait', [2, 3]);
+      FakeImage.hold('wait/2/');
+      await h.open(tester, d);
+      await h.scroll(tester, 620);
+      await h.settle(tester);
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      expect(h.position(), (1, 1));
+      h.logic().toggleAutoScroll();
+      await h.settle(tester);
+      await h.close(tester);
+      h.expectDb(d, ep: 1, page: 2, maxPage: 2, readEpisode: {1});
+    });
+
+    testWidgets('and the comic before a short one, too', (tester) async {
+      await h.usePicture(tester, 50, 25);
+      final books = [comic('b1', [4]), comic('b2', [1]), comic('b3', [3])];
+      FakeImage.hold('b3/');
+      await h.open(
+          tester,
+          SeriesReadingData('Series',
+              [for (final book in books) SeriesChapter(book, 1, book.id)]));
+      h.logic().toggleAutoScroll();
+      for (int i = 0; i < 200; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await h.close(tester);
+      h.expectDb(books[0], ep: 1, page: 4, maxPage: 4, readEpisode: {1});
+      h.expectDb(books[1], ep: 1, page: 1, maxPage: 1, readEpisode: {1});
+      expect(h.saved(books[0])!.finished, isTrue);
+      expect(h.saved(books[1])!.finished, isTrue);
+      expect(h.saved(books[2])!.readEpisode, isEmpty);
+    });
+
+    testWidgets('a touch after auto scroll keeps the last page',
+        (tester) async {
+      final d = comic('touch', [4]);
+      await h.open(tester, d);
+      h.logic().toggleAutoScroll();
+      for (int i = 0; i < 400 && h.logic().autoScrolling; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final gesture = await tester.startGesture(const Offset(250, 450));
+      await tester.pump(const Duration(milliseconds: 50));
+      await gesture.up();
+      await tester.pump(const Duration(seconds: 20));
+      expect(h.logic().isAtNextBook, isFalse);
+      await h.close(tester);
+    });
+  });
+
+  for (final mode in ['1', '4']) {
+    testWidgets('only the last chapter ends with the page without auto next '
+        'chapter (mode $mode)', (tester) async {
+      appdata.settings[9] = mode;
+      appdata.settings[90] = '0';
+      Future<void> forward() async {
+        if (mode == '4') {
+          await toEnd(tester);
+          await pull(tester, 300);
+        } else {
+          await h.flingPage(tester, mode);
+        }
+      }
+
+      await h.open(tester, comic('manual$mode', [1, 1]), ep: 1);
+      await forward();
+      expect(marker, findsNothing);
+      await h.close(tester);
+
+      await h.open(tester, comic('manual2$mode', [1, 1]), ep: 2);
+      await forward();
+      expect(marker, findsOneWidget);
+      await h.close(tester);
+    });
+  }
+
+  testWidgets('the next comic is not recorded until an image is shown',
+      (tester) async {
+    appdata.settings[9] = '1';
+    favorite('A', 'now');
+    favorite('A', 'then');
+    final d = comic('now', [1]);
+    await h.open(tester, d);
+    await h.flingPage(tester, '1');
+    await h.waitForAsyncIo(tester);
+    await tester.tap(find.text('看下一本'));
+    await h.waitForAsyncIo(tester);
+    expect(h.logic().data.id, 'then');
+    expect(find.byType(ComicReadingPage), findsOneWidget);
+    h.expectDb(d, ep: 0, page: 0, maxPage: 1, readEpisode: {1});
+    // Its pages can not be loaded
+    await h.close(tester, allowImageError: true);
+    final next = h.readDb('then');
+    expect(next == null || next.readEpisode.isEmpty && next.page == 0, isTrue,
+        reason: '$next');
+  });
+
+  for (final (name, mode, chapters, pages) in [
+    ('one chapter', '1', true, 3),
+    ('no chapters in two-page mode', '5', false, 4),
+  ]) {
+    testWidgets('only a comic whose end was seen is called read: $name',
+        (tester) async {
+      appdata.settings[9] = mode;
+      final id = 'seen$mode';
+      favorite('A', '${id}now');
+      favorite('A', id);
+      final book = comic(id, [pages], chapters: chapters);
+
+      Future<void> expectProgress(String text) async {
+        final now = comic('${id}now', [1]);
+        await h.open(tester, now);
+        await h.flingPage(tester, mode);
+        await h.waitForAsyncIo(tester);
+        expect(find.text('Book $id'), findsOneWidget);
+        expect(find.text(text), findsOneWidget);
+        await h.close(tester);
+      }
+
+      await h.open(tester, book);
+      await h.close(tester);
+      await expectProgress('看到第1页');
+
+      final again = _Data(id, [pages], book.title, '', chapters);
+      await h.open(tester, again);
+      for (int page = 1; page < (mode == '5' ? pages ~/ 2 : pages); page++) {
+        await h.flingPage(tester, mode);
+      }
+      await h.close(tester);
+      await expectProgress('看过');
+
+      // Having looked at its first page again does not take it back
+      await h.open(tester, _Data(id, [pages], book.title, '', chapters));
+      await h.close(tester);
+      await expectProgress('看过');
+    });
+  }
+
+  testWidgets('moves out of the chosen folder only', (tester) async {
+    appdata.settings[9] = '1';
+    favorite('A', 'fav');
+    favorite('B', 'fav');
+    favorite('B', 'other');
+    favorites.createFolder('C');
+    await h.open(tester, comic('fav', [1]));
+    await h.flingPage(tester, '1');
+    await h.waitForAsyncIo(tester);
+    await tester.tap(find.text('移动收藏'));
+    await h.settle(tester);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'B'));
+    await h.settle(tester);
+    await tester.tap(find.widgetWithText(ListTile, 'C'));
+    await h.settle(tester);
+    expect(find.text('已移到「C」'), findsOneWidget);
+    List<String> names(String folder) =>
+        [for (final e in favorites.getAllComics(folder)) e.target];
+    expect(names('A'), ['fav']);
+    expect(names('B'), ['other']);
+    expect(names('C'), ['fav']);
+    await h.close(tester);
+  });
+
+  testWidgets('deletes the last comic of a merged series only',
+      (tester) async {
+    appdata.settings[9] = '1';
+    download('s1');
+    download('s2');
+    final series = SeriesReadingData('Series', [
+      SeriesChapter(comic('s1', [1]), 1, '1'),
+      SeriesChapter(comic('s2', [1]), 1, '2'),
+    ]);
+    await h.open(tester, series);
+    await h.flingPage(tester, '1');
+    await h.flingPage(tester, '1');
+    await h.waitForAsyncIo(tester);
+    await tester.tap(find.text('删除下载'));
+    await h.settle(tester);
+    expect(find.textContaining('《Book s2》'), findsOneWidget);
+    await tester.tap(find.text('确认'));
+    await h.waitForAsyncIo(tester);
+    expect(DownloadManager().isExists('$_key-s1'), isTrue);
+    expect(File('${DownloadManager().path}/s1/0.png').existsSync(), isTrue);
+    expect(DownloadManager().isExists('$_key-s2'), isFalse);
+    expect(find.text('已删除下载'), findsOneWidget);
+    await h.close(tester);
+  });
+
+  testWidgets('searches the author after opening, and again after a failure',
+      (tester) async {
+    appdata.settings[9] = '1';
+    searchError = 'offline';
+    CustomComic result(String id, String author) =>
+        CustomComic('Book $id', author, '', id, const [], '', _key);
+    found = [result('mine', 'Someone'), result('unrelated', 'Nobody')];
+    await h.open(tester, comic('search', [1], author: 'Someone'));
+    await h.waitForAsyncIo(tester);
+    expect(searched, isEmpty);
+    await h.flingPage(tester, '1');
+    await h.waitForAsyncIo(tester);
+    expect(searched, ['Someone']);
+    expect(find.textContaining('同作者加载失败'), findsOneWidget);
+
+    searchError = null;
+    await tester.tap(find.text('重试'));
+    await h.waitForAsyncIo(tester);
+    expect(find.text('Book mine'), findsOneWidget);
+    expect(find.text('Book unrelated'), findsNothing);
+    expect(find.textContaining('加载失败'), findsNothing);
+    expect(appdata.searchHistory, isEmpty);
+    await h.close(tester);
+    expect(h.readDb('mine'), isNull);
+  });
+}
+
+class _Data extends FakeReadingData {
+  _Data(super.id, super.lengths, String title, this.author, bool chapters)
+      : super(comicTitle: title, chapters: chapters) {
+    historyModel = _Model(id, title, author);
+  }
+
+  final String author;
+
+  @override
+  String get sourceKey => _key;
+
+  @override
+  String get downloadId => '$_key-$id';
+
+  @override
+  FavoriteType get favoriteType => FavoriteType(_key.hashCode);
+}
+
+class _Model with HistoryMixin {
+  _Model(this.target, this.title, this.subTitle);
+
+  @override
+  final String target;
+
+  @override
+  final String title;
+
+  @override
+  final String subTitle;
+
+  @override
+  String get cover => '';
+
+  @override
+  HistoryType get historyType => HistoryType(_key.hashCode);
+}

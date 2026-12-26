@@ -34,16 +34,50 @@ abstract class ReadingData {
 
   History? _history;
 
-  History? get history => _history ??= HistoryManager().findSync(id);
+  /// 章节数, 没有章节时为0
+  int? get chapterCount => hasEp ? eps?.length : 0;
+
+  bool isLastChapter(int ep) => !hasEp || ep == chapterCount;
+
+  History? get history => _history ??= _findHistory();
+
+  /// 旧记录没有[History.finished], 须在阅读位置改变之前推断
+  History? _findHistory() {
+    final history = HistoryManager().findSync(id);
+    return history?..finished = history.isFinished(chapterCount);
+  }
 
   /// Creates the history when [historyModel] is known.
   History? ensureHistory() {
     if (history == null && historyModel != null) {
       HistoryManager().addHistory(
           History.fromModel(model: historyModel!, ep: 0, page: 0));
-      _history = HistoryManager().findSync(id);
+      _history = _findHistory();
     }
     return _history;
+  }
+
+  bool? _lastDownloaded;
+
+  /// Refreshes [downloadedEps] from [DownloadManager]. Returns whether local
+  /// availability of this comic changed.
+  Future<bool> refreshDownloaded() async {
+    final exists = downloaded;
+    final nextEps = exists && hasEp
+        ? ((await DownloadManager().getComicOrNull(downloadId))
+                ?.downloadedEps ??
+            const <int>[])
+        : const <int>[];
+    final prevExists = _lastDownloaded;
+    _lastDownloaded = exists;
+    final prevSet = downloadedEps.toSet();
+    final nextSet = nextEps.toSet();
+    final epsChanged =
+        prevSet.length != nextSet.length || !prevSet.containsAll(nextSet);
+    if (epsChanged) {
+      downloadedEps = List<int>.from(nextEps);
+    }
+    return epsChanged || (prevExists != null && prevExists != exists);
   }
 
   bool checkEpDownloaded(int ep) {
@@ -51,10 +85,8 @@ abstract class ReadingData {
   }
 
   Future<Res<List<String>>> loadEp(int ep) async {
-    if (downloaded && !checkEpDownloaded(ep)) {
-      downloadedEps =
-          (await DownloadManager().getComicOrNull(downloadId))?.downloadedEps ??
-              downloadedEps;
+    if (_lastDownloaded == null || (downloaded && !checkEpDownloaded(ep))) {
+      await refreshDownloaded();
     }
     if (downloaded && checkEpDownloaded(ep)){
       int length;
@@ -175,6 +207,15 @@ class SeriesReadingData extends ReadingData {
 
   @override
   FavoriteType get favoriteType => chapters.first.data.favoriteType;
+
+  @override
+  Future<bool> refreshDownloaded() async {
+    var changed = false;
+    for (final book in {for (final c in chapters) c.data}) {
+      if (await book.refreshDownloaded()) changed = true;
+    }
+    return changed;
+  }
 
   @override
   Future<Res<List<String>>> loadEp(int ep) =>

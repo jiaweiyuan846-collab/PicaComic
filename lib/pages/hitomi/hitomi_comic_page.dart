@@ -175,7 +175,7 @@ class HitomiComicPage extends BaseComicPage<HitomiComic> {
 
   @override
   void onThumbnailTapped(int index) async {
-    await History.findOrCreate(data!, page: index + 1);
+    await History.findOrCreate(data!);
     App.globalTo(() => ComicReadingPage.hitomi(
           data!,
           link,

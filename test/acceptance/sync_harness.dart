@@ -518,7 +518,8 @@ class TwoDeviceCluster {
         ep int,
         page int,
         readEpisode text,
-        max_page int
+        max_page int,
+        finished int
       );
       CREATE TABLE IF NOT EXISTS image_favorites (
         id text,
@@ -696,16 +697,11 @@ class TwoDeviceCluster {
   }
 
   Future<void> dispose() async {
+    await Webdav.idle;
     DownloadManager().dispose();
+    await DownloadManager().idle;
     Webdav.reset();
     _active = null;
-    for (int i = 0; workspace.existsSync(); i++) {
-      try {
-        workspace.deleteSync(recursive: true);
-      } on FileSystemException {
-        if (i == 20) break;
-        await Future.delayed(const Duration(milliseconds: 50));
-      }
-    }
+    if (workspace.existsSync()) workspace.deleteSync(recursive: true);
   }
 }

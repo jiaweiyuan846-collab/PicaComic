@@ -529,6 +529,15 @@ class Webdav {
           ? e.message
           : '${e.runtimeType}';
 
+  /// Completes when no import or export is running or waiting.
+  @visibleForTesting
+  static Future<void> get idle async {
+    while (_last != null) {
+      await _last;
+      await Future.delayed(Duration.zero); // it is reset right afterwards
+    }
+  }
+
   /// Run after all imports and exports that were started before.
   static Future<T> exclusive<T>(Future<T> Function() run) {
     final task = (_last ?? Future.value(true)).then((_) => run());

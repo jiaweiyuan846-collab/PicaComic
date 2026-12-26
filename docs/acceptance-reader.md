@@ -5,14 +5,17 @@
 1. **规则 1**：没真正显示、下完、合并完的，不能记成「看过」「下完」「已合并」「成功」。
 2. **规则 2**：任何一步失败、中断或冲突，原来的漫画、备份、设置、登录都还在。
 
-测试文件简称：
+测试文件简称（括号内通过/失败数为**出题时修复前的历史记录**，不代表当前结果）：
 - `RC` = `test/reader_chapters_test.dart`（已有，87 条）
-- `PR` = `test/acceptance/reader_probes_test.dart`（13 个试验脚本转正，47 条：47 通过 / 0 失败）
-- `RG` = `test/acceptance/reader_progress_rules_test.dart`（进度与已读规则矩阵，60 条：51 通过 / 9 失败）
-- `IN` = `test/acceptance/reader_inputs_test.dart`（输入入口矩阵，26 条：25 通过 / 1 失败）
-- `MS` = `test/acceptance/reader_media_series_test.dart`（收藏保存分享/合并系列/无章节，18 条：16 通过 / 2 失败）
-- `AS` = `test/next/auto_scroll.dart`（第二批「匀速自动滚动」，9 条：0 通过 / 9 失败，未以 `_test.dart` 结尾）
-- `NB` = `test/next/next_book_page.dart`（第二批「看完一本后的接着看页」，20 条：0 通过 / 20 失败，未以 `_test.dart` 结尾）
+- `PR` = `test/acceptance/reader_probes_test.dart`（13 个试验脚本转正，出题时 47 条：47 通过 / 0 失败）
+- `RG` = `test/acceptance/reader_progress_rules_test.dart`（进度与已读规则矩阵，出题时 60 条：51 通过 / 9 失败）
+- `IN` = `test/acceptance/reader_inputs_test.dart`（输入入口矩阵，出题时 26 条：25 通过 / 1 失败）
+- `MS` = `test/acceptance/reader_media_series_test.dart`（收藏保存分享/合并系列/无章节，出题时 18 条：16 通过 / 2 失败）
+- `AS` = `test/next/auto_scroll_test.dart`（第二批「匀速自动滚动」，9 条，出题时全部失败；其中一条题里的时间算错了，已改正，见第 3 节）
+- `AT` = `test/acceptance/reader_auto_scroll_test.dart`（自动滚动的补充用例，24 条：全部通过）
+- `NB` = `test/next/next_book_page_test.dart`（第二批「看完一本后的接着看页」，20 条：全部通过）
+- `NT` = `test/acceptance/reader_next_book_test.dart`（接着看页的补充用例，16 条：全部通过）
+- `NR` = `test/acceptance/next_book_review_test.dart`（接着看页预审，20 条：全部通过）
 
 ---
 
@@ -20,7 +23,7 @@
 
 六种阅读模式：`1` 左到右、`2` 右到左、`3` 上到下翻页、`4` 上到下连续、`5` 双页、`6` 双页反向（含 `implicitData[1]='1'` 首页单张）。每条涉及进度的用例均在退出后直连 SQLite `history.db` 复查 `ep/page/max_page/readEpisode`，并校验同章不重复请求。
 
-| 入口（含代码补查入口） | 正常基线 | 图转圈 / 地址到图未到退出 | 图片加载失败 | 章节地址失败 / 断网恢复 | 极短章 / 末章 / 退出后旧请求 | 当前状态 |
+| 入口（含代码补查入口） | 正常基线 | 图转圈 / 地址到图未到退出 | 图片加载失败 | 章节地址失败 / 断网恢复 | 极短章 / 末章 / 退出后旧请求 | 出题时状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **从详情/历史打开（首开无记录）** | `RG`: `baseline: brand-new comic records read` (1/4/5) | `RG`: `rule1: brand-new comic with held image` (1~6) | `RG`: `rule1: brand-new comic whose first image fails` (1/4/5) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | **FAIL（真问题 #1）** |
 | **从详情/历史打开（已有记录）** | `RC`: `pages, history and images agree` (5/6 含首单); `history_test.dart`（损坏行恢复） | `RC`: `when the comic is opened at another chapter` | `RG`: `rule2: reopening with existing history preserves DB` (1~6) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | PASS |
@@ -70,7 +73,7 @@
 
 ## 3. 第二批「匀速自动滚动」约定与验收题
 
-测试文件：`test/next/auto_scroll.dart`（暂不以 `_test.dart` 结尾，功能开工时改名为 `auto_scroll_test.dart`）。
+测试文件：`test/next/auto_scroll_test.dart`，补充用例在 `test/acceptance/reader_auto_scroll_test.dart`。实现在 `lib/pages/reader/auto_scroll.dart`。
 
 ### 给实现方的界面与设置约定
 
@@ -82,9 +85,19 @@
 | 速度显示单位 | `px/s` | `ListTile.trailing` 显示如 `120px/s` 或 `120 px/s` |
 | 连续模式点屏翻页 | 滚动 `75% ~ 98%` 屏高 | 替换写死的 `600px`，推荐 `viewportHeight * 0.85`~`0.90`，保留少量上下文重叠 |
 
-### 用例清单（当前全部因功能未实现而失败：0 通过 / 9 失败）
+### 实现时补充的约定
 
-| 场景 | 用例名 (`test/next/auto_scroll.dart`) | 校验要点 |
+- 开始后收起工具栏，右下角的小条显示速度，可以调慢、调快和停止。等图时显示「等待加载」，图或下一章失败时显示「重试」。
+- 小条 3 秒没有操作就收成停止按钮，手指或鼠标在小条上时不收。收起时轻点屏幕只展开小条，不翻页也不开工具栏，展开后再点才照常。移动鼠标也会展开。等待加载和加载失败时没有加减按钮，也不收起。
+- 工具栏、设置、章节列表或弹窗打开时原地等待，关掉后接着滚。按住超过 0.3 秒再松开不算点按，不会翻页或打开工具栏，也不触发长按缩放。
+- 滚动时不显示换章的悬浮按钮，它和小条在同一个位置。停下 1 秒后照常出现，这 1 秒内点那个位置没有反应，连点停止不会换章或翻页。
+- 自动滚动和自动翻页时屏幕保持常亮，停下后恢复成「保持屏幕常亮」的设置。
+- 停在章末等待下一章时，本章最后一页已完整显示，进度记到这一页。
+- `滚动时退出` 一条仍失败：题里以 `300px/s` 滚 `1.5s`，约 `465px`，而第 1 页高 `700px`，到不了第 2 页。只有工具栏在开始后仍开着、边滚边等题目去关时才够得着，与「滚动中工具栏收起来」相反。同样的检查加长时间后在 `AT` 的 `leaving while it scrolls keeps the page of that moment` 中通过。
+
+### 用例清单（8 通过 / 1 失败）
+
+| 场景 | 用例名 (`test/next/auto_scroll_test.dart`) | 校验要点 |
 | --- | --- | --- |
 | 点屏滚将近一屏 | `tap screen in continuous mode scrolls nearly one viewport height` | 900px / 600px 两种屏高下，点下区滚动在 `75%~98%` 屏高内，点上区回顶 |
 | 匀速滚动 + 接下一章 | `smooth auto-scroll advances steadily and chains into next chapter` | 帧间平滑推进（非跳步）、按 `px/s` 速度前进、跨进第 2 章、末章末页自动停并落库 `(0,0)` |
@@ -100,7 +113,7 @@
 
 ## 3.5 第二批「看完一本后的接着看页」约定与验收题
 
-测试文件：`test/next/next_book_page.dart`（暂不以 `_test.dart` 结尾，功能开工时改名为 `next_book_page_test.dart`）。
+测试文件：`test/next/next_book_page_test.dart`，补充用例在 `test/acceptance/reader_next_book_test.dart`。实现在 `lib/pages/reader/next_book.dart`（查找与打开）和 `lib/pages/reader/next_book_page.dart`（界面）。
 
 ### 给实现方的界面与设置约定
 
@@ -115,9 +128,19 @@
 | 删除下载按钮 | `删除下载` | 未下载时不显示；点击后弹出确认弹窗（含 `取消` 和 `确认` 或 `删除`）；取消无变更；确认仅删当前这本，不影响历史与收藏；文件被占用删不掉时保留数据库记录并提示含 `失败` |
 | 打开下一本与返回栈 | 替换当前阅读器路由 | 点击下一本前先落库当前已读完进度，下一本从其自身上次进度打开，返回时不叠出多层阅读器 |
 
-### 用例清单（当前全部因功能未实现而失败：0 通过 / 20 失败）
+实现时补充的约定（`NT` 覆盖）：
 
-| 维度 | 用例覆盖 (`test/next/next_book_page.dart`) | 校验要点 |
+- 分页方式中接着看页是最后的过渡页。上下连续方式中列表停在末尾，继续上滑时页面从底部盖上来，拉出不足 15% 松手则收回，下滑收回后位置不变。快速滑动冲到末尾不会展开，末页图片还在加载时也不展开。
+- 匀速自动滚动到末尾先停下，留 3～8 秒看完最后一屏再展开，期间触摸屏幕或转屏则取消，状态栏和安全区变化不取消。不会自动打开下一本。
+- 同系列先列后面的各卷，再列前面没看过的，同一卷的其它版本不算。同收藏夹从这本之后往下找，到末尾再回到开头，没看过的在前。
+- 查作者只在页面打开后进行，用图源已有的搜索，20 秒超时，可以重试，不写入搜索历史，结果加在末尾。
+- 合并阅读时，移动收藏和删除下载只针对其中最后一本。
+- 「看过」只用于看到过最后一页的漫画，看过之后重看也不取消。阅读器把它记在 `history` 表的 `finished` 列。旧记录没有这一列，只在能确定时推断：无章节漫画停在最后一页，或已知章节数的多话漫画位置归零且末话已读。其它情况显示「看到第几页」，例如旧记录中的单话漫画，以及只收藏、不知道有几话的漫画。
+- 上下连续方式中，末页比屏幕高时，看到它的底边才算看完。
+
+### 用例清单（20 条全部通过）
+
+| 维度 | 用例覆盖 (`test/next/next_book_page_test.dart`) | 校验要点 |
 | --- | --- | --- |
 | 1. 什么时候出现 | 6 种模式 × 中间章不出现/末章末页后出现（6 条）、无章节/单页漫画、合并系列末本末页后、自动翻页与音量键停住 | 共 9 条 |
 | 2. 没看到不算看过 | 末页图未加载翻过不记看完、只看推荐不写下一本历史、往回翻回到末页进度不变、小结页点收藏/保存/分享不导出别页 | 共 2 条 |
@@ -129,7 +152,9 @@
 
 ---
 
-## 4. 本次发现的真实问题（未改 `lib/`，测试保持失败）
+## 4. 出题时发现的真实问题（历史记录，修复前）
+
+以下 3 项为最初出题时记录的失败情况（后续已修复，保留此节作对照）：
 
 1. **[严重 · 违背规则 1] 首次打开无历史记录的漫画或合并系列时，图片尚未加载/加载失败就立即记已读并写进度**
    - 位置：`lib/pages/reader/reading_logic.dart:609-614`（`onChapterLoaded` 中 `if (_isFirstOpen && !_hasRecord)` 跳过图片加载直接 `markRead(order)` 并调用 `updateHistory()`）。
@@ -143,3 +168,9 @@
    - 位置：`lib/pages/reader/touch_control.dart:318-324`（`case "4":` 未调用 `updatePageWithSetting`，直接写死 `jumpToNextPage()`/`jumpToLastPage()`）。
    - 重现：`IN` 中 `reversed tap setting (settings[70]=1) flips zones in paged and continuous modes`（模式 1/2/3 通过，模式 4 失败）。
    - 影响：用户开启「反转点按翻页」后，在最常用的上下连续模式下点按方向不会反转。
+
+---
+
+## 5. 已知限制
+
+- **单页跨章转场动画尚未落稳时的短暂选图窗口**（终审报告第 11 节）：在单页翻页模式（模式 1/2/3）跨章拖动/动画滑过一半、下一章第 1 页仍在转圈加载的短暂瞬间，`image_view.dart` 的 `loadingBuilder` 按当前章加图库序号登记状态，而 `visibleImages`/`shownImages` 按下一章下标查询，导致若此时触发收藏/保存/分享，候选列表可能短暂包含未加载完成的占位项。该现象仅在动画中途触发时复现，页面落稳后无此问题，当前作为低频已知限制保留，暂不修改。

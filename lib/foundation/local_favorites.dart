@@ -569,6 +569,10 @@ class LocalFavoritesManager {
     final favorites = FavoriteClock(db, 'main');
     final local = FavoriteClock.read(db);
     final now = favorites.next();
+    // The same place as in [addComic]
+    final order = appdata.settings[53] == "0"
+        ? 'ifnull(max(display_order), 0) + 1'
+        : 'ifnull(min(display_order), 0) - 1';
     if (!manual) {
       clock.forEach((key, value) {
         final (tick, deleted) = value;
@@ -613,7 +617,7 @@ class LocalFavoritesManager {
       db.execute("""
           insert into favorites."$table" (target, name, author, type, tags, cover_path, time, display_order)
           values (?, ?, ?, ?, ?, ?, ?,
-            (select ${appdata.settings[53] == "0" ? "ifnull(max(display_order), 0) + 1" : "ifnull(min(display_order), 0) - 1"} from favorites."$table"));
+            (select $order from favorites."$table"));
         """, [
           comic.target,
           comic.name,
@@ -1038,8 +1042,9 @@ class LocalFavoritesManager {
   /// delete a folder
   void deleteFolder(String name) {
     final table = name.replaceAll('"', '""');
+    final keys = _keysIn(name);
     _change((clock, tick) {
-      for (final key in _keysIn(name)) {
+      for (final key in keys) {
         clock.delete(key, tick);
       }
       clock.prune();
@@ -1047,7 +1052,8 @@ class LocalFavoritesManager {
       _db.execute("delete from folder_sync where folder_name = ?;", [name]);
       _db.execute("delete from folder_order where folder_name = ?;", [name]);
     });
-    saveData();
+    // Other devices do not get to know empty folders.
+    if (keys.isNotEmpty) saveData();
   }
 
   void checkAndDeleteCover(FavoriteItem item) async {
@@ -1073,6 +1079,50 @@ class LocalFavoritesManager {
       clock.delete(_key(folder, target, type.key), tick);
       clock.prune();
     });
+    saveData();
+  }
+
+  /// Folders which contain this comic.
+  List<String> foldersOf(String target, FavoriteType type) => [
+        for (final folder in folderNames)
+          if (comicExists(folder, target, type.key)) folder
+      ];
+
+  /// Moves a comic to another folder, or only removes it from [from] when [to]
+  /// already contains it. Nothing changes when this throws.
+  void moveComic(String from, String to, String target, FavoriteType type) {
+    // SQLite ignores the case, it would be the same table
+    if (_foldName(from) == _foldName(to)) return;
+    final source = from.replaceAll('"', '""');
+    final destination = to.replaceAll('"', '""');
+    // The same place as in [addComic]
+    final order = appdata.settings[53] == "0"
+        ? 'ifnull(max(display_order), 0) + 1'
+        : 'ifnull(min(display_order), 0) - 1';
+    _change((clock, tick) {
+      _db.execute("""
+        insert into main."$destination" (target, name, author, type, tags, cover_path, time, display_order)
+        select target, name, author, type, tags, cover_path, time,
+          (select $order from main."$destination")
+        from main."$source" as moved
+        where target == ? and type == ? and not exists (
+          select 1 from main."$destination" as other
+          where other.target == moved.target and other.type == moved.type);
+      """, [target, type.key]);
+      if (!comicExists(to, target, type.key)) {
+        throw Exception("Comic not found");
+      }
+      _db.execute("""
+        delete from main."$source"
+        where target == ? and type == ?;
+      """, [target, type.key]);
+      if (_db.select("select changes();").first[0] != 0) {
+        clock.delete(_key(from, target, type.key), tick);
+      }
+      clock.set(_key(to, target, type.key), tick, false);
+      clock.prune();
+    });
+    updateUI();
     saveData();
   }
 

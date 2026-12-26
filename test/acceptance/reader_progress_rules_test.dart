@@ -581,4 +581,24 @@ void main() {
       h.expectDb(d, ep: 2, page: 3, maxPage: 5, readEpisode: {2});
     });
   });
+
+  testWidgets('a last page taller than the screen is finished at its bottom',
+      (tester) async {
+    await h.usePicture(tester, 10, 40); // 500x2000 in a viewport of 900
+    final d = h.createComic([2]);
+    await h.open(tester, d);
+    await h.scrollUntil(tester, () => h.position() == (1, 2));
+    await h.scroll(tester, 300);
+    h.expectDb(d, ep: 1, page: 2, maxPage: 2, readEpisode: {1});
+
+    final position = h.logic().scrollController.position;
+    await h.scrollUntil(tester, () => position.extentAfter < 1);
+    h.expectDb(d, ep: 0, page: 0, maxPage: 2, readEpisode: {1});
+
+    // Looking at the same page again does not take it back
+    await h.scroll(tester, -300);
+    expect(h.position(), (1, 2));
+    await h.close(tester);
+    h.expectDb(d, ep: 0, page: 0, maxPage: 2, readEpisode: {1});
+  });
 }

@@ -87,6 +87,9 @@ base class History extends LinkedListEntry<History> {
 
   int? maxPage;
 
+  /// 是否看完过, 由阅读器记录. 旧版本没有记录, 此时为空, 见[isFinished]
+  bool? finished;
+
   History(this.type, this.time, this.title, this.subtitle, this.cover, this.ep,
       this.page, this.target,
       [this.readEpisode = const <int>{}, this.maxPage]);
@@ -114,7 +117,8 @@ base class History extends LinkedListEntry<History> {
         "page": page,
         "target": target,
         "readEpisode": readEpisode.toList(),
-        "max_page": maxPage
+        "max_page": maxPage,
+        "finished": finished
       };
 
   History.fromMap(Map<String, dynamic> map)
@@ -128,7 +132,23 @@ base class History extends LinkedListEntry<History> {
         target = map["target"],
         readEpisode = Set<int>.from(
             (map["readEpisode"] as List<dynamic>?)?.toSet() ?? const <int>{}),
-        maxPage = map["max_page"];
+        maxPage = map["max_page"],
+        finished = map["finished"];
+
+  /// 是否看完过. [chapters]为章节数, 没有章节时为0, 不知道时为空.
+  ///
+  /// 没有记录时从阅读位置推断, 不能确定则视为没有看完
+  bool isFinished(int? chapters) {
+    if (finished case final finished?) return finished;
+    if (chapters == null || readEpisode.isEmpty) return false;
+    if (ep == 0) {
+      // 有章节的漫画看完后与停在第一页时相同
+      return chapters > 1 ? readEpisode.contains(chapters) : maxPage == 1;
+    }
+    return ep == (chapters == 0 ? 1 : chapters) &&
+        maxPage != null &&
+        page >= maxPage!;
+  }
 
   @override
   String toString() {
@@ -145,7 +165,8 @@ base class History extends LinkedListEntry<History> {
         page = row["page"],
         target = row["target"],
         readEpisode = _parseEpisodes(row["readEpisode"]) ?? {},
-        maxPage = row["max_page"];
+        maxPage = row["max_page"],
+        finished = row["finished"] == null ? null : row["finished"] == 1;
 
   /// Reads "1,2", and "[1, 2]" of other versions. Null if it is neither.
   static Set<int>? _parseEpisodes(Object? value) {
@@ -205,7 +226,7 @@ class HistoryManager {
 
   static const _columns = [
     'target', 'title', 'subtitle', 'cover', 'time', 'type', 'ep', 'page', //
-    'readEpisode', 'max_page'
+    'readEpisode', 'max_page', 'finished'
   ];
 
   /// How many entries the last [getAll] could not read.
@@ -335,6 +356,11 @@ class HistoryManager {
     }
     final local = _readRows(existing).firstOrNull;
     if (local == null || local.type.value != row[5]) return;
+    // Read to the end on any device. Without it the other one does not tell
+    // anything, older versions do not store it.
+    if (row[10] == 1 && local.finished != true) {
+      _db.execute("UPDATE history SET finished = 1 WHERE target = ?;", [target]);
+    }
     final stamp = _tickOf(target);
     if (tick == null && stamp == null) return;
     // Opening the page of a comic creates an entry, but nothing was read then.
@@ -426,18 +452,20 @@ class HistoryManager {
           ep int,
           page int,
           readEpisode text,
-          max_page int
+          max_page int,
+          finished int
         );
       """);
 
-    // 检查是否有max_page字段, 如果没有则添加
+    // 检查是否有后来增加的字段, 如果没有则添加
     var res = _db.select("""
       PRAGMA table_info(history);
     """);
-    if (res.every((row) => row["name"] != "max_page")) {
+    for (final column in const ["max_page", "finished"]) {
+      if (res.any((row) => row["name"] == column)) continue;
       _db.execute("""
         alter table history
-        add column max_page int;
+        add column $column int;
       """);
     }
 
@@ -477,8 +505,15 @@ class HistoryManager {
         item.ep,
         item.page,
         item.readEpisode.join(','),
-        item.maxPage
+        item.maxPage,
+        _finishedValue(item)
       ];
+
+  static int? _finishedValue(History item) => switch (item.finished) {
+        null => null,
+        true => 1,
+        false => 0,
+      };
 
   /// Use what is left of an entry that can not be read for [item], which
   /// replaces it. Otherwise no progress could ever be saved for that comic.
@@ -502,7 +537,7 @@ class HistoryManager {
   void _insert(List<Object?> row) {
     _db.execute("""
       insert or ignore into history (${_columns.join(', ')})
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     """, row);
   }
 
@@ -521,7 +556,7 @@ class HistoryManager {
       _recover(res.first, newItem);
       _db.execute("""
         insert or replace into history (${_columns.join(', ')})
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
       """, toRow(newItem));
     } else {
       _ensureClock();
@@ -546,11 +581,13 @@ class HistoryManager {
       if (latest != null) {
         _ensureClock();
         history.readEpisode = {...latest.readEpisode, ...history.readEpisode};
+        // A sync can know it from another device since [history] was loaded.
+        if (latest.finished == true) history.finished = true;
         // Also later than all other comics, a series continues with the latest.
         final tick = max(Webdav.now(time), _tickOf('')! + 1);
         _db.execute("""
           update history
-          set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+          set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?, finished = ?
           where target == ?;
         """, [
           tick,
@@ -558,6 +595,7 @@ class HistoryManager {
           history.page,
           history.readEpisode.join(','),
           history.maxPage,
+          _finishedValue(history),
           history.target
         ]);
         // Nothing was shown without a chapter.

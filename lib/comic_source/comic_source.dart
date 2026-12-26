@@ -13,6 +13,7 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/update.dart';
 import 'package:pica_comic/tools/extensions.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
 import '../base.dart';
 import '../foundation/js_engine.dart';
 import '../network/base_comic.dart';
@@ -165,23 +166,12 @@ class ComicSource {
     }
   }
 
-  bool _isSaving = false;
-  bool _haveWaitingTask = false;
-
+  /// It contains the login. Written at once, a backup may be made or restored
+  /// at any time.
   Future<void> saveData() async {
-    if (_haveWaitingTask) return;
-    while (_isSaving) {
-      _haveWaitingTask = true;
-      await Future.delayed(const Duration(milliseconds: 20));
-      _haveWaitingTask = false;
-    }
-    _isSaving = true;
     var file = File("${App.dataPath}/comic_source/$key.data");
-    if (!await file.exists()) {
-      await file.create(recursive: true);
-    }
-    await file.writeAsString(jsonEncode(data));
-    _isSaving = false;
+    file.parent.createSync(recursive: true);
+    file.replaceWithStringSync(jsonEncode(data));
   }
 
   Future<bool> reLogin() async {

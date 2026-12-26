@@ -30,6 +30,11 @@ void main() {
       ('夏日物语 1-5', '夏日物语', [1.0]),
       ('夏日物语 #7', '夏日物语', [7.0]),
       ('夏日物语 后篇', '夏日物语', [3.0]),
+      ('夏日物语 第1卷 上', '夏日物语', [1.0, 1.0]),
+      ('夏日物语 第1卷（下）', '夏日物语', [1.0, 3.0]),
+      ('夏日物语 第2卷下', '夏日物语', [2.0, 3.0]),
+      ('夏日物语 第3话 海边 后篇', '夏日物语', [3.0, 3.0]),
+      ('夏日物语 第3话 天下', '夏日物语', [3.0]),
       ('夏日物语 III', '夏日物语', [3.0]),
       ('夏日物语 5 完', '夏日物语', [5.0]),
       ('夏日物语', '夏日物语', <double>[]),
@@ -59,6 +64,17 @@ void main() {
     expect(groups.first.manual, isFalse);
     expect(groups.last.merged, isFalse);
     expect(displayTitle('[Artist] Summer Story Vol.2'), 'Summer Story');
+  });
+
+  test('the parts of a volume are in order', () {
+    expect(
+        ids(group([
+          item('2', '夏日物语 第2卷'),
+          item('1c', '夏日物语 第1卷 下'),
+          item('1b', '夏日物语 第1卷 中'),
+          item('1a', '夏日物语 第1卷 上'),
+        ])),
+        ['1a+1b+1c+2']);
   });
 
   test('sources and different authors are not mixed', () {

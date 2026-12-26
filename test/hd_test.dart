@@ -71,6 +71,16 @@ void main() {
     queue.reset();
     expect(queue.ready, isEmpty);
   });
+  test('pages that are saved at the same time can both trim the cache',
+      () async {
+    lib.cache.createSync(recursive: true);
+    for (int i = 0; i < 30; i++) {
+      File('${lib.cache.path}/${'$i'.padLeft(64, '0')}.hd')
+          .writeAsBytesSync(Uint8List(10));
+    }
+    await Future.wait([for (int i = 0; i < 4; i++) lib.trim()]);
+    expect(await lib.size(lib.cache), lessThanOrEqualTo(45));
+  });
   test('cache cap, promote, corruption rejection, free space and clearing',
       () async {
     final a = Uint8List.fromList([1]), b = Uint8List.fromList([2]);

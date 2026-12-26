@@ -54,7 +54,11 @@ extension ImageExt on ComicReadingPage {
             .copyWith(scrollbars: false, dragDevices: _kTouchLikeDeviceTypes),
         physics: (logic.noScroll || logic.isCtrlPressed || logic.mouseScroll)
             ? const NeverScrollableScrollPhysics()
-            : const ClampingScrollPhysics(),
+            : showNextBookPage
+                // 不足一屏的漫画也能继续向后滑动
+                ? const AlwaysScrollableScrollPhysics(
+                    parent: ClampingScrollPhysics())
+                : const ClampingScrollPhysics(),
         itemBuilder: (context, index) {
           final target = chapters.pageAt(index);
           if (target == null) {
@@ -104,6 +108,12 @@ extension ImageExt on ComicReadingPage {
     /// already show the image which is there after [logic.onPageSettled].
     PhotoViewGalleryPageOptions buildTransition(bool backwards,
         PhotoViewGalleryPageOptions Function(ReaderChapter chapter) builder) {
+      if (!backwards && logic._endsWithNextBook) {
+        return PhotoViewGalleryPageOptions.customChild(
+          disableGestures: true,
+          child: NextBookView(this, logic),
+        );
+      }
       if (!autoNext || (backwards && logic.order == 1)) {
         return PhotoViewGalleryPageOptions.customChild(child: const SizedBox());
       }
@@ -127,6 +137,10 @@ extension ImageExt on ComicReadingPage {
     bool onTransitionPage(int page) {
       final last = logic.galleryLength(logic.urls.length) - 1;
       if (page != 0 && page != last) return false;
+      if (page == last && logic._endsWithNextBook) {
+        logic.update(["ToolBar"]);
+        return true;
+      }
       // Wait for the end of the animation, see [logic.onPageSettled]
       if (autoNext) return true;
       final noChapter =
@@ -416,6 +430,9 @@ extension ImageExt on ComicReadingPage {
           pointerSignal.scrollDelta.dy > 0
               ? logic.jumpToNextPage()
               : logic.jumpToLastPage();
+        } else if (pointerSignal.scrollDelta.dy > 0 && logic._canOpenNextBook) {
+          logic.onScrollPastEnd();
+          logic._openNextBook();
         } else {
           if ((logic.scrollController.position.pixels ==
                       logic.scrollController.position.minScrollExtent &&
@@ -443,6 +460,7 @@ extension ImageExt on ComicReadingPage {
           if (event.kind == PointerDeviceKind.trackpad &&
               logic.readingMethod == ReadingMethod.topToBottomContinuously) {
             if (event.scale == 1.0) {
+              if (event.panDelta.dy < 0) logic._openNextBook();
               logic.leaveGoal();
               logic.scrollController.smoothTo(0 - event.panDelta.dy * 1.2);
             }
@@ -452,6 +470,7 @@ extension ImageExt on ComicReadingPage {
         child: NotificationListener<ScrollNotification>(
           child: body,
           onNotification: (notification) {
+            logic._onNextBookScroll?.call(notification);
             if (notification is ScrollEndNotification) {
               Future.microtask(logic.onPageSettled);
             }
@@ -460,7 +479,9 @@ extension ImageExt on ComicReadingPage {
               logic.onScrollPastEnd();
             }
             if (notification is! ScrollUpdateNotification) return false;
-            TapController.lastScrollTime = DateTime.now();
+            if (!logic._isJumping) {
+              TapController.lastScrollTime = DateTime.now();
+            }
             logic.onScroll(byUser: notification.dragDetails != null);
             // update floating button
             var length = logic.data.eps?.length ?? 1;

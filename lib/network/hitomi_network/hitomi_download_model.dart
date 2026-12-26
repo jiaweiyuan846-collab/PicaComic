@@ -35,6 +35,9 @@ class DownloadedHitomiComic extends DownloadedItem {
   List<String> get eps => ["第一章"];
 
   @override
+  int? get pageCount => comic.files.length;
+
+  @override
   String get id => "hitomi${comic.id}";
 
   @override

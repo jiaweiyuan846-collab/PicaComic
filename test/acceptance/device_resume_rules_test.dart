@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+// ignore: depend_on_referenced_packages
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
@@ -253,7 +254,7 @@ void main() {
         touched = await export('touched');
       });
       await onB(() async {
-        await read('book', 8);
+        await read('book', 8, at: start);
         await merge(touched);
         expect(page('book'), 8);
       });
@@ -335,6 +336,63 @@ void main() {
       logic.close();
     });
 
+    test('read to the end on one device counts for all of them', () async {
+      // Without automatic uploads, only what is merged here counts.
+      Future<void> finished(String target, bool? value, int page) async {
+        await read(target, page);
+        final history = HistoryManager().findSync(target)!;
+        history.finished = value;
+        await HistoryManager().saveReadHistory(history, false);
+      }
+
+      const values = [null, false, true];
+      final targets = {
+        for (final theirs in values)
+          for (final mine in values) '$theirs $mine': (theirs, mine)
+      };
+      late String file, old;
+      await cluster.on(cluster.deviceA, () async {
+        for (final MapEntry(:key, value: (theirs, _)) in targets.entries) {
+          await finished(key, theirs, 3);
+        }
+        file = await export('theirs');
+        edit('history.db', 'alter table history drop column finished');
+        old = await export('old');
+        edit('history.db', 'alter table history add column finished int');
+      });
+      await cluster.on(cluster.deviceB, () async {
+        for (final MapEntry(:key, value: (_, mine)) in targets.entries) {
+          await finished(key, mine, 5);
+        }
+        final open = HistoryManager().findSync('true false')!;
+        await merge(old);
+        for (final MapEntry(:key, value: (_, mine)) in targets.entries) {
+          expect(HistoryManager().findSync(key)!.finished, mine, reason: key);
+        }
+        await merge(file);
+        // The reader has loaded it before.
+        await HistoryManager().saveReadHistory(open..page = 6, false);
+        for (final MapEntry(:key, value: (theirs, mine)) in targets.entries) {
+          expect(HistoryManager().findSync(key)!.finished,
+              theirs == true ? true : mine,
+              reason: key);
+          expect(page(key), key == 'true false' ? 6 : 5);
+        }
+      });
+      // Also when neither has a clock yet, and nothing if it is not known.
+      await cluster.on(cluster.deviceB, () async {
+        for (final target in targets.keys) {
+          HistoryManager().remove(target);
+        }
+        await merge(old);
+        expect(HistoryManager().findSync('true true')!.finished, isNull);
+        forgetClocks();
+        await merge(file);
+        expect(HistoryManager().findSync('true true')!.finished, isTrue);
+        expect(HistoryManager().findSync('false null')!.finished, isNull);
+      });
+    });
+
     test('a comic page that is open continues from the merged position',
         () async {
       await onA(() async {
@@ -372,7 +430,7 @@ void main() {
       final history = sqlite3.open(cluster.deviceA.historyDbFile.path);
       expect(history.select('select * from history').single.keys, [
         'target', 'title', 'subtitle', 'cover', 'time', 'type', 'ep', 'page', //
-        'readEpisode', 'max_page'
+        'readEpisode', 'max_page', 'finished'
       ]);
       history.dispose();
     });
@@ -432,6 +490,26 @@ void main() {
         await download();
         expect(inFolder('Shelf'), {'d'});
         expect(inFolder('After'), {'c'});
+      });
+    });
+
+    test('moving to another folder reaches the other device', () async {
+      await onA(() async {
+        addFavorites('From', ['a', 'b']);
+        addFavorites('To', ['b', 'c']);
+        await upload();
+      });
+      await onB(download);
+      await onA(() async {
+        for (final target in ['a', 'b', 'c']) {
+          favorites.moveComic('From', 'To', target, FavoriteType.picacg);
+        }
+        await upload();
+      });
+      await onB(() async {
+        await download();
+        expect(inFolder('From'), isEmpty);
+        expect(inFolder('To'), {'a', 'b', 'c'});
       });
     });
 

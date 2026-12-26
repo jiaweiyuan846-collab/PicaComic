@@ -45,6 +45,7 @@ void main() {
 
   tearDown(() async {
     appdata.settings[45] = '';
+    await Webdav.idle;
     await server.stop();
   });
 

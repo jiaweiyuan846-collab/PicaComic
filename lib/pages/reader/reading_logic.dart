@@ -29,6 +29,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   AppLifecycleListener? hdLifecycle;
   bool hdPaused = false;
   void closeHd() {
+    if (hdClosed) return;
     hdClosed = true;
     hdLifecycle?.dispose();
     hd.reset();
@@ -37,11 +38,33 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   /// 阅读器已退出, 之后才完成的加载不再有任何作用
   void close() {
     runningAutoPageTurning = false;
+    autoScrolling = false;
+    _justStoppedTimer?.cancel();
+    _cancelNextBookTimer();
+    nextBook.close();
     closeHd();
     viewId++;
     WidgetsBinding.instance.removeObserver(this);
+    DownloadManager().removeListener(_onDownloadsChanged);
     itemScrollListener.itemPositions.removeListener(_onPositionsChanged);
     chapters.close();
+  }
+
+  void _onDownloadsChanged() async {
+    if (hdClosed) return;
+    if (!await data.refreshDownloaded() || hdClosed) return;
+    if (isLoading) return;
+    if (!chapters.isEmpty) {
+      for (final target in [chapters.first.order - 1, chapters.last.order + 1]) {
+        if (chapters.errorOf(target) != null) {
+          final (book, ep) = data.resolve(target);
+          if (book.downloaded && book.checkEpDownloaded(ep)) {
+            chapters.extend(target, retry: true);
+          }
+        }
+      }
+    }
+    update();
   }
 
   @override
@@ -49,12 +72,19 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      if (runningAutoPageTurning) {
-        runningAutoPageTurning = false;
-        update();
-      }
+      stopAutoReading();
+      _cancelNextBookTimer();
     }
   }
+
+  /// 看完后接着看的漫画, 见[NextBookView]
+  late final nextBook = NextBookFinder(data);
+
+  /// 已换成下一本, 这个阅读器即将移除
+  bool replaced = false;
+
+  /// 从上一本的接着看页打开
+  bool replacing = false;
 
   void toggleHd() {
     hdLifecycle ??= AppLifecycleListener(
@@ -168,6 +198,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     pageController = PageController(initialPage: galleryPageOf(_index));
     order <= 0 ? order = 1 : order;
     WidgetsBinding.instance.addObserver(this);
+    DownloadManager().addListener(_onDownloadsChanged);
     itemScrollListener.itemPositions.addListener(_onPositionsChanged);
   }
 
@@ -321,11 +352,16 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     final shown = _isShown(chapter, index - 1);
     final SeenPosition position;
     if (shown) {
+      final end = (order: order, page: index, length: length, isLast: true);
       position = (
         order: order,
         page: index,
         length: length,
-        isLast: isLastPage && _isShown(chapter, length - 1)
+        // 看完后在很长的最后一页中往回滑动, 仍然是看完
+        isLast: seen == end ||
+            isLastPage &&
+                _isShown(chapter, length - 1) &&
+                _isEndVisible(chapter)
       );
     } else if (passed.isNotEmpty) {
       final nearest = passed
@@ -334,7 +370,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
         order: nearest,
         page: pageOf(nearest),
         length: chapters[nearest]!.urls.length,
-        isLast: false
+        isLast: nearest < order &&
+            pageOf(nearest) == chapters[nearest]!.urls.length
       );
     } else {
       return;
@@ -352,11 +389,88 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       history.ep = ep;
       history.page = pageOf(target);
       history.maxPage = chapters[target]!.urls.length;
+      if (target < order &&
+          history.page == history.maxPage &&
+          book.isLastChapter(ep)) {
+        history.finished = true;
+      }
       // 继续阅读时从最后保存的漫画开始, 因此须早于当前漫画
       HistoryManager().saveReadHistory(history, false,
           DateTime.now().subtract(const Duration(milliseconds: 1)));
     }
     updateHistory();
+    // 趁用户在看最后一页时准备好, 翻过去时不必等待
+    if (hasSeenEnd && showNextBookPage) {
+      SchedulerBinding.instance
+          .addPostFrameCallback((_) => nextBook.loadLocal());
+    }
+  }
+
+  /// 最后一章的最后一页是否显示过
+  bool get hasSeenEnd =>
+      seen != null && seen!.order >= chapterCount && seen!.isLast;
+
+  /// 最后的过渡页是否为接着看页, 仅用于分页阅读方式
+  bool get _endsWithNextBook => showNextBookPage && order >= chapterCount;
+
+  /// 从上至下(连续): 接着看页是否已盖在最后一页上. 列表留在原处, 见[NextBookSheet]
+  bool _nextBookOpen = false;
+
+  /// 由[NextBookSheet]设置, 参数为展开的时长
+  void Function(Duration duration)? _showNextBook;
+
+  void Function()? _hideNextBook;
+
+  void Function(ScrollNotification notification)? _onNextBookScroll;
+
+  /// 从上至下(连续): 已在漫画末尾, 继续向后时可以展开接着看页. 图片还在加载时等待
+  bool get _canOpenNextBook =>
+      showNextBookPage &&
+      !hdClosed &&
+      !isLoading &&
+      (autoNextChapter ? chapters.last.order : order) >= chapterCount &&
+      readingMethod == ReadingMethod.topToBottomContinuously &&
+      _isAtBottom &&
+      _isLayoutSettled;
+
+  void _openNextBook([Duration duration = const Duration(milliseconds: 300)]) {
+    if (_nextBookOpen || !_canOpenNextBook) return;
+    _showNextBook?.call(duration);
+  }
+
+  /// 是否停在接着看页
+  bool get isAtNextBook {
+    if (isLoading || urls.isEmpty) return false;
+    if (readingMethod == ReadingMethod.topToBottomContinuously) {
+      return _nextBookOpen;
+    }
+    return _endsWithNextBook &&
+        pageController.hasClients &&
+        pageController.page?.round() == galleryLength(length) - 1;
+  }
+
+  Timer? _nextBookTimer;
+
+  void _cancelNextBookTimer() {
+    _nextBookTimer?.cancel();
+    _nextBookTimer = null;
+  }
+
+  /// 自动滚动在漫画末尾停下后, 留出看完这一屏的时间, 再展开接着看页. 期间触摸屏幕或
+  /// 旋转屏幕则取消
+  void _openNextBookLater() {
+    _cancelNextBookTimer();
+    if (_nextBookOpen || !_canOpenNextBook) return;
+    final seconds =
+        scrollController.position.viewportDimension / autoScrollSpeed;
+    // 不包含状态栏和安全区的变化
+    Size screen() => View.of(App.globalContext!).physicalSize;
+    final size = screen();
+    _nextBookTimer =
+        Timer(Duration(milliseconds: (seconds.clamp(3, 8) * 1000).round()), () {
+      if (tools || screen() != size) return;
+      _openNextBook(const Duration(milliseconds: 800));
+    });
   }
 
   /// 整部漫画都在屏幕上, 无法滚动
@@ -374,6 +488,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   void _onPositionsChanged() {
     if (hdClosed || isLoading || chapters.isEmpty) return;
     if (readingMethod != ReadingMethod.topToBottomContinuously) return;
+    // 图片被接着看页挡住, 此时才加载的不算看过
+    if (_nextBookOpen) return;
     final positions = itemScrollListener.itemPositions.value;
     if (positions.isEmpty) return;
     final images = visibleImages;
@@ -411,6 +527,24 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
                 images.every((e) => _isImageLoaded(e.$1, e.$2)))) {
       // 最后几页较短时, 最后一页不会到达屏幕顶部. 加载中的图片大小不确定
       target = (end, end.urls.length - 1);
+    } else if (autoScrolling && _screenStatus != ComicImageStatus.loaded) {
+      // 自动滚动停在章末等待之后的内容. 本章的最后一页已完整显示, 但不会到达屏幕顶部
+      bool isEnded(ReaderChapter chapter) =>
+          positions.any(
+              (e) => e.index == chapter.end - 1 && e.itemTrailingEdge <= 1) &&
+          images.every((e) => e.$1 != chapter || _isImageLoaded(e.$1, e.$2));
+      var last = target;
+      ReaderChapter? current = target.$1;
+      while (current != null && isEnded(current)) {
+        // 下面的短章也已完整显示. 进入它之前先记下上一章的最后一页
+        if (current != last.$1 && last.$1.order == order) {
+          index = last.$2 + 1;
+          _updateSeen();
+        }
+        last = (current, current.urls.length - 1);
+        current = chapters[current.order + 1];
+      }
+      target = last;
     }
     final (chapter, page) = target;
     final backwards = chapter.order < order ||
@@ -444,6 +578,15 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _scrolled = true;
     _onPositionsChanged();
   }
+
+  /// 从上至下(连续)方式中最后一页可以比屏幕高, 只看到它的上半截不算看完
+  bool _isEndVisible(ReaderChapter chapter) =>
+      readingMethod != ReadingMethod.topToBottomContinuously ||
+      _isAtBottom ||
+      itemScrollListener.itemPositions.value.any((e) =>
+          e.index == chapter.end - 1 &&
+          (e.itemTrailingEdge <= 1 ||
+              e.itemTrailingEdge - e.itemLeadingEdge <= 1));
 
   bool get _isAtBottom {
     if (!scrollController.hasClients) return false;
@@ -480,6 +623,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   List<(ReaderChapter, int)> get visibleImages {
     final current = chapters[order];
     if (isLoading || urls.isEmpty || current == null) return const [];
+    if (_nextBookOpen) return const [];
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
       final indices = itemScrollListener.itemPositions.value
           .map((e) => e.index)
@@ -519,13 +663,18 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       return false;
     }
     final page = pageController.page?.round() ?? 1;
-    return page == 0 || page == galleryLength(length) - 1;
+    return page == 0 || page == galleryLength(length) - 1 && !isAtNextBook;
   }
 
   /// 翻页动画结束, 停在首尾的过渡页时进入相邻的章节
   void onPageSettled() {
-    if (hdClosed || isLoading || urls.isEmpty || !autoNextChapter) return;
+    if (hdClosed || isLoading || urls.isEmpty) return;
     if (readingMethod == ReadingMethod.topToBottomContinuously) return;
+    if (isAtNextBook) {
+      stopAutoReading();
+      return;
+    }
+    if (!autoNextChapter) return;
     if (!pageController.hasClients) return;
     final position = pageController.page ?? 1;
     final page = position.round();
@@ -588,6 +737,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _firstPassed = _lastPassed = order;
     _goal = (order, page);
     _scrolled = false;
+    _nextBookOpen = false;
+    _cancelNextBookTimer();
     itemScrollListener.itemPositions.removeListener(_onPositionsChanged);
     itemScrollController = ItemScrollController();
     itemScrollListener = ItemPositionsListener.create();
@@ -673,6 +824,20 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   ///工具栏是否打开
   bool tools = false;
 
+  void toggleTools() {
+    tools = !tools;
+    update(["ToolBar"]);
+    if (tools) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      StateController.findOrNull<WindowFrameController>()?.resetTheme();
+    } else {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
+      if (appdata.settings[81] == "1") {
+        StateController.findOrNull<WindowFrameController>()?.setDarkTheme();
+      }
+    }
+  }
+
   ///是否显示设置窗口
   bool showSettings = false;
 
@@ -703,17 +868,38 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     }
   }
 
+  /// 从上至下(连续): 点按翻页滚动将近一屏, 上下留出一点重叠
+  void _scrollByScreen({required bool next}) {
+    if (!scrollController.hasClients) return;
+    final distance = scrollController.position.viewportDimension * 0.85;
+    _scrollBy(next ? distance : -distance);
+  }
+
   void _scrollBy(double offset) {
     // 音量键和自动翻页可能在章节加载时触发
     if (!scrollController.hasClients) return;
     leaveGoal();
+    if (offset < 0 && _nextBookOpen) {
+      _hideNextBook?.call();
+      return;
+    }
     if (offset > 0 && _isAtBottom) {
       onScrollPastEnd();
+      _openNextBook();
       return;
     }
     final position = scrollController.position;
-    scrollController.jumpTo((position.pixels + offset)
+    _jumpToPixels((position.pixels + offset)
         .clamp(position.minScrollExtent, position.maxScrollExtent));
+  }
+
+  /// 正在由点按翻页或自动滚动改变位置, 不是用户在滑动, 随后的点按仍然有效
+  bool _isJumping = false;
+
+  void _jumpToPixels(double pixels) {
+    _isJumping = true;
+    scrollController.jumpTo(pixels);
+    _isJumping = false;
   }
 
   void _turnPage(int offset) {
@@ -727,6 +913,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   void jumpToPage(int i, [bool updateWidget = false]) {
     i = firstImageOf(galleryPageOf(i.clamp(1, length)), length);
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
+      if (_nextBookOpen) _hideNextBook?.call();
       // 最后一页可能无法到达屏幕顶部
       _scrolled = i == length;
       leaveGoal();
@@ -815,11 +1002,74 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   bool get runningAutoPageTurning => _runningAutoPageTurning;
 
   set runningAutoPageTurning(bool value) {
-    _runningAutoPageTurning = value;
-    if (!value) {
+    if (_runningAutoPageTurning != value) {
+      _runningAutoPageTurning = value;
+      updateKeepScreenOn();
+    }
+    if (value) {
+      autoScrolling = false;
+    } else {
       _autoTurnTimer?.cancel();
       _autoTurnTimer = null;
     }
+  }
+
+  /// 是否处于自动滚动状态, 等待加载和按住屏幕时也是. 仅用于从上至下(连续)方式, 见
+  /// [AutoScrollBar]
+  bool get autoScrolling => _autoScrolling;
+
+  bool _autoScrolling = false;
+
+  set autoScrolling(bool value) {
+    if (_autoScrolling == value) return;
+    _autoScrolling = value;
+    updateKeepScreenOn();
+  }
+
+  /// 自动翻页和自动滚动时没有触摸, 不论设置如何都不能息屏
+  bool get keepScreenOn =>
+      appdata.settings[14] == "1" || runningAutoPageTurning || autoScrolling;
+
+  void updateKeepScreenOn() =>
+      keepScreenOn ? setKeepScreenOn() : cancelKeepScreenOn();
+
+  /// 自动滚动时手指按住屏幕的时间
+  Duration _heldTime = Duration.zero;
+
+  /// 自动滚动的小条是否已收起, 由[AutoScrollBar]更新
+  bool _barCollapsed = false;
+
+  /// 小条多久没有操作, 归零后展开
+  Duration _barIdleTime = Duration.zero;
+
+  void toggleAutoScroll() {
+    if (autoScrolling) {
+      stopAutoReading();
+      return;
+    }
+    runningAutoPageTurning = false;
+    autoScrolling = true;
+    _barCollapsed = false;
+    _barIdleTime = Duration.zero;
+    if (tools) toggleTools();
+    update();
+  }
+
+  /// 自动滚动刚停下, 换章按钮稍后才出现在停止按钮的位置, 以免连点停止时换章
+  bool get _justStopped => _justStoppedTimer?.isActive ?? false;
+
+  Timer? _justStoppedTimer;
+
+  /// 停止自动翻页和自动滚动
+  void stopAutoReading() {
+    if (!runningAutoPageTurning && !autoScrolling) return;
+    if (autoScrolling) {
+      _justStoppedTimer?.cancel();
+      _justStoppedTimer = Timer(const Duration(seconds: 1), update);
+    }
+    runningAutoPageTurning = false;
+    autoScrolling = false;
+    update();
   }
 
   /// 是否没有更多内容
@@ -854,7 +1104,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       update();
       return;
     }
-    if (isFinished) {
+    if (isFinished &&
+        (isAtNextBook || !showNextBookPage || order < chapterCount)) {
       runningAutoPageTurning = false;
       update();
       return;

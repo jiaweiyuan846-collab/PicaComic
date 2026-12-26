@@ -9,7 +9,6 @@ import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
-import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -67,8 +66,7 @@ Future<bool> exportComic(String id, String name,
       }
     }
 
-    var file = File('${data.path}$pathSep$name.zip');
-    file.delete();
+    await File('${data.path}$pathSep$name.zip').delete();
     return true;
   } catch (e) {
     return false;
@@ -91,7 +89,9 @@ Future<bool> exportComics(List<DownloadedItem> comics) async {
         downloadManager.getDirectory(id),
       ));
     }
-    await Isolate.run(() => runningExportComics(exportDatas));
+    if (!await Isolate.run(() => runningExportComics(exportDatas))) {
+      return false;
+    }
     if (App.isMobile) {
       var params = SaveFileDialogParams(
           sourceFilePath: '${downloadManager.path}/comics.zip');
@@ -109,7 +109,7 @@ Future<bool> exportComics(List<DownloadedItem> comics) async {
     }
     var file = File('${downloadManager.path}/comics.zip');
     if (file.existsSync()) {
-      file.delete();
+      await file.delete();
     }
     return true;
   } catch (e) {
@@ -135,7 +135,7 @@ Future<bool> exportPdf(String pdfPath) async {
       }
     }
     if (File(pdfPath).existsSync()) {
-      File(pdfPath).delete();
+      await File(pdfPath).delete();
     }
     return true;
   } catch (e) {
@@ -153,76 +153,53 @@ class ExportComicData {
   ExportComicData(this.id, this.path, this.name, this.epNames, this.directory);
 }
 
-Future<bool> runningExportComic(ExportComicData data) async {
-  final fileName = '${data.path}/${data.name}.zip';
+Future<bool> runningExportComic(ExportComicData data) async =>
+    _zipComics([data], '${data.path}/${data.name}.zip');
+
+Future<bool> runningExportComics(List<ExportComicData> datas) async =>
+    _zipComics(datas, "${datas.first.path}/comics.zip");
+
+/// What a download writes before it has a complete file, see [DownloadingItem],
+/// [EhDownloadingItem] and [DownloadManager].
+bool _isUnfinished(FileSystemEntity entry) => entry is Directory
+    ? entry.name == '.archive' ||
+        entry.name == '.pica-hd-work' ||
+        entry.name.startsWith('.pica-del-')
+    : RegExp(r'^(\.\d+-\d+\.part|cover\.jpg\.tmp|newDownload\.json\.tmp|'
+            r'temp\.zip(\.part|\.download|\.download\.tmp)?)$')
+        .hasMatch(entry.name);
+
+bool _zipComics(List<ExportComicData> comics, String fileName) {
   try {
-    final path = Directory("${data.path}/${data.directory}");
-    var zipFile = ZipFile.open(fileName);
-    String? currentDirName;
-
-    void walk(String path) {
-      for (var entry in Directory(path).listSync()) {
-        if (entry is Directory) {
-          var index = int.parse(entry.name) - 1;
-          currentDirName = sanitizeFileName(
-              data.epNames?.elementAtOrNull(index) ?? "Chapter ${index + 1}");
-          walk(entry.path);
-        } else {
-          var filePathInZip = sanitizeFileName(data.name);
-          if (currentDirName != null) {
-            filePathInZip += "/$currentDirName";
-          }
-          filePathInZip += "/${entry.name}";
-          zipFile.addFile(filePathInZip, entry.path);
-        }
-      }
-    }
-
-    walk(path.path);
-    zipFile.close();
-    return true;
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    return false;
-  }
-}
-
-Future<bool> runningExportComics(List<ExportComicData> datas) async {
-  try {
-    var result = "${datas.first.path}/comics.zip";
-    if (File(result).existsSync()) {
-      File(result).deleteSync();
-    }
-    var zipFile = ZipFile.open(result);
-    for (var data in datas) {
-      final directory = Directory('${data.path}/${data.directory}');
-
-      String? currentDirName;
-
-      void walk(String path) {
-        for (var entry in Directory(path).listSync()) {
-          if (entry is Directory) {
-            var index = int.parse(entry.name) - 1;
-            currentDirName = sanitizeFileName(
-                data.epNames?.elementAtOrNull(index) ?? "Chapter ${index + 1}");
-            walk(entry.path);
-          } else {
-            var filePathInZip = sanitizeFileName(data.name);
-            if (currentDirName != null) {
-              filePathInZip += "/$currentDirName";
+    final zipFile = ZipFile.open(fileName);
+    try {
+      for (final comic in comics) {
+        final folder = sanitizeFileName(comic.name);
+        void add(Directory directory, String name) {
+          for (final entry in directory.listSync()) {
+            // More chapters of it may be downloading right now.
+            if (_isUnfinished(entry)) continue;
+            if (entry is Directory) {
+              final index = int.parse(entry.name) - 1;
+              final title = comic.epNames?.elementAtOrNull(index) ??
+                  "Chapter ${index + 1}";
+              add(entry, "$folder/${sanitizeFileName(title)}");
+            } else {
+              zipFile.addFile("$name/${entry.name}", entry.path);
             }
-            filePathInZip += "/${entry.name}";
-            zipFile.addFile(filePathInZip, entry.path);
           }
         }
-      }
 
-      walk(directory.path);
+        add(Directory("${comic.path}/${comic.directory}"), folder);
+      }
+    } finally {
+      zipFile.close();
     }
-    zipFile.close();
     return true;
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    final file = File(fileName);
+    if (file.existsSync()) file.deleteSync();
     return false;
   }
 }
@@ -447,7 +424,7 @@ bool overlapsAppData(String path) {
 /// directory, before it is compared.
 Future<DirectoryCopy> copyDirectory(Directory source, Directory destination,
     {Set<String> indexes = const {},
-    @visibleForTesting void Function(Directory temp)? onCopied}) {
+    void Function(Directory temp)? onCopied}) {
   return Isolate.run(() {
     final from = Directory(source.resolveSymbolicLinksSync());
     final to = Directory(destination.resolveSymbolicLinksSync());
@@ -530,56 +507,63 @@ Future<void> checkDownloadPath() async {
   }
 }
 
-Future<String?> _exportData(String path, String appdataString,
-    String? downloadPath, String outPath) async {
-  var encode = ZipFile.open(outPath);
+/// Pack [staging], and the pages in [library] if there is one. The app goes on
+/// while this runs in another isolate, so only what nobody changes is read
+/// directly: the comics in the folders [finished].
+String? _exportData(
+    String staging, String? library, Set<String> finished, String outPath) {
+  final encode = ZipFile.open(outPath);
   try {
-    var filePath = "$path${pathSep}appdata";
-    var file = File(filePath);
-    if (file.existsSync()) {
-      file.deleteSync();
+    final prepared = Directory(staging);
+    for (final entry in prepared.listSync(recursive: true).whereType<File>()) {
+      encode.addFile(
+          entry.path.substring(staging.length + 1).replaceAll('\\', '/'),
+          entry.path);
     }
-    file.createSync();
-    file.writeAsStringSync(appdataString);
-    encode.addFile(file.uri.pathSegments.last, file.path);
-    var localFavorite = File("$path${pathSep}local_favorite.db");
-    var history = File("$path${pathSep}history.db");
-    if (!localFavorite.existsSync()) {
-      localFavorite.createSync();
-    }
-    if (!history.existsSync()) {
-      history.createSync();
-    }
-    encode.addFile(
-        localFavorite.name, localFavorite.path.replaceAll("\\", "/"));
-    encode.addFile(history.name, history.path);
-    encode.addFile('cookies.db', "$path/cookies.db");
-    await for (var entry in Directory("$path/comic_source").list()) {
-      if (entry is File) {
-        encode.addFile('comic_source/${entry.name}', entry.path);
+    if (library == null) return null;
+
+    final copy = File('$staging/copy');
+    void add(Directory directory, String name, bool stable) {
+      final List<FileSystemEntity> entries;
+      try {
+        entries = directory.listSync();
+      } on FileSystemException {
+        // A canceled download is removed.
+        if (stable || directory.existsSync()) rethrow;
+        return;
       }
-    }
-    if (downloadPath != null) {
-      downloadPath = downloadPath.replaceAll('\\', '/');
-      var sourceFolder =
-          downloadPath.substring(0, downloadPath.lastIndexOf('/'));
-      void walk(String path) {
-        for (var entry in Directory(path).listSync()) {
-          if (entry is Directory) {
-            if (entry.name.startsWith('.pica-del-')) continue;
-            walk(entry.path);
-          } else {
-            var filePathInZip = entry.path.replaceFirst(sourceFolder, "");
-            if (filePathInZip.startsWith('/') ||
-                filePathInZip.startsWith('\\')) {
-              filePathInZip = filePathInZip.substring(1);
-            }
-            encode.addFile(filePathInZip, entry.path);
+      for (final entry in entries) {
+        if (_isUnfinished(entry)) continue;
+        final nameInZip = '$name/${entry.name}';
+        if (entry is Directory) {
+          add(entry, nameInZip, stable);
+        } else if (stable) {
+          encode.addFile(nameInZip, entry.path);
+        } else {
+          // An entry that was started can not be left out any more.
+          try {
+            File(entry.path).copySync(copy.path);
+          } on FileSystemException {
+            if (entry.existsSync()) rethrow;
+            continue;
           }
+          encode.addFile(nameInZip, copy.path);
         }
       }
+    }
 
-      walk(downloadPath);
+    for (final entry in Directory(library).listSync()) {
+      if (_isUnfinished(entry)) continue;
+      // Already there, as they were when the export was started.
+      if (entry.name.startsWith('download.db') ||
+          entry.name == 'newDownload.json') {
+        continue;
+      }
+      if (entry is Directory) {
+        add(entry, 'download/${entry.name}', finished.contains(entry.name));
+      } else {
+        encode.addFile('download/${entry.name}', entry.path);
+      }
     }
     return null;
   } catch (e) {
@@ -589,64 +573,171 @@ Future<String?> _exportData(String path, String appdataString,
   }
 }
 
+int _runningExports = 0;
+
+/// Copy everything that the app may change at any time. Without a gap, so that
+/// it fits together and no file is written meanwhile.
+/// Returns the folders of the finished comics.
+Set<String> _prepareExport(
+    Directory staging, String appdataString, bool includeDownload) {
+  final path = App.dataPath;
+  File('${staging.path}/appdata').writeAsStringSync(appdataString);
+  for (final name in ['local_favorite.db', 'history.db', 'cookies.db']) {
+    final file = File('$path/$name');
+    final copy = '${staging.path}/$name';
+    file.existsSync() ? file.copySync(copy) : File(copy).createSync();
+  }
+  final sources = Directory('$path/comic_source');
+  if (sources.existsSync()) {
+    final copy = Directory('${staging.path}/comic_source')..createSync();
+    for (final file in sources.listSync().whereType<File>()) {
+      if (file.name.endsWith('.tmp')) continue;
+      file.copySync('${copy.path}/${file.name}');
+    }
+  }
+  if (!includeDownload) return const {};
+  final library = Directory('${staging.path}/download')..createSync();
+  return DownloadManager().copyIndex(library);
+}
+
+Future<void> _overwrite(File target, String source) async {
+  final output = await target.open(mode: FileMode.write);
+  try {
+    await for (final data in File(source).openRead()) {
+      await output.writeFrom(data);
+    }
+    await output.flush();
+  } finally {
+    await output.close();
+  }
+  if (!await _hasContent(target, source)) {
+    throw FileSystemException('写入的内容不完整', target.path);
+  }
+}
+
+Future<bool> _hasContent(File file, String source) {
+  final path = file.path;
+  return Isolate.run(() => _sameContent(File(path), File(source)));
+}
+
+/// Write [source] to [target], whose folder can not be written. The previous
+/// content is put back after a failure. It is copied to [old] for that.
+Future<void> _writeInPlace(String source, File target, String old) async {
+  final existed = target.existsSync();
+  if (existed) await target.copy(old);
+  try {
+    await _overwrite(target, source);
+  } catch (_) {
+    if (!existed) {
+      await target.deleteIgnoreError();
+      rethrow;
+    }
+    try {
+      if (!await _hasContent(target, old)) await _overwrite(target, old);
+    } catch (_) {
+      final name = findFreeName([App.dataPath], '${target.name}.bak');
+      final kept = await File(old).copy('${App.dataPath}/$name');
+      throw _OldBackupMoved(kept.path);
+    }
+    rethrow;
+  }
+}
+
+/// Writing a backup failed, and the previous one is only left at [path].
+class _OldBackupMoved implements Exception {
+  final String path;
+
+  const _OldBackupMoved(this.path);
+
+  @override
+  String toString() => "${"原来的备份已保存到".tl}: $path";
+}
+
+/// A file that already exists is only replaced by a complete one.
 Future<String> exportDataToFile(bool includeDownload, String outPath,
     {int? version, Map<String, String>? merged}) async {
-  var path = App.dataPath;
+  final parent = Directory('${App.cachePath}/export_staging');
+  if (_runningExports++ == 0 && parent.existsSync()) {
+    try {
+      parent.deleteSync(recursive: true); // after a crash
+    } on FileSystemException {
+      // It does not disturb, every export has its own folder.
+    }
+  }
+  Directory? staging;
+  final part = File('$outPath.part');
+  var inPlace = false;
   try {
+    parent.createSync(recursive: true);
+    staging = parent.createTempSync();
+    try {
+      part.createSync();
+    } on FileSystemException {
+      // The user only gave access to the chosen file, not to its folder.
+      inPlace = true;
+    }
     final snapshot = appdata.toJson();
     if (version != null) {
       snapshot["settings"] = List.of(appdata.settings)..[46] = '$version';
     }
     // The cloud backups whose data is already part of this one.
     if (merged != null) snapshot["merged"] = merged;
-    var appdataString = const JsonEncoder().convert(snapshot);
-    var downloadPath = includeDownload ? DownloadManager().path : null;
-    var res = await compute<List<String?>, String?>(
-        (message) =>
-            _exportData(message[0]!, message[1]!, message[2], message[3]!),
-        [path, appdataString, downloadPath, outPath]);
-
-    if (res != null) {
-      throw Exception(res);
+    final library = includeDownload ? DownloadManager().path : null;
+    final data = Directory('${staging.path}/data')..createSync();
+    final finished =
+        _prepareExport(data, jsonEncode(snapshot), library != null);
+    final from = data.path;
+    final to = inPlace ? '${staging.path}/complete' : part.path;
+    final error =
+        await Isolate.run(() => _exportData(from, library, finished, to));
+    if (error != null) {
+      throw Exception(error);
+    }
+    if (inPlace) {
+      await _writeInPlace(to, File(outPath), '${staging.path}/old');
+    } else {
+      await part.rename(outPath);
     }
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    if (!inPlace) await part.deleteIgnoreError();
     rethrow;
+  } finally {
+    await staging?.deleteIgnoreError(recursive: true);
+    _runningExports--;
   }
   return outPath;
 }
 
-Future<bool> runExportData(bool includeDownload) async {
+/// What the user should know about the last failed [runExportData].
+String? exportMessage;
+
+/// Whether it was saved, or null if the user canceled that.
+Future<bool?> runExportData(bool includeDownload) async {
+  exportMessage = null;
   try {
     var outPath = '${App.cachePath}/userdata.picadata';
     if (App.isDesktop) {
       final FileSaveLocation? result =
           await getSaveLocation(suggestedName: 'userData.picadata');
-      if (result == null) {
-        return true;
-      }
+      if (result == null) return null;
       outPath = result.path;
-    }
-    if (await File(outPath).exists()) {
-      await File(outPath).delete();
     }
     await exportDataToFile(includeDownload, outPath);
 
-    var dialog = showLoadingDialog(
-      App.globalContext!,
-      barrierDismissible: false,
-      allowCancel: false,
-    );
-
     if (App.isMobile) {
-      var params = SaveFileDialogParams(sourceFilePath: outPath);
-      await FlutterFileDialog.saveFile(params: params);
-      File(outPath).delete();
+      try {
+        var params = SaveFileDialogParams(sourceFilePath: outPath);
+        if (await FlutterFileDialog.saveFile(params: params) == null) {
+          return null;
+        }
+      } finally {
+        await File(outPath).deleteIgnoreError();
+      }
     }
-
-    dialog.close();
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    if (e is _OldBackupMoved) exportMessage = "$e";
     return false;
   }
   return true;
@@ -909,9 +1000,9 @@ Future<void> Function() _snapshotAppdata() {
     appdata.searchHistory = searchHistory;
     try {
       if (bytes != null) {
-        await file.writeAsBytes(bytes, flush: true);
+        file.replaceSync(bytes);
       } else if (file.existsSync()) {
-        await file.delete();
+        file.deleteSync();
       }
     } catch (e) {
       Log.error("importData", "Could not restore settings file ($e)");

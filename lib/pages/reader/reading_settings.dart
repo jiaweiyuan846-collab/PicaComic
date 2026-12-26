@@ -96,6 +96,20 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
           ),
           ListTile(
+            leading: const Icon(Icons.auto_stories_outlined),
+            title: Text("看完后显示接着看页".tl),
+            trailing: Switch(
+              value: showNextBookPage,
+              onChanged: (b) {
+                setState(() {
+                  appdata.settings[92] = b ? "1" : "0";
+                });
+                appdata.updateSettings();
+                logic.restartView();
+              },
+            ),
+          ),
+          ListTile(
             leading: const Icon(Icons.touch_app_outlined),
             title: Text("点按翻页".tl),
             trailing: Switch(
@@ -214,6 +228,8 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
             title: Text("自动翻页时间间隔".tl),
           ),
+          if (logic.readingMethod == ReadingMethod.topToBottomContinuously)
+            const AutoScrollSpeedSetting(),
           if (App.isAndroid)
             ListTile(
               leading: const Icon(Icons.screenshot_outlined),
@@ -222,8 +238,8 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               trailing: Switch(
                 value: keepScreenOn,
                 onChanged: (b) {
-                  b ? setKeepScreenOn() : cancelKeepScreenOn();
                   b ? appdata.settings[14] = "1" : appdata.settings[14] = "0";
+                  logic.updateKeepScreenOn();
                   setState(() {
                     keepScreenOn = b;
                   });
@@ -446,6 +462,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     var logic = StateController.find<ComicReadingPageLogic>();
     logic.tools = false;
     logic.showSettings = false;
+    logic.autoScrolling = false;
     logic.index = 1;
     logic.restartView();
   }

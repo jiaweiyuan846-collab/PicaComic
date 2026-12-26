@@ -67,6 +67,21 @@ class HdLibrary {
     return data;
   }
 
+  /// The names of the files that are being written.
+  static final _writing = <String>{};
+
+  /// Returns false if it is in use and can not be deleted.
+  Future<bool> _delete(File file) async {
+    try {
+      await file.delete();
+    } on PathNotFoundException {
+      // Pages are loaded at the same time, another one has removed it.
+    } on FileSystemException {
+      return false;
+    }
+    return true;
+  }
+
   Future<void> _save(File file, Uint8List data, HdCancel cancel) async {
     await reserve(data.length + 32);
     final hash = await hashBytes(data);
@@ -74,6 +89,8 @@ class HdLibrary {
     await file.parent.create(recursive: true);
     final temp =
         File('${file.path}.${DateTime.now().microsecondsSinceEpoch}.part');
+    final name = temp.uri.pathSegments.last;
+    _writing.add(name);
     try {
       final handle = await temp.open(mode: FileMode.writeOnly);
       try {
@@ -87,6 +104,7 @@ class HdLibrary {
       await temp.rename(file.path);
     } finally {
       if (await temp.exists()) await temp.delete();
+      _writing.remove(name);
     }
   }
 
@@ -100,7 +118,8 @@ class HdLibrary {
         .where((e) =>
             e is File &&
             RegExp(r'^[0-9a-f]{64}\.hd(\.\d+\.part)?$')
-                .hasMatch(e.uri.pathSegments.last))
+                .hasMatch(e.uri.pathSegments.last) &&
+            !_writing.contains(e.uri.pathSegments.last))
         .cast<File>()
         .toList();
   }
@@ -108,15 +127,18 @@ class HdLibrary {
   Future<int> size(Directory dir) async {
     int total = 0;
     for (final f in await _files(dir)) {
-      total += (await f.stat()).size;
+      final stat = await f.stat();
+      if (stat.type == FileSystemEntityType.file) total += stat.size;
     }
     return total;
   }
 
   Future<void> clear(Directory dir) async {
+    bool complete = true;
     for (final f in await _files(dir)) {
-      await f.delete();
+      if (!await _delete(f)) complete = false;
     }
+    if (!complete) throw const HdError('部分文件正在使用，请稍后再试');
   }
 
   Future<void> trim() async {
@@ -131,8 +153,8 @@ class HdLibrary {
     entries.sort((a, b) => a.$2.modified.compareTo(b.$2.modified));
     for (final (file, stat) in entries) {
       if (total <= limit) break;
-      await file.delete();
-      total -= stat.size;
+      // Tried again after the next page.
+      if (await _delete(file)) total -= stat.size;
     }
   }
 

@@ -509,7 +509,18 @@ void clearUserData(BuildContext context) {
                   onPressed: () => App.globalBack(), child: Text("取消".tl)),
               TextButton(
                   onPressed: () async {
-                    await clearAppdata();
+                    App.globalBack();
+                    // A running sync has to end first.
+                    var dialog = showLoadingDialog(App.globalContext!,
+                        barrierDismissible: false, allowCancel: false);
+                    try {
+                      await clearAppdata();
+                    } catch (e, s) {
+                      Log.error("clearAppdata", "$e\n$s");
+                      dialog.close();
+                      showToast(message: "未能删除所有数据".tl);
+                      return;
+                    }
                     App.offAll(() => const WelcomePage());
                     MyApp.updater?.call();
                   },
@@ -523,12 +534,11 @@ void exportDataSetting(BuildContext context) {
     var dialog = showLoadingDialog(context, allowCancel: false);
     var res = await runExportData(includeDownloads);
     if (context.mounted) {
-      if (res) {
-        dialog.close();
+      dialog.close();
+      if (res == true) {
         showToast(message: "成功导出".tl);
-      } else {
-        dialog.close();
-        showToast(message: "导出失败".tl);
+      } else if (res == false) {
+        showToast(message: ["导出失败".tl, exportMessage].nonNulls.join("\n"));
       }
     }
   }
