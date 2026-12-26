@@ -365,13 +365,20 @@ class HistoryManager {
     // Opening the page of a comic creates an entry, but nothing was read then.
     final read = local.ep > 0 || local.readEpisode.isNotEmpty;
     final mine = max(stamp ?? 0, read ? local.time.millisecondsSinceEpoch : 0);
-    final readEpisode = {
-      ...local.readEpisode,
-      ...History._parseEpisodes(row[8])!
-    }.join(',');
+    final remoteEpisodes = History._parseEpisodes(row[8])!;
+    final readEpisode = {...local.readEpisode, ...remoteEpisodes}.join(',');
     final ep = row[6] as int, page = row[7] as int;
     final moved = ep != local.ep || page != local.page;
     final clearUnfinished = row[10] == 0 ? 0 : null;
+    final keepUnfinished = local.finished == null &&
+            row[10] != 1 &&
+            (local.readEpisode.isEmpty
+                ? remoteEpisodes.isNotEmpty
+                : local.ep == 0 &&
+                    remoteEpisodes
+                        .any((e) => e > local.readEpisode.reduce(max)))
+        ? 0
+        : null;
     if (tick == null && stamp == null && !read) {
       // There is nothing to compare, any position is better than none.
       if (ep == 0 && readEpisode.isEmpty) return;
@@ -389,14 +396,19 @@ class HistoryManager {
             tick == mine &&
                 (ep > local.ep || ep == local.ep && page > local.page));
     if (!newer) {
-      _db.execute("UPDATE history SET readEpisode = ? WHERE target = ?;",
-          [readEpisode, target]);
+      _db.execute("""
+        UPDATE history
+        SET readEpisode = ?, finished = COALESCE(finished, ?)
+        WHERE target = ?;
+      """, [readEpisode, keepUnfinished, target]);
     } else if (reading && read && moved) {
       // It is on the screen right now, which is later than what was merged.
       final now = max(Webdav.now(), max(tick, _tickOf('')!) + 1);
-      _db.execute(
-          "UPDATE history SET time = ?, readEpisode = ? WHERE target = ?;",
-          [now, readEpisode, target]);
+      _db.execute("""
+        UPDATE history
+        SET time = ?, readEpisode = ?, finished = COALESCE(finished, ?)
+        WHERE target = ?;
+      """, [now, readEpisode, keepUnfinished, target]);
       _stamp(target, now);
     } else {
       _db.execute("""
