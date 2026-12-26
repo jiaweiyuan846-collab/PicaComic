@@ -1,0 +1,85 @@
+# 下载、备份与同步验收对照表
+
+验收守则：
+1. **没真正显示、下完、合并完的，不能记成「看过」「下完」「已合并」「成功」。**
+2. **任何一步失败、中断或冲突，原来的漫画、备份、设置、登录都还在（按字节比，不只数个数），如实报错，下一次能自行恢复。**
+
+运行方式（Windows，带压缩库，不改依赖）：
+
+```powershell
+$env:PATH = "<pica-probes>\native;" + $env:PATH
+E:\PicaDevSDK\flutter\bin\flutter.bat test --no-pub -j 2
+# 第二批题目开工前单独跑：
+E:\PicaDevSDK\flutter\bin\flutter.bat test --no-pub -j 2 test/next/device_resume.dart
+```
+
+---
+
+## 一、动作 × 出错方式对照表
+
+图例：`✅` 当前通过 · `❌` 当前失败（真问题，见第三节） · `—` 不适用
+
+| 动作 | 传到一半断开 | 写到一半中断 / 锁文件 | 目标已有同名 | 校验后被改 | 能解压但缺表 / 缺图 / 缺 appdata | 备份损坏 | 图片只有前几个字节 | 服务器不给文件大小 | 名字只差大小写 | 两台设备时间不准 | 另一台是旧版本 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **下载与续传** | ❌ `sync_download`: mid-transfer disconnect（FileDownloader 断流未捕获异常+定时器崩） | ✅ `download_resume`: 零字节/空预分配；❌ `sync_download`: 坏 `.download` 永久卡死；✅ `sync_download`: 坏 `newDownload.json`、N9 同步保活 | ✅ `archive_test`: 重名覆盖不丢私文件；✅ `download_resume`: 不同后缀覆盖旧页 | ✅ `download_resume`: 下载中缺页报错 | ✅ `download_resume`: 空章节不判完成 | ✅ `archive_test`: 截断/CRC 坏归档不判完成 | ✅ `download_resume`: 截断 JPG/PNG/WebP/GIF；✅ `archive_test`: 坏图；✅ `sync_download`: 截断后重试恢复 | ❌ `sync_download`: FileDownloader 无 Content-Length 静默 0 字节完成；✅ `sync_download`: EH 无长度归档被 zip_check 拦住 | —（页文件名按数字索引，`pageFiles` 忽略大小写） | —（不依赖设备时钟） | —（下载队列与图源格式独立） |
+| **换下载目录** | —（纯本地盘转移） | ✅ `download_path`: 源文件被锁/设置写失败回滚；✅ `sync_download`: 下载队列非空拒绝 | ✅ `download_path`: 同名冲突；✅ `sync_download`: 文件与目录同名冲突 | ✅ `download_path`: 校验后原/副本变更均保留并提示 | —（非压缩包） | —（非压缩包） | —（按字节校验复制） | —（无网络） | ✅ `sync_download`: 大小写目录冲突拒绝、同路径大小写为安全无操作 | —（纯本地） | —（旧版目录结构原样搬运） |
+| **本地清理与删除**（含 `delete`/`deleteEpisode`/`clearAppdata`/`eraseCache`/`clearIosFilesBackup`/`RecycleBin`） | —（本地操作） | ❌ `sync_download`: 锁文件删漫画先删 DB 再删目录；✅ `library_check`: 回收站事务回滚；✅ `sync_download`: 取消新增章保留已下章、拒删最后章 | ✅ `library_check`: 回收站撤销原位被占拒绝；✅ `sync_import_restore`: `clearIosFilesBackup` 拒删下载目录 | ✅ `library_check`: 回收站清空前原件变更拒绝 | —（非备份） | —（非备份） | —（`library_check` 验完整页） | —（无网络） | —（`RecycleBin` 已按小写查重） | —（纯本地） | ✅ `sync_import_restore`: `clearAppdata` 不向云端传空备份、不删已下载漫画 |
+| **收藏夹改名与重排**（代码巡检补入） | —（本地 SQLite） | ❌ `sync_import_restore`: `reorder` 先删表清 `folder_sync` 再重建（非原子） | ❌ `sync_import_restore`: `rename` 丢 `folder_order`（同表名拒绝但顺序丢失） | —（本地 SQLite） | —（本地 SQLite） | —（本地 SQLite） | —（无图片） | —（无网络） | ✅/❌ `sync_import_restore`: `rename` 大小写撞名靠 SQLite 抛错未损坏数据，但正常改名丢顺序 | —（纯本地） | —（本地结构） |
+| **手动导入**（`importData()` 含下载库） | —（本地文件） | ❌ `sync_import_restore`: N7 锁文件与写 `settings` 失败时，历史/收藏/标签已半提交未回滚；✅ `backup_test`: 下载库与 Cookie 回滚 | ✅ `backup_test`: 保留用户私有文件；拒盖应用数据目录 | —（先解入独立 staging 目录再验） | ✅ `backup_test`: 缺索引/缺页/空页/坏记录；✅ `sync_import_restore`: `download.db` 缺 `download` 表 | ✅ `backup_test`: 截断/坏历史/坏收藏；✅ `sync_import_restore`: N8 `history.db` CRC 坏 | ❌ `sync_import_restore`: 备份含 12 字节残缺 PNG 通过 `checkLibrary` 并替换健康库 | —（本地文件） | ✅ `backup_test`: 收藏夹大小写合并 | —（手动导入以包内为准） | ✅ `backup_test`: 旧版 `info.json` 迁移；✅ `sync_import_restore`: X5 旧 JSON 导入 |
+| **整库恢复**（`Webdav.downloadData(config)`） | ✅ `webdav_backup`: GET 断流失败不降级 | ✅ `backup_test`: 合并失败不推版本、可重试 | ✅ `backup_test`: 保留本机下载目录设置 `[22]` | —（读到临时文件校验后生效） | ✅ `sync_import_restore`: N5 `emptyZip` 缺 `appdata` 降级或报损坏 | ✅ `backup_test`: 坏历史/收藏/设置/Cookie 均报损且不改本地；✅ `sync_import_restore`: N8 | —（云端快照不含下载目录） | ✅ `backup_test`: 无 size 正常恢复并仍拦截截断包 | ✅ `backup_test`: 收藏夹大小写合并 | ✅ `backup_test`: 手动恢复允许回退较早版本 | ✅ `sync_import_restore`: X5 `/picadata` 无版本号恢复 |
+| **自动 / 手动上传** | ✅ `webdav_backup`: put/short 失败保旧；✅ `sync_webdav`: mid-PUT TCP 断连保旧并设 `pending` | ✅ `webdav_backup`: move/409/verify/delete 失败均保旧；不完整导出拒传 | ✅ `sync_webdav`: P11 同秒并发 1 成功 1 冲突；✅ `webdav_sync`: 不删目录与外部 `.part` | ✅ `webdav_backup` & `sync_webdav`: MOVE 篡改保旧且下次恢复；DELETE 前 ETag 变更 412 保旧 | —（导出端不产生缺表包） | ✅ `webdav_backup`: 截断导出文件在 PUT 前被拒 | —（云端不含下载图） | ✅ `webdav_backup` & `sync_webdav`: 无 size/无 ETag 仍回读比对且安全跳过清理 | —（版本号为纯数字 `.picadata`） | ✅ `sync_webdav`: 时钟落后 6h 仍以 `max(now, last+1)` 递增发布 | ✅ `webdav_sync`: 旧版高版本号不阻止先合并再上传 |
+| **自动 / 手动拉取** | ✅ `webdav_backup`: GET 断流报错；✅ `sync_webdav`: 无 size 分块断流报错且不拉黑健康包 | ✅ `backup_test`: 锁库合并失败阻止上传、解锁恢复；✅ `sync_download`: N9 同步不伤在途下载 | ✅ `backup_test`: 保留本地未覆盖项 | —（先落本地再整包校验） | ✅ `sync_import_restore`: N5 `emptyZip` 降级或报错 | ✅ `backup_test`: 最新坏包降级旧包并提示；全坏与空目录区分；✅ `sync_import_restore`: N8 | —（云端不含下载图） | ✅ `backup_test` & `sync_webdav`: 无 size 正常拉取并验完整 | ✅ `backup_test`: 收藏夹大小写；✅ `sync_webdav`: `comic_source` 大小写不覆写本机 | ✅ `sync_webdav`: 落后 2 天（非首次）与超前 6h 均正常合并 | ✅ `sync_import_restore`: X5 `/picadata`；✅ `webdav_sync`: 旧版删档触发重传 |
+| **两台设备轮流上传** | ✅ `webdav_backup`: 离线改动设 `pending` 下次补传 | ✅ `backup_test`: 上传期间到达的远端备份事后补合并 | ✅ `sync_webdav`: P11 同秒冲突不互相覆盖 | ✅ `webdav_sync`: 同名被别机改写后保留并重新合并 | ✅ `backup_test`: 坏包保留且不影响本机上传 | ✅ `backup_test`: 坏包不删、好包续传 | —（云端不含下载图） | ✅ `webdav_backup`: 无 size/ETag 下只增不删 | ✅ `backup_test`: 两机不同大小写收藏夹互通 | ✅ `sync_webdav`: 跨 6h/2d 时钟差轮流同步无覆盖 | ✅ `sync_webdav`: 旧版删新机备份后触发 `lostUpload` 重传 |
+
+---
+
+## 二、9 个既有试验脚本归位映射
+
+原有试验脚本（只读，位于 `pica-probes/sync`）全部确认已转为带失败断言的正式测试，无重复：
+
+| 试验脚本与编号 | 正式测试位置 |
+| --- | --- |
+| `native_probe_test.dart` (`N1`–`N4`) | `test/backup_test.dart`（已全覆盖） |
+| `extra_native_test.dart` (`N5`, `N7`, `N8`) | `test/acceptance/sync_import_restore_test.dart`（`N6` 已在 `test/backup_test.dart`） |
+| `last_native_test.dart` (`N9`, `N10`) | `N9`: `test/acceptance/sync_download_test.dart`；`N10`: `test/download_resume_test.dart` + `test/acceptance/sync_download_test.dart` |
+| `more_probe_test.dart` (`P11`–`P14`) | `P11`: `test/acceptance/sync_webdav_test.dart`；`P12`/`P13`: `test/webdav_backup_test.dart`；`P14`: `test/download_path_test.dart` |
+| `probes_test.dart` (`P1`–`P8`) | `P1`–`P5`: `test/webdav_sync_test.dart` & `test/backup_test.dart`；`P6`–`P8`: `test/download_path_test.dart` |
+| `pages_probe_test.dart` (`P9`, `P10`) | `test/download_resume_test.dart`（已全覆盖） |
+| `x_cases_test.dart` (`X5`–`X9`) | `X5`: `test/acceptance/sync_import_restore_test.dart`；`X6`–`X9`: `test/backup_test.dart` |
+| `x_eh_test.dart` (`X4`) | `test/archive_test.dart`（已全覆盖） |
+| `x_image_test.dart` (`X1`–`X3`) | `X1`–`X2`: `test/download_resume_test.dart`；`X3`: `test/download_test.dart` |
+
+---
+
+## 三、本次发现的真问题（按严重程度排序）
+
+均已确认正常对照组通过，失败测试已保留，未改 `lib/`。
+
+| 严重度 | 位置 | 违反规则 | 现象与重现测试 |
+| --- | --- | --- | --- |
+| **P0 严重** | `lib/network/file_downloader.dart:88-90, 138` | 规则 1 | 服务器 `HEAD` 不返回 `Content-Length` 时，`_fileSize` 为 `0`，触发 `_currentBytes >= _fileSize` 直接无报错结束并留下 0 字节文件。见 `sync_download_test.dart`: `server omitting Content-Length must not silently finish with 0 bytes`。 |
+| **P0 严重** | `lib/network/download.dart:367-370` | 规则 1、2 | `DownloadManager._findMissing` 只检查 `lengthSync() == 0`，不校验图片完整度（`isWholeImage`）。备份里只有前 12 字节的残缺 PNG 会通过 `checkLibrary()` 并覆盖删掉本机健康下载库。见 `sync_import_restore_test.dart`: `backup with truncated image (only first 12 bytes of PNG) must not replace healthy library`。 |
+| **P1 高** | `lib/tools/io_tools.dart:789-836` | 规则 2 | `importBackup()` 先提交 `HistoryManager.mergeBackup` 与 `LocalFavoritesManager.mergeBackup`，再调用 `replaceLibrary` 和 `appdata.writeData`。若后两步失败（如 Windows 文件被锁 N7 或 `settings` 写失败），`importData()` 返回 `false` 但历史、收藏、`favoriteTags`、`blockingKeyword` 已半提交且未回滚。见 `sync_import_restore_test.dart` 的 `N7` 与 `settings write failure` 两条测试。 |
+| **P1 高** | `lib/network/download.dart:709-717` | 规则 1、2 | `DownloadManager.delete()` 先执行 `_deleteFromDb(id)` 再删目录；Windows 上文件被锁导致目录删除抛错时，漫画目录仍留在磁盘成为孤儿，但数据库记录已被永久删掉。见 `sync_download_test.dart`: `failed delete of locked comic must not remove its DB entry while files stay on disk`。 |
+| **P1 高** | `lib/network/file_downloader.dart:48, 305` | 规则 2（可恢复性） | 崩溃留下半截 `.download` 状态文件（如 `0-4096-`）时，`_readStatus()` 抛 `FormatException` 且不清理坏状态文件，导致后续重试永久卡死。见 `sync_download_test.dart`: `corrupted half-written .download status file does not wedge recovery permanently`。 |
+| **P1 高** | `lib/network/file_downloader.dart:150-183, 200` | 规则 2 | `FileDownloader` 断流时存在两处未捕获异步异常：`task.then(...)` 派生未处理的 Future 抛出未捕获 `HttpException`；`catch` 关闭流后未取消 `Timer.periodic`，1 秒后抛 `Bad state: Cannot add event after closing`。见 `sync_download_test.dart`: `mid-transfer disconnect reports error and recovers byte-for-byte`。 |
+| **P2 中** | `lib/foundation/local_favorites.dart:899-910` | 规则 2 | `LocalFavoritesManager.reorder()` 直接调用 `deleteFolder`（删 `folder_sync` + `DROP TABLE`）再重建并逐条 `addComic`，不仅非原子，而且每次排序都会永久清空网络收藏同步关联 `folder_sync`。见 `sync_import_restore_test.dart`: `LocalFavoritesManager.reorder preserves folder_sync metadata and comics`。 |
+| **P2 中** | `lib/foundation/local_favorites.dart:912-928` | 规则 2 | `LocalFavoritesManager.rename()` 只更新了表名和 `folder_sync`，未更新 `folder_order`，导致改名后收藏夹排序位置重置丢失；且重名检查未做大小写折叠。见 `sync_import_restore_test.dart`: `LocalFavoritesManager.rename rejects case-only conflict and preserves folder_order`。 |
+
+---
+
+## 四、第二批「换设备接着看」约定与题目（`test/next/device_resume.dart`）
+
+文件名暂不以 `_test.dart` 结尾，待功能开工时改名纳入全量回归。7 条用例均基于两套独立临时数据目录（`deviceA` / `deviceB`），仅通过现有 `HistoryManager`、`LocalFavoritesManager`、`SeriesReadingData`、`Webdav.uploadData` / `Webdav.downloadData` 与 `exportDataToFile` 验证落盘 SQLite 结果。
+
+**实现需遵守的黑盒约定：**
+
+1. **阅读位置 `(ep, page)` 按最新操作收敛，不按页码盲目取大**：同步合并已有历史记录时，以真正更晚发生的操作为准（如 A 离线看第 8 页、B 更晚看第 3 页则停第 3 页；反之 A 更晚看第 8 页则停第 8 页）。
+2. **已读章节 `readEpisode` 按并集合并**：任意一端已读的章节号在合并后都必须保留，绝不回退。
+3. **跨设备时钟偏差（±6 小时）不能让旧进度盖过新进度**：建议为记录维护因果递增逻辑时钟/版本号（HLC 或每条记录 `rev`），或结合 WebDAV 响应的 HTTP `Date` 校准时钟；只要 B 是在拉取 A 的进度后继续阅读的，即便 B 本机时钟比 A 慢数小时，B 的新进度也必须被识别为更新。
+4. **收藏删除墓碑（tombstone）与重收藏覆盖**：删除本地收藏需记录删除标记（含逻辑时间/版本），同步时传播删除且禁止被另一端旧快照带回；删除后再次收藏同一漫画时，新的添加操作必须覆盖旧墓碑并同步留下。
+5. **离线数天回归不漏合并**：已同步过的设备离线 5 天后重新上线（`firstSync == false`），必须合并期间产生的所有备份并收敛进度与删除，不能因 24 小时延迟窗口漏掉中间改动。
+6. **旧版客户端与坏包兼容**：收到无新元数据的旧版备份（如 `/picadata` 或旧版 `.picadata`）时，不得覆盖本机更新的阅读进度，也不得把本机已删除的收藏带回，但其中本机缺失的新记录仍应正常合并；坏包必须报错并完整保留本机现有进度与收藏。
+7. **合并系列跨设备续看**：合并系列内各分卷在 `history.db` 独立记录进度，同步后两端的单卷历史（含章/页/已读章）和 `SeriesReadingData.resume` 均需指向最新读到的分卷与页码。
+
+当前试跑 `test/next/device_resume.dart` 结果：**0 通过 / 7 失败**（全部精准失败于上述尚未实现的第二批功能，前置导入导出与损坏备份保护均正常通过）。
