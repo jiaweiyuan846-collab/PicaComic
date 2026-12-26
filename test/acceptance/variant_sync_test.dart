@@ -24,6 +24,7 @@ import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
+import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -399,6 +400,61 @@ void main() {
       );
       expect(ok, isFalse,
           reason: 'exporting a comic with a 0-byte/damaged page must not report success');
+    });
+
+    test('baseline: Webdav.downloadData(config) restores newest valid backup', () async {
+      final server = FakeWebdav();
+      await server.start();
+      addTearDown(server.stop);
+      Webdav.reset();
+      addTearDown(() {
+        Webdav.importer = null;
+        Webdav.reset();
+      });
+
+      server.files['/100.picadata'] = utf8.encode('old-backup');
+      server.files['/200.picadata'] = utf8.encode('new-backup');
+      final imported = <String>[];
+      Webdav.importer = (path) async {
+        imported.add(File(path).readAsStringSync());
+        return true;
+      };
+
+      final ok = await Webdav.downloadData(server.config);
+      expect(ok, isTrue);
+      expect(imported, ['new-backup']);
+      expect(Webdav.problem, isNull);
+    });
+
+    test('Webdav.downloadData(config) must not silently fall back to older backup and report success when newest fails locally', () async {
+      final server = FakeWebdav();
+      await server.start();
+      addTearDown(server.stop);
+      Webdav.reset();
+      addTearDown(() {
+        Webdav.importer = null;
+        Webdav.reset();
+      });
+
+      server.files['/100.picadata'] = utf8.encode('old-backup');
+      server.files['/200.picadata'] = utf8.encode('new-backup');
+      final imported = <String>[];
+      Webdav.importer = (path) async {
+        final content = File(path).readAsStringSync();
+        if (content == 'new-backup') {
+          // Simulate a transient local failure (e.g. locked DB/cookie file,
+          // not a FormatException meaning damaged backup).
+          return false;
+        }
+        imported.add(content);
+        return true;
+      };
+
+      final ok = await Webdav.downloadData(server.config);
+      expect(ok, isFalse,
+          reason: 'local merge failure on newest backup must not fall back to older backup as success');
+      expect(imported, isEmpty,
+          reason: 'must not overwrite local state with older backup when newest is intact');
     });
   });
 }
