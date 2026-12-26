@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -1323,6 +1325,193 @@ void main() {
         expect(row['finished'], 1,
             reason: '${slot.name} must keep finished=1');
       }
+    });
+  });
+
+  // =========================================================================
+  // 7. Cross-operation interactions: volume keys, keyboard, NextBook button,
+  //    rotation, backgrounding, back, and post-NextBook UI/chapter stability
+  // =========================================================================
+  group('7. operation intersections during auto-scroll and NextBookView', () {
+    testWidgets(
+        'volume keys and keyboard during auto-scroll work cleanly, and NextBookView hides stop bar & toolbar without flipping another chapter',
+        (tester) async {
+      await runOnA(tester, () async {
+        appdata.settings[7] = '1'; // volume keys enabled
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        addFav('Shelf', 'b7_keys', title: 'Book Keys');
+        addFav('Shelf', 'b7_next', title: 'Book Keys Next');
+        downloadComic('b7_next', pages: 3, title: 'Book Keys Next');
+      });
+      registerSource();
+
+      final comic = makeComic('b7_keys', [2, 2], title: 'Book Keys');
+      await h.open(tester, comic);
+      await startAutoScroll(tester);
+      await pumpRun(tester, 500, step: 50);
+
+      // Volume key down/up callbacks while auto-scroll is running.
+      final beforeVol = h.logic().scrollController.offset;
+      h.logic().jumpToNextPage();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.logic().scrollController.offset, greaterThan(beforeVol + 300));
+      expect(h.logic().autoScrolling, isTrue);
+
+      h.logic().jumpToLastPage();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.logic().autoScrolling, isTrue);
+
+      // Keyboard arrow down & up while auto-scroll is running.
+      final beforeKey = h.logic().scrollController.offset;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.logic().scrollController.offset, greaterThan(beforeKey + 300));
+      expect(h.logic().autoScrolling, isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.logic().autoScrolling, isTrue);
+
+      // Let auto-scroll reach the end and wait for NextBookView.
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('接着看'), findsOneWidget);
+      // Stop button and toolbar must NOT remain visible on NextBookView.
+      expect(h.logic().autoScrolling, isFalse);
+      expect(find.byTooltip('停止自动滚动'), findsNothing);
+      expect(h.logic().tools, isFalse);
+
+      // Pressing down arrow / volume down again on NextBookView must NOT flip
+      // another chapter or throw.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+      h.logic().jumpToNextPage();
+      await pumpRun(tester, 1000, step: 100);
+      expect(tester.takeException(), isNull);
+      expect(h.logic().order, 2);
+      expect(h.logic().isAtNextBook, isTrue);
+
+      // Tapping "看下一本" button replaces the reader cleanly.
+      await tester.tap(find.text('看下一本'));
+      await h.waitUntil(
+        tester,
+        () =>
+            StateController.findOrNull<ComicReadingPageLogic>()?.data.id ==
+                'b7_next' &&
+            h.logic().seen != null,
+        timeout: const Duration(seconds: 15),
+      );
+      await h.settle(tester);
+      expect(h.logic().data.id, 'b7_next');
+      expect(h.logic().autoScrolling, isFalse);
+      expect(find.byTooltip('停止自动滚动'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await h.close(tester);
+    });
+
+    testWidgets(
+        'rotation, backgrounding, and back navigation during auto-scroll and dwell timer leave no errors or unexpected popups',
+        (tester) async {
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+      });
+      registerSource();
+
+      // 7a) Rotate mid-scroll -> keeps scrolling; rotate during dwell timer ->
+      //     cancels NextBookView auto-open (using AppPageRoute like the real app).
+      final c1 = makeComic('b7_rot', [2, 2], title: 'Rotate Test');
+      await tester.binding.setSurfaceSize(const Size(500, 900));
+      tester.view.physicalSize = const Size(500, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (context, child) => OverlayWidget(child!),
+          home: const Scaffold(),
+        ),
+      );
+      App.navigatorKey.currentState!.push(
+        AppPageRoute(builder: (_) => ComicReadingPage(c1, 0, 0)),
+      );
+      await h.settle(tester);
+      await startAutoScroll(tester);
+      await pumpRun(tester, 800, step: 50);
+
+      // Rotate to landscape mid-scroll.
+      await tester.binding.setSurfaceSize(const Size(900, 500));
+      tester.view.physicalSize = const Size(900, 500);
+      await pumpRun(tester, 300, step: 50);
+      expect(tester.takeException(), isNull);
+      expect(h.logic().autoScrolling, isTrue,
+          reason:
+              'offset=${h.logic().scrollController.offset} max=${h.logic().scrollController.position.maxScrollExtent} order=${h.logic().order} index=${h.logic().index}');
+      final afterRotOffset = h.logic().scrollController.offset;
+      await pumpRun(tester, 600, step: 50);
+      expect(h.logic().scrollController.offset, greaterThan(afterRotOffset));
+
+      // Scroll to end -> stops and arms dwell timer -> rotate back to portrait
+      // before timer fires -> NextBookView must NOT auto-open.
+      await scrollAutoToRest(tester);
+      expect(h.logic().autoScrolling, isFalse);
+      expect(h.logic().hasSeenEnd, isTrue);
+      await tester.binding.setSurfaceSize(const Size(500, 900));
+      tester.view.physicalSize = const Size(500, 900);
+      await pumpRun(tester, 9000, step: 100);
+      expect(h.logic().isAtNextBook, isFalse,
+          reason: 'screen rotation during dwell timer must cancel NextBook open');
+      await h.close(tester);
+
+      // 7b) Backgrounding mid-scroll stops immediately; backgrounding during
+      //     dwell timer cancels NextBook auto-open.
+      final c2 = makeComic('b7_bg', [2, 2], title: 'Background Test');
+      await h.open(tester, c2);
+      await startAutoScroll(tester);
+      await pumpRun(tester, 600, step: 50);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(h.logic().autoScrolling, isFalse);
+      final pausedOffset = h.logic().scrollController.offset;
+      await pumpRun(tester, 1000, step: 50);
+      expect(h.logic().scrollController.offset, pausedOffset);
+
+      // Resume, scroll to end, then pause during dwell timer.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await pumpRun(tester, 9000, step: 100);
+      expect(h.logic().isAtNextBook, isFalse,
+          reason: 'backgrounding during dwell timer must cancel NextBook open');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await h.close(tester);
+
+      // 7c) Back navigation while auto-scrolling exits cleanly with no errors.
+      final c3 = makeComic('b7_back', [3, 3], title: 'Back Test');
+      await h.open(tester, c3);
+      await startAutoScroll(tester);
+      await pumpRun(tester, 1500, step: 50);
+      expect(h.logic().autoScrolling, isTrue);
+      App.globalBack();
+      await h.settle(tester);
+      expect(StateController.findOrNull<ComicReadingPageLogic>(), isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.takeException(), isNull);
     });
   });
 }
