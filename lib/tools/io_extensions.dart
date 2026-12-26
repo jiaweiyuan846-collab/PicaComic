@@ -89,6 +89,20 @@ String sanitizeFileName(String fileName) {
   return trimmedFileName;
 }
 
+/// [name], or one like it that does not exist in any of [directories].
+String findFreeName(List<String> directories, String name) {
+  var result = name;
+  for (int i = 1;
+      directories.any((directory) =>
+          FileSystemEntity.typeSync("$directory/$result") !=
+          FileSystemEntityType.notFound);
+      i++) {
+    // In front, the end of a long name gets cut off.
+    result = sanitizeFileName("($i)$name");
+  }
+  return result;
+}
+
 String findValidDirectoryName(String path, String directory) {
   var name = sanitizeFileName(directory);
   var dir = Directory("$path/$name");

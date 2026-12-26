@@ -1,16 +1,22 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
+import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:zip_flutter/zip_flutter.dart';
@@ -71,12 +77,12 @@ void main() {
     }
   });
 
-  Future<String> export(String name) async {
+  Future<String> export(String name, {bool library = false}) async {
     final path = '${root.path}/$name.picadata';
     addTearDown(() {
       if (File(path).existsSync()) File(path).deleteSync();
     });
-    return exportDataToFile(false, path, version: 50);
+    return exportDataToFile(library, path, version: 50);
   }
 
   /// A new device: an empty library, no history and no favorites.
@@ -166,6 +172,256 @@ void main() {
 
       expect(left, isNull,
           reason: 'The import failed, but its history was already saved');
+    });
+  });
+
+  group('a backup with incomplete comics', skip: zipMissing, () {
+    final half = png.sublist(0, png.length - 12);
+    List<String>? asked;
+
+    void insertComic(String id, Map<String, List<int>> pages,
+        {String? folder}) {
+      final directory = Directory('${manager.path}/${folder ?? id}')
+        ..createSync();
+      File('${directory.path}/cover.jpg').writeAsBytesSync(png);
+      pages.forEach((name, data) =>
+          File('${directory.path}/$name.png').writeAsBytesSync(data));
+      final db = sqlite3.open('${manager.path}/download.db');
+      db.execute('INSERT INTO download VALUES (?,?,?,?,?,?,?)', [
+        'src-$id',
+        id,
+        'author',
+        1700000000000,
+        folder ?? id,
+        1.0,
+        jsonEncode({
+          'comicSize': 1.0,
+          'downloadedEps': [0],
+          'chapters': null,
+          'id': 'src-$id',
+          'name': id,
+          'subTitle': 'author',
+          'tags': <String>[],
+          'sourceKey': 'src',
+          'sourceName': 'Source',
+          'cover': '',
+          'comicId': id,
+        }),
+      ]);
+      db.dispose();
+    }
+
+    /// Exports one good comic together with [others], a history entry and a
+    /// favorite, then goes on with a new device.
+    Future<void> prepare(Map<String, Map<String, List<int>>> others,
+        {bool good = true, String? folder}) async {
+      asked = null;
+      if (good) {
+        insertComic('good', {'0': png, '1': png}, folder: folder);
+      }
+      others.forEach(insertComic);
+      HistoryManager().addHistory(makeHistory('theirs'));
+      LocalFavoritesManager().createFolder('Theirs');
+      LocalFavoritesManager().addComic('Theirs', makeFavorite('fav'));
+      appdata.settings[33] = '9';
+      final file = await export('comics', library: true);
+      appdata.settings[33] = '5';
+      await resetDevice();
+      FileSelectorPlatform.instance = TestFilePicker(file);
+    }
+
+    Future<bool> import({required bool skip}) =>
+        importData(null, false, (names) async {
+          asked = names;
+          return skip;
+        });
+
+    void expectOthersImported() {
+      expect(importMessage, contains('已跳过'));
+      expect(HistoryManager().findSync('theirs'), isNotNull);
+      expect(LocalFavoritesManager().getAllComics('Theirs'), hasLength(1));
+      expect(appdata.settings[33], '9');
+    }
+
+    /// The files without the index, which changes when it is opened.
+    Map<String, Uint8List> files() => snapshotDir(Directory(manager.path!))
+      ..removeWhere((name, _) => !name.contains('/'));
+
+    List<List<Object?>> records() {
+      final db = sqlite3.open('${manager.path}/download.db');
+      final rows = [
+        for (final row in db.select('SELECT * FROM download ORDER BY id'))
+          row.values
+      ];
+      db.dispose();
+      return rows;
+    }
+
+    test('a whole one is imported without a question', () async {
+      await prepare({
+        'other': {'0': png}
+      });
+      expect(await import(skip: false), isTrue);
+      expect(asked, isNull);
+      expect(importMessage, isNull);
+      expect(manager.isExists('src-good'), isTrue);
+      expect(manager.isExists('src-other'), isTrue);
+    });
+
+    test('everything else is imported when these are skipped', () async {
+      await prepare({
+        // An old version saved half a page.
+        'half': {'0': png, '1': half},
+        'empty': {'0': png, '1': []},
+        'gap': {'0': png, '2': png},
+      });
+      insertComic('mine', {'0': png});
+      expect(await import(skip: true), isTrue, reason: importMessage);
+      expect(asked, unorderedEquals(['half', 'empty', 'gap']));
+      expectOthersImported();
+      expect(importMessage, contains('3'));
+      expect(manager.getAll().map((e) => e.id), ['src-good']);
+      expect(manager.getImage('src-good', 0, 1).readAsBytesSync(), png);
+      expect(Directory('${manager.path}/half').existsSync(), isFalse);
+    });
+
+    for (final ask in [true, false]) {
+      test(
+          'nothing changes ${ask ? 'when it is cancelled' : 'when nobody is asked'}',
+          () async {
+        await prepare({
+          'other': {'0': png, '1': half}
+        });
+        insertComic('other', {'0': png, '1': png});
+        insertComic('mine', {'0': png});
+        HistoryManager().addHistory(makeHistory('ours'));
+        final before = (files(), records());
+        expect(await (ask ? import(skip: false) : importData()), isFalse);
+        expect(asked, ask ? ['other'] : null);
+        expect(importMessage, contains('缺少图片: other (2)'));
+        expect(importMessage, contains('当前的数据未改动'));
+        expect(files(), before.$1);
+        expect(records(), before.$2);
+        expect(HistoryManager().findSync('ours'), isNotNull);
+        expect(HistoryManager().findSync('theirs'), isNull);
+        expect(LocalFavoritesManager().folderNames, isEmpty);
+        expect(appdata.settings[33], '5');
+      });
+    }
+
+    /// The copy on this device is in the folder that the backup uses for
+    /// another comic.
+    Future<Map<String, Uint8List>> prepareOwnCopy() async {
+      await prepare({
+        'other': {'0': png, '1': half}
+      }, folder: 'shelf');
+      insertComic(
+          'other',
+          {
+            '0': [...png, 1],
+            '1': [...png, 2]
+          },
+          folder: 'shelf');
+      insertComic('mine', {'0': png});
+      manager.setSeries(['src-other'], 'my series');
+      manager.markHdPage('digest');
+      return snapshotDir(Directory('${manager.path}/shelf'));
+    }
+
+    test('the copy on this device stays when it is skipped', () async {
+      final own = await prepareOwnCopy();
+      expect(await import(skip: true), isTrue, reason: importMessage);
+      expectOthersImported();
+      expect(manager.getAll().map((e) => e.id),
+          unorderedEquals(['src-good', 'src-other']));
+      expectDirBytesEqual(
+          Directory('${manager.path}/${manager.getDirectory('src-other')}'),
+          own);
+      expect(
+          manager.getImage('src-other', 0, 1).readAsBytesSync(), [...png, 2]);
+      expect(manager.getImage('src-good', 0, 1).readAsBytesSync(), png);
+      expect(manager.seriesNames, {'src-other': 'my series'});
+      expect(manager.isHdPage('digest'), isTrue);
+      expect(
+          Directory(manager.path!)
+              .listSync()
+              .where((e) => e.path.contains('.pica-')),
+          isEmpty);
+      // It is still there after a restart.
+      manager.dispose();
+      await manager.init();
+      expect(manager.getImage('src-other', 0, 1).existsSync(), isTrue);
+    });
+
+    test('everything is put back when skipping them fails later', () async {
+      await prepareOwnCopy();
+      final before = (files(), records());
+      final settings = File('${root.path}/settings');
+      if (settings.existsSync()) settings.deleteSync();
+      Directory(settings.path).createSync();
+      try {
+        expect(await import(skip: true), isFalse);
+      } finally {
+        Directory(settings.path).deleteSync();
+      }
+      expect(files(), before.$1);
+      expect(records(), before.$2);
+      expect(manager.seriesNames, {'src-other': 'my series'});
+      expect(HistoryManager().findSync('theirs'), isNull);
+      // Nothing is in the way of trying it again.
+      expect(await import(skip: true), isTrue, reason: importMessage);
+    });
+
+    for (final skip in [true, false]) {
+      testWidgets('the user is asked and ${skip ? 'skips' : 'cancels'}',
+          (tester) async {
+        await tester.runAsync(() => prepare({
+              for (int i = 1; i <= 7; i++) 'broken$i': {'0': half}
+            }));
+        await tester.pumpWidget(MaterialApp(
+            navigatorKey: App.navigatorKey,
+            home: Builder(
+                builder: (context) => TextButton(
+                    onPressed: () => importDataSetting(context),
+                    child: const Text('open')))));
+        Future<void> waitFor(Finder finder) async {
+          for (int i = 0; i < 200 && finder.evaluate().isEmpty; i++) {
+            await tester.runAsync(
+                () => Future.delayed(const Duration(milliseconds: 20)));
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          await tester.pump(const Duration(seconds: 1));
+          expect(finder, findsOneWidget);
+        }
+
+        await tester.tap(find.text('open'));
+        await waitFor(find.text('继续'));
+        await tester.tap(find.text('继续'));
+        await waitFor(find.text('备份里有不完整的漫画'));
+        expect(find.textContaining('broken5\n等 7 本'), findsOneWidget);
+        expect(find.textContaining('broken6'), findsNothing);
+        await tester.tap(find.text(skip ? '跳过并导入' : '取消'));
+        await waitFor(find.text(skip ? '成功导入' : '导入失败'));
+        expect(
+            find.textContaining(skip ? '已跳过 7 本' : '当前的数据未改动'), findsOneWidget);
+        expect(manager.isExists('src-good'), skip);
+        // The loading indicator is gone as well.
+        await tester.tap(find.text('了解'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+      });
+    }
+
+    test('the downloads stay when there is no whole one', () async {
+      await prepare({
+        'other': {'0': half}
+      }, good: false);
+      insertComic('mine', {'0': png});
+      expect(await import(skip: true), isTrue, reason: importMessage);
+      expectOthersImported();
+      expect(manager.getAll().map((e) => e.id), ['src-mine']);
     });
   });
 
