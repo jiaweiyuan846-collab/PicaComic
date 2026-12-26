@@ -153,8 +153,17 @@ Volume scanVolume(
   BookInput book,
   Directory? cache, {
   int? recycled,
+}) =>
+    scanPages(root, book, cache, recycled: recycled).last!;
+
+/// Yields null after each page, when no file is open, and the result last.
+Iterable<Volume?> scanPages(
+  String root,
+  BookInput book,
+  Directory? cache, {
+  int? recycled,
   void Function(int)? progress,
-}) {
+}) sync* {
   final dir = childPath(root, book.directory, recycled: recycled);
   final old = <String, PrintPage>{};
   final index = cache == null
@@ -210,6 +219,7 @@ Volume scanVolume(
         : fingerprint(entry, relative, stat);
     pages.add((int.parse(match[1] ?? '0'), int.parse(match[2]!), page));
     if (pages.length % 12 == 0) progress?.call(pages.length);
+    yield null;
   }
   pages.sort(
     (a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : a.$1.compareTo(b.$1),
@@ -232,7 +242,7 @@ Volume scanVolume(
       /* cache is optional */
     }
   }
-  return Volume(
+  yield Volume(
     book.id,
     book.title,
     book.source,

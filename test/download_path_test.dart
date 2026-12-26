@@ -15,6 +15,13 @@ void Function(Directory) _write(String name, String data, [String? path]) =>
       ..createSync(recursive: true)
       ..writeAsStringSync(data);
 
+/// Like the end of a change to the library, see [_write].
+void Function(Directory) _delete(List<String> paths) => (_) {
+      for (final path in paths) {
+        File(path).deleteSync();
+      }
+    };
+
 /// Runs [onCopy] until a library starts to be copied. Watching the files instead
 /// would depend on how fast they are copied.
 final class _CopyHook extends IOOverrides {
@@ -264,6 +271,47 @@ void main() {
     expect(result, contains('下载任务完成后'));
     expectUnchanged(original);
     expect(manager.seriesNames['book'], 'series $name');
+    expect(target.listSync(), isEmpty);
+  });
+
+  test('temporary files of the index that vanish during the copy are ignored',
+      () async {
+    final original = page(source, 'book/0.png');
+    manager.setSeries(['book'], 'series');
+    // The queue is saved now, and not again when the copy starts.
+    manager.cancel('unknown');
+    await manager.idle;
+    // Others with such a name belong to the library.
+    page(source, 'book/download.db-journal');
+    manager.onCopied = _delete([
+      for (final name in ['download.db-journal', 'newDownload.json.tmp'])
+        page(source, name).path
+    ]);
+    addTearDown(() => manager.onCopied = null);
+    expect(await manager.updatePath(target.path), 'ok');
+    expect(manager.path, target.path);
+    expect(manager.seriesNames, {'book': 'series'});
+    expect(original.existsSync(), isFalse);
+    expect({
+      for (final file in target.listSync(recursive: true).whereType<File>())
+        file.path.substring(target.path.length + 1).replaceAll('\\', '/')
+    }, {
+      'download.db',
+      'newDownload.json',
+      'book/0.png',
+      'book/download.db-journal'
+    });
+  });
+
+  test('the user is told when the index changes during the copy', () async {
+    final original = page(source, 'page');
+    manager.onCopied = _write('newDownload.json', 'newer', source.path);
+    addTearDown(() => manager.onCopied = null);
+    final result = await manager.updatePath(target.path);
+    expect(result, contains('下载任务完成后'));
+    expect(result, isNot(contains('无法确认')));
+    expectUnchanged(original);
+    expect(File('${source.path}/newDownload.json').readAsStringSync(), 'newer');
     expect(target.listSync(), isEmpty);
   });
 

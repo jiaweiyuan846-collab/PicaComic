@@ -416,6 +416,7 @@ bool overlapsAppData(String path) {
 }
 
 /// [indexes] are files in the top directory that the app may change meanwhile.
+/// What only exists while they are written is not copied.
 ///
 /// [onCopied] is called in the isolate when everything is in the temporary
 /// directory, before it is compared.
@@ -435,10 +436,17 @@ Future<DirectoryCopy> copyDirectory(Directory source, Directory destination,
       }
     }
     final copy = DirectoryCopy();
+    // Not needed: every open database has undone what was not finished before.
+    final unfinished = {
+      for (final name in indexes) ...['$name-journal', '$name.tmp']
+    };
     // Only this copy uses it, so nothing else is mixed with unfinished files.
     final temp = to.createTempSync('.pica-move-');
     void walk(Directory dir, Directory dest) {
       for (final item in dir.listSync(followLinks: false)) {
+        if (dir == from && item is File && unfinished.contains(item.name)) {
+          continue;
+        }
         final next = '${dest.path}/${item.name}';
         if (item is Directory) {
           final child = Directory(next)..createSync();
@@ -475,7 +483,12 @@ Future<DirectoryCopy> copyDirectory(Directory source, Directory destination,
       onCopied?.call(temp);
       for (final (original, target) in copy._entries) {
         if (original is File && !_sameContent(original, target as File)) {
-          throw FileSystemException('复制校验失败', original.path);
+          // Only the app itself changes an index.
+          throw FileSystemException(
+              copy._written.containsKey(original.path)
+                  ? '请在下载任务完成后进行操作'
+                  : '复制校验失败',
+              original.path);
         }
       }
       copy._commit(temp, to);
