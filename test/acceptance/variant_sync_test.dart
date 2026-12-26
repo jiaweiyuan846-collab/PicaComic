@@ -178,6 +178,36 @@ class _LockedDeleteDirectory implements Directory {
       throw UnsupportedError('${invocation.memberName}');
 }
 
+class _StallablePicacgDownload extends PicDownloadingItem {
+  _StallablePicacgDownload(
+    ComicItem comic,
+    List<int> downloadEps,
+    this.imageStarted,
+    this.releaseImage,
+    DownloadProgressCallback whenFinish,
+    DownloadProgressCallback whenError,
+    DownloadProgressCallbackAsync updateInfo,
+  ) : super(comic, downloadEps, whenFinish, whenError, updateInfo, comic.id);
+
+  final Completer<void> imageStarted;
+  final Completer<void> releaseImage;
+
+  @override
+  Future<Map<int, List<String>>> getLinks() async => {
+        2: ['http://local/ep2-0.png'],
+      };
+
+  @override
+  Future<void> downloadCover() async {}
+
+  @override
+  Stream<DownloadProgress> downloadImage(String link) async* {
+    if (!imageStarted.isCompleted) imageStarted.complete();
+    await releaseImage.future;
+    yield DownloadProgress(1, 1, link, '', Uint8List.fromList(_validPngA));
+  }
+}
+
 void main() {
   late Directory root;
   final manager = DownloadManager();
@@ -960,6 +990,109 @@ void main() {
       Directory('${libDir.path}/Story').createSync();
       final freeName = findFreeName([libDir.path], 'Story...');
       expect(freeName.endsWith('.'), isFalse);
+    });
+  });
+
+  group('Category 4: concurrent interleaved operations', () {
+    late Directory libDir;
+
+    setUp(() async {
+      manager.dispose();
+      await manager.idle;
+      libDir = Directory.systemTemp.createTempSync('pica-cat4-lib-');
+      appdata.settings[22] = libDir.path;
+      await manager.init();
+    });
+
+    tearDown(() async {
+      manager.dispose();
+      await manager.idle;
+      if (libDir.existsSync()) libDir.deleteSync(recursive: true);
+    });
+
+    test('baseline: deleting an idle downloaded comic removes it permanently', () async {
+      Directory('${libDir.path}/idleBook/1').createSync(recursive: true);
+      File('${libDir.path}/idleBook/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'idleBook',
+        title: 'IdleBook',
+        directory: 'idleBook',
+        chapters: ['Ep 1', 'Ep 2'],
+        downloadedChapters: [0],
+      );
+
+      await manager.delete(['idleBook']);
+      expect(manager.isExists('idleBook'), isFalse);
+      expect(Directory('${libDir.path}/idleBook').existsSync(), isFalse);
+    });
+
+    test('deleting a comic while a new chapter of it is downloading must not let _onFinish resurrect a broken comic', () async {
+      // Comic already has chapter 1 downloaded on disk.
+      Directory('${libDir.path}/raceBook/1').createSync(recursive: true);
+      File('${libDir.path}/raceBook/1/0.png').writeAsBytesSync(_validPngA);
+      File('${libDir.path}/raceBook/cover.jpg').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'raceBook',
+        title: 'RaceBook',
+        directory: 'raceBook',
+        chapters: ['Ep 1', 'Ep 2'],
+        downloadedChapters: [0],
+      );
+
+      final imageStarted = Completer<void>();
+      final releaseImage = Completer<void>();
+      final comicItem = ComicItem(
+        Profile('u', '', '', 0, 0, 'author', '', false, '', ''),
+        'RaceBook', '', '', 'author', '', [], [], 0, 0, false, false,
+        2, 'raceBook', 1, '', ['Ep 1', 'Ep 2'], [],
+      );
+      final finishDone = Completer<void>();
+      final realTask = _StallablePicacgDownload(
+        comicItem,
+        [1],
+        imageStarted,
+        releaseImage,
+        () {
+          if (!finishDone.isCompleted) finishDone.complete();
+        },
+        () {},
+        () async {},
+      );
+
+      manager.downloading.addLast(realTask);
+      manager.start();
+      await imageStarted.future.timeout(const Duration(seconds: 5));
+
+      // Interleave delete() while chapter 2 is actively downloading.
+      var deleteRejected = false;
+      try {
+        await manager.delete(['raceBook']);
+      } catch (_) {
+        deleteRejected = true;
+      }
+
+      // Let the in-flight chapter download resume and settle.
+      releaseImage.complete();
+      await Future.any([
+        finishDone.future,
+        Future<void>.delayed(const Duration(seconds: 1)),
+      ]);
+      await manager.idle;
+
+      if (!deleteRejected) {
+        // If delete succeeded, it must have canceled the in-flight download so
+        // it cannot recreate the deleted directory or fire onFinish (which
+        // calls _addToDb and resurrects a broken comic without chapter 1).
+        expect(finishDone.isCompleted, isFalse,
+            reason: 'delete() must cancel or reject an in-flight download for the same comic');
+        expect(Directory('${libDir.path}/raceBook').existsSync(), isFalse,
+            reason: 'in-flight download must not recreate deleted comic directory');
+      } else {
+        // Or delete must reject while the comic is actively queued, preserving chapter 1.
+        expect(Directory('${libDir.path}/raceBook/1/0.png').existsSync(), isTrue);
+      }
     });
   });
 }
