@@ -418,6 +418,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     stopRecorder();
     _stopAllTasks();
     notifications.endProgress();
+    if (directory == null) return; // It was never started.
     FolderWork.add(
         path,
         _removeFolders(downloadManager.isExists(id)

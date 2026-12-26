@@ -10,7 +10,7 @@ import '../../foundation/image_manager.dart';
 import '../../tools/io_tools.dart';
 
 class DownloadedHtComic extends DownloadedItem {
-  DownloadedHtComic(this.comic, this.size);
+  DownloadedHtComic(this.comic, this.size, this.pageCount);
 
   HtComicInfo comic;
 
@@ -25,8 +25,10 @@ class DownloadedHtComic extends DownloadedItem {
   @override
   List<String> get eps => ["EP 1"];
 
+  /// How many images were downloaded. Null in older records: the number on the
+  /// page of the comic can be a different one.
   @override
-  int? get pageCount => comic.pages;
+  final int? pageCount;
 
   @override
   String get id => "Ht${comic.id}";
@@ -41,11 +43,13 @@ class DownloadedHtComic extends DownloadedItem {
   DownloadType get type => DownloadType.htmanga;
 
   @override
-  Map<String, dynamic> toJson() => {"comic": comic.toJson(), "size": size};
+  Map<String, dynamic> toJson() =>
+      {"comic": comic.toJson(), "size": size, "pageCount": pageCount};
 
   DownloadedHtComic.fromJson(Map<String, dynamic> json)
       : comic = HtComicInfo.fromJson(json["comic"]),
-        size = json["size"];
+        size = json["size"],
+        pageCount = json["pageCount"];
 
   @override
   set comicSize(double? value) => size = value;
@@ -104,6 +108,7 @@ class DownloadingHtComic extends DownloadingItem {
     return DownloadedHtComic(
       comic,
       await getFolderSize(Directory(path)),
+      links?[0]?.length,
     );
   }
 }

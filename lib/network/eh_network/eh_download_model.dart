@@ -259,6 +259,7 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _run++;
       _downloader?.stop();
+      if (directory == null) return; // It was never started.
       await FolderWork.add(path, _removeFolder());
     }
   }

@@ -522,10 +522,12 @@ Future<void> checkDownloadPath() async {
 
 /// Pack [staging], and the pages in [library] if there is one. The app goes on
 /// while this runs in another isolate, so only what nobody changes is read
-/// directly: the comics in the folders [finished].
-String? _exportData(
-    String staging, String? library, Set<String> finished, String outPath) {
+/// directly: the comics in the folders [finished]. It fails if one of these is
+/// removed meanwhile. The files [own] belong to this export and are left out.
+String? _exportData(String staging, String? library, Set<String> finished,
+    String outPath, List<String> own) {
   final encode = ZipFile.open(outPath);
+  final packed = <String>{};
   try {
     final prepared = Directory(staging);
     for (final entry in prepared.listSync(recursive: true).whereType<File>()) {
@@ -536,6 +538,10 @@ String? _exportData(
     if (library == null) return null;
 
     final copy = File('$staging/copy');
+    bool isOwn(FileSystemEntity entry) => own.any((path) =>
+        entry.name.toLowerCase() == File(path).name.toLowerCase() &&
+        File(path).existsSync() &&
+        FileSystemEntity.identicalSync(entry.path, path));
     void add(Directory directory, String name, bool stable) {
       final List<FileSystemEntity> entries;
       try {
@@ -545,8 +551,9 @@ String? _exportData(
         if (stable || directory.existsSync()) rethrow;
         return;
       }
+      packed.add(name.substring('download/'.length));
       for (final entry in entries) {
-        if (_isUnfinished(entry)) continue;
+        if (_isUnfinished(entry) || isOwn(entry)) continue;
         final nameInZip = '$name/${entry.name}';
         if (entry is Directory) {
           add(entry, nameInZip, stable);
@@ -566,7 +573,7 @@ String? _exportData(
     }
 
     for (final entry in Directory(library).listSync()) {
-      if (_isUnfinished(entry)) continue;
+      if (_isUnfinished(entry) || isOwn(entry)) continue;
       // Already there, as they were when the export was started.
       if (entry.name.startsWith('download.db') ||
           entry.name == 'newDownload.json') {
@@ -576,6 +583,12 @@ String? _exportData(
         add(entry, 'download/${entry.name}', finished.contains(entry.name));
       } else {
         encode.addFile('download/${entry.name}', entry.path);
+      }
+    }
+    for (final folder in finished.difference(packed)) {
+      // Otherwise it is only written differently in the index.
+      if (!Directory('$library/$folder').existsSync()) {
+        return 'A comic was removed during the export: $folder';
       }
     }
     return null;
@@ -649,8 +662,20 @@ Future<void> _writeInPlace(String source, File target, String old) async {
       if (!await _hasContent(target, old)) await _overwrite(target, old);
     } catch (_) {
       final name = findFreeName([App.dataPath], '${target.name}.bak');
-      final kept = await File(old).copy('${App.dataPath}/$name');
-      throw _OldBackupMoved(kept.path);
+      final kept = '${App.dataPath}/$name';
+      // Moving needs no space on the disk. The cache is on the same as [old].
+      for (final save in [
+        () => File(old).rename(kept),
+        () => File(old).copy(kept),
+        () => File(old).rename('${App.cachePath}/$name'),
+      ]) {
+        try {
+          throw _OldBackupMoved((await save()).path);
+        } on FileSystemException {
+          await File(kept).deleteIgnoreError(); // a part of the copy
+        }
+      }
+      throw _OldBackupMoved(old);
     }
     rethrow;
   }
@@ -701,8 +726,13 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
         _prepareExport(data, jsonEncode(snapshot), library != null);
     final from = data.path;
     final to = inPlace ? '${staging.path}/complete' : part.path;
-    final error =
-        await Isolate.run(() => _exportData(from, library, finished, to));
+    final own = [part.path, outPath];
+    final error = await Isolate.run(() {
+      final error = _exportData(from, library, finished, to, own);
+      // A full disk is not reported when the zip is closed.
+      if (error == null) zipEntries(to);
+      return error;
+    });
     if (error != null) {
       throw Exception(error);
     }
@@ -714,6 +744,8 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
     if (!inPlace) await part.deleteIgnoreError();
+    // Nothing else is left of the previous backup.
+    if (e is _OldBackupMoved && e.path == '${staging?.path}/old') staging = null;
     rethrow;
   } finally {
     await staging?.deleteIgnoreError(recursive: true);

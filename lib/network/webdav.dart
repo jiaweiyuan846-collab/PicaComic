@@ -378,6 +378,9 @@ class WebdavBackups {
 
 class Webdav {
   static Future<bool>? _last;
+
+  /// Whether [exclusive] has to wait.
+  static bool get isBusy => _last != null;
   static Future<bool>? _queuedUpload;
   static bool _syncing = false;
   static bool _reportedFailure = false;
