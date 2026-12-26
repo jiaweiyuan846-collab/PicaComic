@@ -34,7 +34,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             "双页(反向)".tl
           ],
           onChanged: (i) {
-            appdata.settings[9] = (i + 1).toString();
+            setState(() => appdata.settings[9] = (i + 1).toString());
             appdata.updateSettings();
           },
         ),
@@ -96,6 +96,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           ),
           title: Text("自动翻页时间间隔".tl),
         ),
+        if (appdata.settings[9] == "4") const AutoScrollSpeedSetting(),
         SwitchSetting(
           title: "宽屏时显示控制按钮".tl,
           settingsIndex: 4,

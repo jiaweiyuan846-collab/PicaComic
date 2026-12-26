@@ -62,6 +62,8 @@ part 'reading_chapters.dart';
 
 part 'tool_bar.dart';
 
+part 'auto_scroll.dart';
+
 part 'reading_type.dart';
 
 part 'reading_settings.dart';
@@ -347,6 +349,8 @@ class ComicReadingPage extends StatelessWidget {
                 onPointerMove: TapController.onPointerMove,
                 onPointerUp: TapController.onTapUp,
                 onPointerDown: TapController.onTapDown,
+                // 移动鼠标时展开自动滚动的小条
+                onPointerHover: (_) => logic._barIdleTime = Duration.zero,
                 behavior: HitTestBehavior.translucent,
                 onPointerCancel: TapController.onTapCancel,
                 child: Stack(
@@ -377,6 +381,11 @@ class ComicReadingPage extends StatelessWidget {
 
                     //顶部工具栏
                     buildTopToolBar(logic, context),
+
+                    if (logic.autoScrolling &&
+                        logic.readingMethod ==
+                            ReadingMethod.topToBottomContinuously)
+                      const AutoScrollBar(),
                   ],
                 ),
               );

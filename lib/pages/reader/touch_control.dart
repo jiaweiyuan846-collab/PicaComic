@@ -119,18 +119,21 @@ class TapController {
   }
 
   static void onTapDown(PointerDownEvent event) {
+    // 松开右键时同样会减少
+    fingers++;
     if(event.buttons == kSecondaryMouseButton){
       handleSecondaryTapUp(event);
       return;
     }
-    fingers++;
     if(ignoreNextTap){
       ignoreNextTap = false;
       return;
     }
     var logic = StateController.find<ComicReadingPageLogic>();
+    logic._heldTime = Duration.zero;
 
-    if(appdata.settings[55] == "1") {
+    // 自动滚动时按住屏幕用于暂停
+    if(appdata.settings[55] == "1" && !logic.autoScrolling) {
       _tapDownPointer = _TapDownPointer(event.pointer);
       Future.delayed(const Duration(milliseconds: 300), () {
         if (event.pointer == _tapDownPointer?.id) {
@@ -223,6 +226,13 @@ class TapController {
       logic.scrollManager!.tapUp(detail);
     }
 
+    // 按住暂停后松开, 不是点按
+    if (logic.autoScrolling &&
+        logic._heldTime > const Duration(milliseconds: 300)) {
+      _tapOffset = null;
+      return;
+    }
+
     if (_tapOffset != null) {
       var distance = (detail.position - _tapOffset!).distanceSquared;
       if (distance > _kMaxTapOffset || distance < -_kMaxTapOffset) {
@@ -273,6 +283,11 @@ class TapController {
 
   static void _handleClick(PointerUpEvent detail, ComicReadingPageLogic logic,
       BuildContext context) {
+    // 小条收起时, 点按只用于展开它
+    if (logic.autoScrolling && logic._barCollapsed) {
+      logic._barIdleTime = Duration.zero;
+      return;
+    }
     bool flag = false;
     bool flag2 = false;
     final range = int.parse(appdata.settings[40]) / 100;
@@ -280,6 +295,10 @@ class TapController {
       void updatePageWithSetting(bool next){
         if(appdata.settings[70] == "1"){
           next = !next;
+        }
+        if (appdata.settings[9] == "4") {
+          logic._scrollByScreen(next: next);
+          return;
         }
         next ? logic.jumpToNextPage() : logic.jumpToLastPage();
       }
@@ -316,17 +335,7 @@ class TapController {
       flag = flag2 = true;
     }
     if (flag && flag2) {
-      logic.tools = !logic.tools;
-      logic.update(["ToolBar"]);
-      if (logic.tools) {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-        StateController.findOrNull<WindowFrameController>()?.resetTheme();
-      } else {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
-        if(appdata.settings[81] == "1") {
-          StateController.findOrNull<WindowFrameController>()?.setDarkTheme();
-        }
-      }
+      logic.toggleTools();
     }
   }
 

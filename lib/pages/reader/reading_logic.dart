@@ -37,6 +37,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   /// 阅读器已退出, 之后才完成的加载不再有任何作用
   void close() {
     runningAutoPageTurning = false;
+    autoScrolling = false;
     closeHd();
     viewId++;
     WidgetsBinding.instance.removeObserver(this);
@@ -49,10 +50,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      if (runningAutoPageTurning) {
-        runningAutoPageTurning = false;
-        update();
-      }
+      stopAutoReading();
     }
   }
 
@@ -411,6 +409,14 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
                 images.every((e) => _isImageLoaded(e.$1, e.$2)))) {
       // 最后几页较短时, 最后一页不会到达屏幕顶部. 加载中的图片大小不确定
       target = (end, end.urls.length - 1);
+    } else if (autoScrolling && _screenStatus != ComicImageStatus.loaded) {
+      // 自动滚动停在章末等待之后的内容. 本章的最后一页已完整显示, 但不会到达屏幕顶部
+      final current = target.$1;
+      if (positions.any(
+              (e) => e.index == current.end - 1 && e.itemTrailingEdge <= 1) &&
+          images.every((e) => e.$1 != current || _isImageLoaded(e.$1, e.$2))) {
+        target = (current, current.urls.length - 1);
+      }
     }
     final (chapter, page) = target;
     final backwards = chapter.order < order ||
@@ -673,6 +679,20 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   ///工具栏是否打开
   bool tools = false;
 
+  void toggleTools() {
+    tools = !tools;
+    update(["ToolBar"]);
+    if (tools) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      StateController.findOrNull<WindowFrameController>()?.resetTheme();
+    } else {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
+      if (appdata.settings[81] == "1") {
+        StateController.findOrNull<WindowFrameController>()?.setDarkTheme();
+      }
+    }
+  }
+
   ///是否显示设置窗口
   bool showSettings = false;
 
@@ -703,6 +723,13 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     }
   }
 
+  /// 从上至下(连续): 点按翻页滚动将近一屏, 上下留出一点重叠
+  void _scrollByScreen({required bool next}) {
+    if (!scrollController.hasClients) return;
+    final distance = scrollController.position.viewportDimension * 0.85;
+    _scrollBy(next ? distance : -distance);
+  }
+
   void _scrollBy(double offset) {
     // 音量键和自动翻页可能在章节加载时触发
     if (!scrollController.hasClients) return;
@@ -712,8 +739,17 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       return;
     }
     final position = scrollController.position;
-    scrollController.jumpTo((position.pixels + offset)
+    _jumpToPixels((position.pixels + offset)
         .clamp(position.minScrollExtent, position.maxScrollExtent));
+  }
+
+  /// 正在由点按翻页或自动滚动改变位置, 不是用户在滑动, 随后的点按仍然有效
+  bool _isJumping = false;
+
+  void _jumpToPixels(double pixels) {
+    _isJumping = true;
+    scrollController.jumpTo(pixels);
+    _isJumping = false;
   }
 
   void _turnPage(int offset) {
@@ -816,10 +852,46 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
 
   set runningAutoPageTurning(bool value) {
     _runningAutoPageTurning = value;
-    if (!value) {
+    if (value) {
+      autoScrolling = false;
+    } else {
       _autoTurnTimer?.cancel();
       _autoTurnTimer = null;
     }
+  }
+
+  /// 是否处于自动滚动状态, 等待加载和按住屏幕时也是. 仅用于从上至下(连续)方式, 见
+  /// [AutoScrollBar]
+  bool autoScrolling = false;
+
+  /// 自动滚动时手指按住屏幕的时间
+  Duration _heldTime = Duration.zero;
+
+  /// 自动滚动的小条是否已收起, 由[AutoScrollBar]更新
+  bool _barCollapsed = false;
+
+  /// 小条多久没有操作, 归零后展开
+  Duration _barIdleTime = Duration.zero;
+
+  void toggleAutoScroll() {
+    if (autoScrolling) {
+      stopAutoReading();
+      return;
+    }
+    runningAutoPageTurning = false;
+    autoScrolling = true;
+    _barCollapsed = false;
+    _barIdleTime = Duration.zero;
+    if (tools) toggleTools();
+    update();
+  }
+
+  /// 停止自动翻页和自动滚动
+  void stopAutoReading() {
+    if (!runningAutoPageTurning && !autoScrolling) return;
+    runningAutoPageTurning = false;
+    autoScrolling = false;
+    update();
   }
 
   /// 是否没有更多内容

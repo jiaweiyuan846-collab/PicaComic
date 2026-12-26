@@ -631,7 +631,13 @@
     "图片还没有显示出来": "圖片還沒有顯示出來",
     "下一章加载失败": "下一章載入失敗",
     "上一章加载失败": "上一章載入失敗",
-    "章节中没有图片": "章節中沒有圖片"
+    "章节中没有图片": "章節中沒有圖片",
+    "自动滚动": "自動滾動",
+    "自动滚动速度": "自動滾動速度",
+    "停止自动滚动": "停止自動滾動",
+    "调慢": "調慢",
+    "调快": "調快",
+    "等待加载": "等待載入"
   },
   "en_US": {
     "有可用更新": "Updates available",
@@ -1269,6 +1275,12 @@
     "图片还没有显示出来": "The image is not shown yet",
     "下一章加载失败": "Failed to load the next chapter",
     "上一章加载失败": "Failed to load the previous chapter",
-    "章节中没有图片": "No images in this chapter"
+    "章节中没有图片": "No images in this chapter",
+    "自动滚动": "Auto scroll",
+    "自动滚动速度": "Auto scroll speed",
+    "停止自动滚动": "Stop auto scroll",
+    "调慢": "Slower",
+    "调快": "Faster",
+    "等待加载": "Loading"
   }
 }

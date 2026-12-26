@@ -460,7 +460,9 @@ extension ImageExt on ComicReadingPage {
               logic.onScrollPastEnd();
             }
             if (notification is! ScrollUpdateNotification) return false;
-            TapController.lastScrollTime = DateTime.now();
+            if (!logic._isJumping) {
+              TapController.lastScrollTime = DateTime.now();
+            }
             logic.onScroll(byUser: notification.dragDetails != null);
             // update floating button
             var length = logic.data.eps?.length ?? 1;
