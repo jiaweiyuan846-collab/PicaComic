@@ -1,10 +1,7 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
 import '../acceptance/reader_test_harness.dart';
 

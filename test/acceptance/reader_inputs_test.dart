@@ -116,6 +116,7 @@ void main() {
         appdata.settings[70] = '1';
         final d = h.createComic([4, 2]);
         await h.open(tester, d);
+        TapController.lastScrollTime = DateTime(2023);
         await tester.tapAt(expectedForwardTap);
         await h.settle(tester);
         if (mode == '4') {

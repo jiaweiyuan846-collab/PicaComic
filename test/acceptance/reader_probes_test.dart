@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:photo_view/photo_view_gallery.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/custom_slider.dart';
 import 'package:pica_comic/foundation/app.dart';
