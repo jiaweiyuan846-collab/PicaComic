@@ -116,6 +116,16 @@ String sanitizeFileName(String fileName) {
   return trimmedFileName;
 }
 
+String _cleanDirectoryName(String raw, {int maxBytes = 255}) {
+  final invalidChars = RegExp(r'[<>:"/\\|?*\x00-\x1f]');
+  var name = raw.replaceAll(invalidChars, ' ').trim();
+  while (utf8.encode(name).length > maxBytes) {
+    name = name.substring(0, name.length - 1);
+  }
+  name = name.replaceFirst(RegExp(r'[.\s]+$'), '').trim();
+  return name.isEmpty ? 'comic' : name;
+}
+
 /// [name], or one like it that does not exist in any of [directories] and is
 /// not in [used] (compared case-insensitively).
 String findFreeName(List<String> directories, String name,
@@ -126,21 +136,25 @@ String findFreeName(List<String> directories, String name,
       directories.any((directory) =>
           FileSystemEntity.typeSync("$directory/$candidate") !=
           FileSystemEntityType.notFound);
-  var result = name;
+  final base = _cleanDirectoryName(name);
+  var result = base;
   for (int i = 1; isTaken(result); i++) {
     // In front, the end of a long name gets cut off.
-    result = sanitizeFileName("($i)$name");
+    result = _cleanDirectoryName("($i)$base");
   }
   return result;
 }
 
 String findValidDirectoryName(String path, String directory) {
-  var name = sanitizeFileName(directory);
-  var dir = Directory("$path/$name");
+  final base = _cleanDirectoryName(directory);
+  var name = base;
   var i = 1;
-  while(dir.existsSync()){
-    name = sanitizeFileName("$directory($i)");
-    dir = Directory("$path/$name");
+  while (FileSystemEntity.typeSync("$path/$name") !=
+      FileSystemEntityType.notFound) {
+    final suffix = "($i)";
+    final prefix =
+        _cleanDirectoryName(base, maxBytes: 255 - utf8.encode(suffix).length);
+    name = "$prefix$suffix";
     i++;
   }
   return name;

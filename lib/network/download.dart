@@ -364,6 +364,10 @@ class DownloadManager with _DownloadDb implements Listenable {
           throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
         }
       }
+      final dirNames = {
+        for (final item in staged.listSync())
+          if (item is Directory) item.name,
+      };
       final specs = <(String, String, List<int>?, int, int?)>[];
       for (final row in rows) {
         DownloadedItem? comic;
@@ -377,6 +381,17 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (comic == null) {
           throw UnusableLibrary(
               "${"备份中有无法识别的下载记录".tl}: ${row["title"] ?? row["id"]}");
+        }
+        if (!dirNames.contains(folder)) {
+          final stripped = folder.replaceFirst(RegExp(r'[.\s]+$'), '');
+          if (stripped.isNotEmpty &&
+              stripped != folder &&
+              dirNames.contains(stripped)) {
+            manager._db!.execute(
+                'UPDATE download SET directory = ? WHERE id = ?',
+                [stripped, row["id"]]);
+            folder = stripped;
+          }
         }
         final chapters = switch (comic) {
           DownloadedComic() || DownloadedJmComic() =>

@@ -27,9 +27,17 @@ class RecycleBin {
     if (busy()) throw StateError('请等待下载结束，或重新打开查重页');
   }
 
+  String _dirKey(String name) {
+    var key = sanitize(name);
+    if (Platform.isWindows) {
+      key = key.replaceFirst(RegExp(r'[.\s]+$'), '');
+    }
+    return key.toLowerCase();
+  }
+
   void _verify(Volume v) {
     final rows = db.select('SELECT id,directory,json FROM download').where((r) =>
-        sanitize(r['directory']).toLowerCase() == v.directory.toLowerCase());
+        _dirKey(r['directory'] as String) == _dirKey(v.directory));
     if (!v.complete || rows.length != 1 || rows.single['id'] != v.id) {
       throw StateError('下载记录变化或目录共用，请重新扫描');
     }
@@ -204,7 +212,7 @@ class RecycleBin {
         !_missing(target) ||
         db.select('SELECT id,directory FROM download').any((r) =>
             r['id'] == row['id'] ||
-            sanitize(r['directory']).toLowerCase() == name.toLowerCase()) ||
+            _dirKey(r['directory'] as String) == _dirKey(name)) ||
         FileSystemEntity.typeSync(path, followLinks: false) !=
             FileSystemEntityType.directory) {
       throw StateError('文件缺失或原位置已占用，无法覆盖');

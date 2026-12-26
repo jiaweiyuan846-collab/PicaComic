@@ -181,14 +181,18 @@ bool volumeMatchesExpected(Volume v, ExpectedLayout expected) {
 
 String childPath(String root, String name, {int? recycled}) {
   if (name.isEmpty ||
+      name.trim().isEmpty ||
       (name.startsWith('.') &&
           (recycled == null || name != '.pica-recycle-$recycled')) ||
-      name.contains(RegExp(r'[/\\:\x00]')) ||
-      name.trim() != name ||
-      name.endsWith('.')) {
+      name.contains(RegExp(r'[/\\:\x00]'))) {
     throw const FormatException('目录异常');
   }
-  final path = '$root/$name';
+  var resolved = name;
+  if (Platform.isWindows) {
+    final stripped = name.replaceFirst(RegExp(r'[.\s]+$'), '');
+    if (stripped.isNotEmpty) resolved = stripped;
+  }
+  final path = '$root/$resolved';
   if (FileSystemEntity.typeSync(path, followLinks: false) !=
       FileSystemEntityType.directory) {
     throw const FormatException('目录缺失或链接');
