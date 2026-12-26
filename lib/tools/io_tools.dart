@@ -1193,9 +1193,7 @@ Future<Map<String, dynamic>> importBackup(String file,
         .any((reader) => !reader.hdClosed);
     final useSettings = manual ||
         restore ||
-        (!keepSettings &&
-            !hasOpenReader &&
-            version > int.parse(appdata.settings[46]));
+        (!keepSettings && version > int.parse(appdata.settings[46]));
     if (useLibrary) {
       finishLibrary = await DownloadManager().replaceLibrary(library, keep: skipped);
     }
@@ -1208,6 +1206,16 @@ Future<Map<String, dynamic>> importBackup(String file,
     if (!manual && (json["settings"] as List).length > 45) {
       // Another device may use a different address, or have sync turned off.
       json["settings"][45] = appdata.settings[45];
+    }
+    if (!manual && !restore && hasOpenReader && json["settings"] is List) {
+      // Keep active reader layout/progress settings (reading mode, auto next
+      // chapter, next book page) so sync never jumps pages or stops tracking.
+      final incoming = json["settings"] as List;
+      for (final i in const [9, 90, 92]) {
+        if (i < incoming.length && i < appdata.settings.length) {
+          incoming[i] = appdata.settings[i];
+        }
+      }
     }
     // Not earlier, the user can change something until now.
     final undo = _snapshotAppdata();
