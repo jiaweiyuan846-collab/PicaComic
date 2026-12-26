@@ -116,14 +116,18 @@ String sanitizeFileName(String fileName) {
   return trimmedFileName;
 }
 
-/// [name], or one like it that does not exist in any of [directories].
-String findFreeName(List<String> directories, String name) {
-  var result = name;
-  for (int i = 1;
+/// [name], or one like it that does not exist in any of [directories] and is
+/// not in [used] (compared case-insensitively).
+String findFreeName(List<String> directories, String name,
+    {Set<String> used = const {}}) {
+  final taken = {for (final item in used) item.toLowerCase()};
+  bool isTaken(String candidate) =>
+      taken.contains(candidate.toLowerCase()) ||
       directories.any((directory) =>
-          FileSystemEntity.typeSync("$directory/$result") !=
+          FileSystemEntity.typeSync("$directory/$candidate") !=
           FileSystemEntityType.notFound);
-      i++) {
+  var result = name;
+  for (int i = 1; isTaken(result); i++) {
     // In front, the end of a long name gets cut off.
     result = sanitizeFileName("($i)$name");
   }

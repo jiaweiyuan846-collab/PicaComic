@@ -585,9 +585,15 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
       // The backup can use the folder of a comic that is kept for another one.
       final folders = <String, String>{};
+      final assigned = <String>{};
       for (final row in comics) {
         final from = sanitizeFileName(row["directory"]);
-        folders[from] ??= findFreeName([root, incoming.path], from);
+        folders.putIfAbsent(from, () {
+          final target =
+              findFreeName([root, incoming.path], from, used: assigned);
+          assigned.add(target.toLowerCase());
+          return target;
+        });
       }
       if (comics.isNotEmpty) {
         final db = sqlite3.open("${incoming.path}/download.db");
