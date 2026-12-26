@@ -65,7 +65,8 @@ void main() {
   void store(String target, String values) {
     db
       ..execute('delete from history')
-      ..execute("insert into history values "
+      ..execute("insert into history (target, title, subtitle, cover, "
+          "time, type, ep, page, readEpisode, max_page) values "
           "('$target', 'old title', '', '', $values)");
     HistoryManager().updateCache();
   }

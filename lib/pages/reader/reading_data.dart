@@ -34,14 +34,25 @@ abstract class ReadingData {
 
   History? _history;
 
-  History? get history => _history ??= HistoryManager().findSync(id);
+  /// 章节数, 没有章节时为0
+  int? get chapterCount => hasEp ? eps?.length : 0;
+
+  bool isLastChapter(int ep) => !hasEp || ep == chapterCount;
+
+  History? get history => _history ??= _findHistory();
+
+  /// 旧记录没有[History.finished], 须在阅读位置改变之前推断
+  History? _findHistory() {
+    final history = HistoryManager().findSync(id);
+    return history?..finished = history.isFinished(chapterCount);
+  }
 
   /// Creates the history when [historyModel] is known.
   History? ensureHistory() {
     if (history == null && historyModel != null) {
       HistoryManager().addHistory(
           History.fromModel(model: historyModel!, ep: 0, page: 0));
-      _history = HistoryManager().findSync(id);
+      _history = _findHistory();
     }
     return _history;
   }

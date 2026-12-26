@@ -289,7 +289,9 @@ void main() {
       }
 
       odd.forEach((target, row) => db
-          .execute("insert into history values ('$target', '', '', '', $row)"));
+          .execute("insert into history (target, title, subtitle, cover, "
+              "time, type, ep, page, readEpisode, max_page) "
+              "values ('$target', '', '', '', $row)"));
       server.files['/$now.picadata'] = await backup('odd row', now);
       clear();
       HistoryManager().addHistory(entry('own', 5));
@@ -322,9 +324,11 @@ void main() {
       HistoryManager().addHistory(entry('fine'));
       // What earlier versions merged without a check.
       db
-        ..execute("insert into history values "
+        ..execute("insert into history (target, title, subtitle, cover, "
+            "time, type, ep, page, readEpisode, max_page) values "
             "('merged', '', '', '', 1, 0, 1, 4, '[]', 2)")
-        ..execute("insert into history values "
+        ..execute("insert into history (target, title, subtitle, cover, "
+            "time, type, ep, page, readEpisode, max_page) values "
             "('unreadable', '', '', '', 9e18, 0, NULL, 1, '', 2)");
       HistoryManager().updateCache();
       expect(HistoryManager().getAll().map((h) => h.target),

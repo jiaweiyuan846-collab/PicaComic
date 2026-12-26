@@ -518,7 +518,8 @@ class TwoDeviceCluster {
         ep int,
         page int,
         readEpisode text,
-        max_page int
+        max_page int,
+        finished int
       );
       CREATE TABLE IF NOT EXISTS image_favorites (
         id text,

@@ -350,7 +350,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
         order: nearest,
         page: pageOf(nearest),
         length: chapters[nearest]!.urls.length,
-        isLast: false
+        isLast: nearest < order &&
+            pageOf(nearest) == chapters[nearest]!.urls.length
       );
     } else {
       return;
@@ -368,6 +369,11 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       history.ep = ep;
       history.page = pageOf(target);
       history.maxPage = chapters[target]!.urls.length;
+      if (target < order &&
+          history.page == history.maxPage &&
+          book.isLastChapter(ep)) {
+        history.finished = true;
+      }
       // 继续阅读时从最后保存的漫画开始, 因此须早于当前漫画
       HistoryManager().saveReadHistory(history, false,
           DateTime.now().subtract(const Duration(milliseconds: 1)));
