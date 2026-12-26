@@ -367,7 +367,7 @@ void main() {
       FakeImage.hold('${d.id}/2/');
       await h.open(tester, d, size: const Size(500, 900));
       // Scroll so page 1 is at top, page 2 is fully visible, and ch2 placeholder is at bottom
-      await h.scroll(tester, 550);
+      await h.scroll(tester, 620);
       await h.settle(tester);
       expect(h.position(), (1, 1));
       expect(find.byType(CircularProgressIndicator), findsWidgets);
