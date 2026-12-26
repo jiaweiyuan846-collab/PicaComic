@@ -7,6 +7,7 @@ import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/extensions.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/notification.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -199,9 +200,10 @@ class Appdata {
     }
   }
 
+  /// Most callers do not wait. So everything is written before this returns,
+  /// otherwise a late write could undo [saveDownloadPath] or [clearAppdata].
   Future<void> updateSettings([bool syncData = true]) async {
-    var settingsFile = File("${App.dataPath}/settings");
-    await settingsFile.writeAsString(jsonEncode(settings));
+    File("${App.dataPath}/settings").replaceWithStringSync(jsonEncode(settings));
     if (syncData) {
       Webdav.uploadData();
     }
@@ -224,8 +226,11 @@ class Appdata {
 
   Future<void> writeHistory() async {
     var s = await SharedPreferences.getInstance();
-    await s.setStringList("search", searchHistory);
-    await s.setStringList("favoriteTags", favoriteTags.toList());
+    // Without a gap in which [clearAppdata] could run.
+    await Future.wait([
+      s.setStringList("search", searchHistory),
+      s.setStringList("favoriteTags", favoriteTags.toList()),
+    ]);
   }
 
   Future<void> writeData([bool sync = true]) async {
@@ -233,9 +238,12 @@ class Appdata {
       Webdav.uploadData();
     }
     var s = await SharedPreferences.getInstance();
-    await updateSettings(sync);
-    await s.setStringList("blockingKeyword", blockingKeyword);
-    await s.setStringList("firstUse", firstUse);
+    // Without a gap in which [clearAppdata] could run.
+    await Future.wait([
+      updateSettings(sync),
+      s.setStringList("blockingKeyword", blockingKeyword),
+      s.setStringList("firstUse", firstUse),
+    ]);
   }
 
   Future<bool> readData() async {
@@ -312,21 +320,26 @@ var appdata = Appdata();
 var notifications = Notifications();
 
 /// clear all data
-Future<void> clearAppdata() async {
-  var s = await SharedPreferences.getInstance();
-  await s.clear();
-  var settingsFile = File("${App.dataPath}/settings");
-  if (await settingsFile.exists()) {
-    await settingsFile.delete();
-  }
-  appdata.history.clearHistory();
-  appdata = Appdata();
-  await appdata.readData();
-  await eraseCache();
-  await JmNetwork().cookieJar.deleteAll();
-  await LocalFavoritesManager().clearAll();
-  Webdav.forget();
-}
+///
+/// Waits for a running sync. It would upload the emptied data as a new backup,
+/// or bring a part of the old data back.
+Future<void> clearAppdata() => Webdav.exclusive(() async {
+      final s = await SharedPreferences.getInstance();
+      // At once, whatever is saved from now on belongs to the new data.
+      final settingsFile = File("${App.dataPath}/settings");
+      if (settingsFile.existsSync()) {
+        settingsFile.deleteSync();
+      }
+      final cleared = s.clear();
+      appdata = Appdata();
+      appdata.history.clearHistory();
+      await cleared;
+      await appdata.readData();
+      await JmNetwork().cookieJar.deleteAll();
+      await LocalFavoritesManager().clearAll();
+      Webdav.forget();
+      await eraseCache();
+    });
 
 class _Settings {
   List<String> get _settings => appdata.settings;

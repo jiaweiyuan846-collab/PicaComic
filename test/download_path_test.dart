@@ -1,6 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
@@ -14,6 +14,22 @@ void Function(Directory) _write(String name, String data, [String? path]) =>
     (temp) => File('${path ?? temp.path}/$name')
       ..createSync(recursive: true)
       ..writeAsStringSync(data);
+
+/// Runs [onCopy] until a library starts to be copied. Watching the files instead
+/// would depend on how fast they are copied.
+final class _CopyHook extends IOOverrides {
+  _CopyHook(this.source, this.onCopy);
+
+  final String source;
+  final void Function() onCopy;
+
+  @override
+  Directory createDirectory(String path) {
+    // The last time is right before the copying, which needs another isolate.
+    if (path == source) scheduleMicrotask(onCopy);
+    return super.createDirectory(path);
+  }
+}
 
 void main() {
   late Directory root, source, target;
@@ -238,16 +254,16 @@ void main() {
 
   test('a library that changes during the copy is not switched', () async {
     final original = page(source, 'page');
-    // Large enough for the change to happen while it is copied and verified.
-    File('${source.path}/book.bin').writeAsBytesSync(Uint8List(32 << 20));
-    final moving = manager.updatePath(target.path);
-    while (target.listSync().isEmpty) {
-      await Future.delayed(const Duration(milliseconds: 1));
-    }
-    manager.setSeries(['book'], 'series');
-    expect(await moving, isNot('ok'));
+    var name = 0;
+    final hook = _CopyHook(source.path, () {
+      manager.setSeries(['book'], 'series ${++name}');
+    });
+    final result = await IOOverrides.runWithIOOverrides(
+        () => manager.updatePath(target.path), hook);
+    expect(name, isPositive);
+    expect(result, contains('下载任务完成后'));
     expectUnchanged(original);
-    expect(manager.seriesNames['book'], 'series');
+    expect(manager.seriesNames['book'], 'series $name');
     expect(target.listSync(), isEmpty);
   });
 
@@ -326,20 +342,9 @@ void main() {
 
   test('the user is told about files that were kept', () async {
     final original = page(source, 'a/0.png');
-    File('${source.path}/c.bin').writeAsBytesSync(Uint8List(32 << 20));
-    final moving = manager.updatePath(target.path);
-    // First in a temporary directory, on a busy computer maybe already moved.
-    for (var changed = false; !changed;) {
-      await Future.delayed(const Duration(milliseconds: 1));
-      for (final dir in [target, ...target.listSync().whereType<Directory>()]) {
-        final copy = File('${dir.path}/a/0.png');
-        if (changed || !copy.existsSync()) continue;
-        if (!File('${dir.path}/c.bin').existsSync()) continue;
-        copy.writeAsStringSync('changed!');
-        changed = true;
-      }
-    }
-    expect(await moving, contains('无法确认的文件'));
+    manager.onCopied = _write('a/0.png', 'changed!');
+    addTearDown(() => manager.onCopied = null);
+    expect(await manager.updatePath(target.path), contains('无法确认的文件'));
     expectUnchanged(original);
     final file = target.listSync(recursive: true).whereType<File>().single;
     expect(file.readAsStringSync(), 'changed!');

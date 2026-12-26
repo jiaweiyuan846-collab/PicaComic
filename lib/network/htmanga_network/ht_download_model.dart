@@ -26,6 +26,9 @@ class DownloadedHtComic extends DownloadedItem {
   List<String> get eps => ["EP 1"];
 
   @override
+  int? get pageCount => comic.pages;
+
+  @override
   String get id => "Ht${comic.id}";
 
   @override

@@ -45,6 +45,10 @@ abstract class DownloadedItem {
   /// tags
   List<String> get tags;
 
+  /// How many pages a comic without chapters has according to its source.
+  /// Null if the source did not tell.
+  int? get pageCount => null;
+
   Map<String, dynamic> toJson();
 
   set comicSize(double? value);
@@ -78,6 +82,33 @@ typedef DownloadProgressCallback = void Function();
 
 typedef DownloadProgressCallbackAsync = Future<void> Function();
 
+/// What is still written to or removed from the folders of downloads. That goes
+/// on for a moment after a download was paused or canceled.
+abstract final class FolderWork {
+  static final _running = <Object, (String, Future<void>)>{};
+
+  static Future<T> add<T>(String folder, Future<T> work) {
+    final key = Object();
+    void remove([_]) => _running.remove(key);
+    // Already removed when this completes.
+    _running[key] = (folder, work.then<void>(remove, onError: remove));
+    return work;
+  }
+
+  /// Completes when everything that goes on in [folder] now has ended.
+  static Future<void> of(String folder) => Future.wait([
+        for (final (path, work) in _running.values)
+          if (path == folder || path.startsWith('$folder/')) work
+      ]);
+
+  /// Completes when nothing goes on in any folder.
+  static Future<void> get done async {
+    while (_running.isNotEmpty) {
+      await Future.wait([for (final (_, work) in _running.values) work]);
+    }
+  }
+}
+
 abstract class DownloadingItem with _TransferSpeedMixin {
   ///完成时调用
   final DownloadProgressCallback? onFinish;
@@ -98,6 +129,10 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   ///
   /// this is used for preventing running multiple downloading function at the same time
   int _runtimeKey = 0;
+
+  /// Changes when it is started, paused or stopped.
+  @protected
+  int get currentRun => _runtimeKey;
 
   int _retryTimes = 0;
 
@@ -135,14 +170,14 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     if (file.existsSync()) {
       return;
     }
+    var run = currentRun;
     var dio = logDio();
     var res = await dio.get<Uint8List>(cover,
         options: Options(responseType: ResponseType.bytes, headers: headers));
-    if (file.existsSync()) {
-      file.deleteSync();
-    }
-    file.createSync(recursive: true);
-    file.writeAsBytesSync(res.data!);
+    // The folder of a canceled download must not be created again.
+    if (run != currentRun) return;
+    file.parent.createSync(recursive: true);
+    file.replaceSync(res.data!);
   }
 
   /// retry when error
@@ -161,7 +196,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 
   @mustCallSuper
-  FutureOr<void> onStart() {
+  Future<void> onStart() async {
     if (directory == null) {
       if(DownloadManager().isExists(id)) {
         directory = DownloadManager().getDirectory(id);
@@ -170,9 +205,11 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       Directory(path).createSync(recursive: true);
       }
     }
+    // It may have been canceled and added again, or paused and continued.
+    await FolderWork.of(path);
   }
 
-  final _downloading = <String, _ImageDownloadWrapper>{};
+  final _downloading = <(int, int), _ImageDownloadWrapper>{};
   Set<int> _existingPages = const {};
 
   /// The complete pages of each chapter. The saved progress can be ahead of
@@ -229,9 +266,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       downloadTo = path;
       basename = index.toString();
     }
-    if (_downloading["$ep$index"] == null ||
-        _downloading["$ep$index"]!.error != null) {
-      _downloading["$ep$index"] = _ImageDownloadWrapper(
+    if (_downloading[(ep, index)] == null ||
+        _downloading[(ep, index)]!.error != null) {
+      _downloading[(ep, index)] = _ImageDownloadWrapper(
         downloadImage(link),
         downloadTo,
         basename,
@@ -250,7 +287,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     int downloading = 0;
     for (int i = index; i < urls.length; i++) {
       if (_existingPages.contains(i)) continue;
-      var task = _downloading["$ep$i"];
+      var task = _downloading[(ep, i)];
       if (task == null || task.error != null) {
         _addDownloading(urls[i], ep, i);
         downloading++;
@@ -278,7 +315,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       if (_runtimeKey != currentKey) return;
       await downloadCover();
       if (_runtimeKey != currentKey) return;
-      final existing = await _pagesOnDisk();
+      final existing = await FolderWork.add(path, _pagesOnDisk());
       if (_runtimeKey != currentKey) return;
       _stopAllTasks();
       _downloading.clear();
@@ -304,7 +341,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
               "下载中".tl, "${downloadManager.downloading.length} Tasks");
           _scheduleTasks(ep, index);
           if (currentKey != _runtimeKey) return;
-          var task = _downloading["$ep$index"];
+          var task = _downloading[(ep, index)];
           if (task == null) {
             throw Exception("Task not started");
           }
@@ -316,7 +353,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           if (!task.isFinished) {
             throw Exception("Task not finished");
           }
-          _downloading.remove("$ep$index");
+          _downloading.remove((ep, index));
           index++;
           _downloadedNum++;
           await updateInfo?.call();
@@ -329,7 +366,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
       // finish downloading
       if (currentKey != _runtimeKey) return;
-      final saved = await _pagesOnDisk();
+      final saved = await FolderWork.add(path, _pagesOnDisk());
       if (currentKey != _runtimeKey ||
           !identical(DownloadManager().downloading.firstOrNull, this)) {
         return;
@@ -354,7 +391,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 
   void _stopAllTasks() {
-    var shouldRemove = <String>[];
+    var shouldRemove = <(int, int)>[];
     for(var entry in _downloading.entries) {
       if(!entry.value.isFinished) {
         entry.value.cancel();
@@ -381,19 +418,25 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     stopRecorder();
     _stopAllTasks();
     notifications.endProgress();
-    if (downloadManager.isExists(id)) {
-      if (links == null) return;
-      var comicPath = "$path/";
-      for (var ep in links!.keys.toList()) {
-        var directory = Directory(comicPath + ep.toString());
-        if (directory.existsSync()) {
-          directory.deleteSync(recursive: true);
+    FolderWork.add(
+        path,
+        _removeFolders(downloadManager.isExists(id)
+            ? [for (var ep in links?.keys ?? const <int>[]) "$path/$ep"]
+            : [path]));
+  }
+
+  Future<void> _removeFolders(List<String> folders) async {
+    // Pages that have arrived are still saved, and would be left there.
+    await FolderWork.of(path);
+    for (var folder in folders) {
+      try {
+        var directory = Directory(folder);
+        if (await directory.exists()) {
+          await directory.delete(recursive: true);
         }
-      }
-    } else {
-      var file = Directory(path);
-      if (file.existsSync()) {
-        file.delete(recursive: true);
+      } catch (e, s) {
+        LogManager.addLog(LogLevel.error, "IO",
+            "Failed to remove a canceled download\n$e\n$s");
       }
     }
   }
@@ -536,20 +579,10 @@ class _ImageDownloadWrapper {
             await File(progress.savePath).deleteIgnoreError();
             throw Exception('Not a complete image');
           }
-          final type = detectFileType(data);
-          final file = File("$path/$fileBaseName${type.ext}");
-          await file.parent.create(recursive: true);
-          final temp = File('$path/.$fileBaseName-${identityHashCode(this)}.part');
+          // Nothing may be created after it was canceled.
           if (_canceled) break;
-          try {
-            await temp.writeAsBytes(data, flush: true);
-            if (_canceled) break;
-            temp.renameSync(file.path);
-            await _removeOther(file);
-          } finally {
-            if (temp.existsSync()) temp.deleteSync();
-          }
-          isFinished = true;
+          isFinished = await FolderWork.add(path, _save(data));
+          if (!isFinished) break;
         }
       }
     } catch (e) {
@@ -562,6 +595,24 @@ class _ImageDownloadWrapper {
     for (var c in completers) {
       c.complete(this);
     }
+  }
+
+  /// Returns whether it was saved, not if it was canceled meanwhile.
+  Future<bool> _save(Uint8List data) async {
+    final type = detectFileType(data);
+    final file = File("$path/$fileBaseName${type.ext}");
+    await file.parent.create(recursive: true);
+    final temp = File('$path/.$fileBaseName-${identityHashCode(this)}.part');
+    if (_canceled) return false;
+    try {
+      await temp.writeAsBytes(data, flush: true);
+      if (_canceled) return false;
+      temp.renameSync(file.path);
+      await _removeOther(file);
+    } finally {
+      if (temp.existsSync()) temp.deleteSync();
+    }
+    return true;
   }
 
   /// A damaged older version of the page can have a different type.

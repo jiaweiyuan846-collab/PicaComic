@@ -46,16 +46,6 @@ final class _UnpackHook extends IOOverrides {
   }
 }
 
-/// Waits for [done] however long the computer needs. The limit only ends a test
-/// that would never finish.
-Future<void> until(bool Function() done) async {
-  final watch = Stopwatch()..start();
-  while (!done()) {
-    if (watch.elapsed > const Duration(minutes: 1)) fail('Never happened');
-    await Future.delayed(const Duration(milliseconds: 20));
-  }
-}
-
 /// What the last review found. Every fault is next to the same steps without
 /// the fault, which have to pass.
 void main() {
@@ -92,13 +82,8 @@ void main() {
     for (final folder in LocalFavoritesManager().folderNames.toList()) {
       LocalFavoritesManager().deleteFolder(folder);
     }
-    manager.downloading.clear();
     manager.dispose();
-    try {
-      await deleteLibraries();
-    } on FileSystemException {
-      // Reported by the test whose download still holds a file.
-    }
+    await deleteLibraries();
   });
 
   tearDownAll(() {
@@ -444,6 +429,14 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         expect(find.byType(CircularProgressIndicator), findsNothing);
         expect(find.byType(AlertDialog), findsNothing);
+        // What was started here only goes on while the test pumps.
+        manager.dispose();
+        var idle = false;
+        manager.idle.then((_) => idle = true);
+        while (!idle) {
+          await tester.runAsync(() => Future.delayed(Duration.zero));
+          await tester.pump();
+        }
       });
     }
 

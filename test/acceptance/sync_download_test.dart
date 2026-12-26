@@ -128,11 +128,6 @@ void main() {
   });
 
   tearDown(() async {
-    for (final item in manager.downloading) {
-      item.pause();
-    }
-    manager.downloading.clear();
-    manager.isDownloading = false;
     manager.dispose();
     await deleteLibraries();
   });
@@ -387,7 +382,8 @@ void main() {
       appdata.settings[45] = dav.config;
 
       expect(await Webdav.downloadData(), isTrue);
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Webdav.idle;
+      await manager.idle;
       expect(manager.downloading.single, same(task));
       expect(existingPage.readAsBytesSync(), existingBytes);
       expect(appdata.favoriteTags, contains('from-cloud'));
@@ -468,7 +464,7 @@ void main() {
       manager.downloading.add(task);
 
       manager.cancel('src-multi');
-      await Future.delayed(const Duration(milliseconds: 200));
+      await manager.idle;
 
       expect(manager.downloading, isEmpty);
       expect(manager.isExists('src-multi'), isTrue);
@@ -584,7 +580,9 @@ void main() {
       final source = Directory(manager.path!);
       final target = createLibrary();
       // Ensure newDownload.json is already materialized before taking snapshot.
-      await Future.delayed(const Duration(milliseconds: 1100));
+      await until(
+          () => File('${source.path}/newDownload.json').existsSync());
+      await manager.idle;
       writePage(source.path, 'Book/0.png', [...png, 1]);
       writePage(target.path, 'book/0.png', [...png, 2]);
       final beforeSource = snapshotDir(source);
@@ -606,7 +604,9 @@ void main() {
         () async {
       final source = Directory(manager.path!);
       final target = createLibrary();
-      await Future.delayed(const Duration(milliseconds: 1100));
+      await until(
+          () => File('${source.path}/newDownload.json').existsSync());
+      await manager.idle;
       writePage(source.path, 'comicA/0.png', [...png, 5]);
       final blocker = File('${target.path}/comicA')
         ..writeAsStringSync('user-note');

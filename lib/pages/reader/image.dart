@@ -239,6 +239,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
     setState(() {
       _loadingProgress = null;
+      _lastException = null;
       _frameNumber = null;
       _wasSynchronouslyLoaded = false;
     });

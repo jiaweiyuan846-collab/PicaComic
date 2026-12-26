@@ -53,6 +53,7 @@ void main() {
 
   tearDown(() async {
     appdata.settings[45] = '';
+    await Webdav.idle;
     await server.stop();
     manager.dispose();
     await deleteLibraries();
@@ -493,12 +494,13 @@ void main() {
         LocalFavoritesManager().createFolder('ClearFolder');
       }
       LocalFavoritesManager().addComic('ClearFolder', makeFavorite('c1'));
-      await Future.delayed(const Duration(milliseconds: 200));
+      // The changes are uploaded, which is not what this is about.
+      await Webdav.idle;
       server.requests.clear();
 
       // Clear local app data.
       await clearAppdata();
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Webdav.idle;
 
       expect(server.writes, isEmpty,
           reason: 'clearAppdata must never upload empty state to WebDAV');

@@ -59,7 +59,6 @@ void main() {
   });
   tearDown(() async {
     await server.close(force: true);
-    manager.downloading.clear();
     manager.dispose();
     await deleteLibraries();
   });

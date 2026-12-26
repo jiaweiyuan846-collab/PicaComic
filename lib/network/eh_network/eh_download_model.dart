@@ -42,6 +42,9 @@ class DownloadedGallery extends DownloadedItem{
   List<String> get eps => ["EP 1"];
 
   @override
+  int? get pageCount => int.tryParse(gallery.maxPage);
+
+  @override
   String get name {
     if(appdata.settings[78] == "1"){
       return gallery.subTitle ?? gallery.title;
@@ -164,6 +167,9 @@ class EhDownloadingItem extends DownloadingItem{
   /// still waits for something does not go on.
   int _run = 0;
 
+  @override
+  int get currentRun => downloadType == 0 ? super.currentRun : _run;
+
   String? _downloadLink;
 
   int _currentSpeed = 0;
@@ -208,6 +214,7 @@ class EhDownloadingItem extends DownloadingItem{
         _downloader = _IsolateDownloader(
             _downloadLink!,
             path,
+            int.tryParse(gallery.maxPage),
             (current, total, speed){
               _currentBytes = current;
               _totalBytes = total;
@@ -252,13 +259,20 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _run++;
       _downloader?.stop();
-      // It still saves its progress and has the archive open.
-      await _downloader?.exited;
-      await _downloader?.unpacking;
-      var directory = Directory(path);
+      await FolderWork.add(path, _removeFolder());
+    }
+  }
+
+  Future<void> _removeFolder() async {
+    // It still saves its progress and has the archive open.
+    await FolderWork.of(path);
+    var directory = Directory(path);
+    try {
       if(await directory.exists()) {
         await directory.delete(recursive: true);
       }
+    } catch(e, s) {
+      log("Failed to remove a canceled download\n$e\n$s", "IO", LogLevel.error);
     }
   }
 
@@ -282,9 +296,10 @@ class EhDownloadingItem extends DownloadingItem{
 }
 
 /// Turn temp.zip into numbered pages. It is only deleted when it is damaged,
-/// so that it gets downloaded again, or when all pages are there.
-Future<void> _unpackArchive(String savePath) async {
-  final pages = await Isolate.run(() => _extractPages(savePath));
+/// so that it gets downloaded again, or when all pages are there. The gallery
+/// has [pageCount] of them, if that is known.
+Future<void> _unpackArchive(String savePath, int? pageCount) async {
+  final pages = await Isolate.run(() => _extractPages(savePath, pageCount));
   for (final (path, whole) in pages) {
     // Only works here, not in another isolate.
     if (whole || await canDecode(await File(path).readAsBytes())) continue;
@@ -297,7 +312,7 @@ Future<void> _unpackArchive(String savePath) async {
 
 /// The images in the archive in their order. The structure of some does not
 /// tell whether they are complete.
-List<(String, bool)> _extractPages(String savePath) {
+List<(String, bool)> _extractPages(String savePath, int? pageCount) {
   final zip = File("$savePath/temp.zip");
   // Not directly, a page may have the same name as an original file.
   final extracted = Directory("$savePath/.archive");
@@ -322,6 +337,11 @@ List<(String, bool)> _extractPages(String savePath) {
   if (pages.isEmpty) {
     zip.deleteSync();
     throw const FormatException('No images in the archive');
+  }
+  if (pageCount != null && pages.length < pageCount) {
+    zip.deleteSync();
+    throw FormatException(
+        'Only ${pages.length} of $pageCount pages in the archive');
   }
   return pages..sort((a, b) => a.$1.compareTo(b.$1));
 }
@@ -351,6 +371,9 @@ class _IsolateDownloader{
 
   final String savePath;
 
+  /// Null if it is not known.
+  final int? pageCount;
+
   late ReceivePort port;
 
   SendPort? sendPort;
@@ -359,7 +382,7 @@ class _IsolateDownloader{
 
   final void Function() onError;
 
-  _IsolateDownloader(this.url, this.savePath, this.updateInfo,
+  _IsolateDownloader(this.url, this.savePath, this.pageCount, this.updateInfo,
       this.onError);
 
   Isolate? isolate;
@@ -374,7 +397,7 @@ class _IsolateDownloader{
 
   Future<bool> _unpack() async {
     try {
-      await _unpackArchive(savePath);
+      await _unpackArchive(savePath, pageCount);
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Download", "$e\n$s");
@@ -403,7 +426,7 @@ class _IsolateDownloader{
     final proxy = await getProxy();
     if (_stopped) return;
     final exit = ReceivePort();
-    exited = exit.first;
+    exited = FolderWork.add(savePath, exit.first);
     final spawned = await Isolate.spawn<_DownloadData>(run, _DownloadData(
         port.sendPort, url, savePath, proxy),
         onExit: exit.sendPort);
@@ -423,7 +446,8 @@ class _IsolateDownloader{
       } else if(message == "finish"){
         isolate?.kill(priority: Isolate.immediate);
         isolate = null;
-        final unpacked = await (unpacking = _unpack());
+        final unpacked =
+            await (unpacking = FolderWork.add(savePath, _unpack()));
         if (_stopped) return;
         if (unpacked) {
           updateInfo(total+1, total+1, 0);
