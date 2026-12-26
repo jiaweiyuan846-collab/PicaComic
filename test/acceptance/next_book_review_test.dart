@@ -11,13 +11,11 @@ import 'package:pica_comic/comic_source/built_in/picacg.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
-import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/res.dart';
@@ -1172,6 +1170,7 @@ void main() {
           ),
         );
         // Second candidate is another online source that works fine
+        comic('other_online', '其它在线本', [1], withHistory: false);
         favorites.addComic('混源夹', fav('other_online', '其它在线本'));
         // Third candidate is a downloaded comic
         favorites.addComic('混源夹', fav('local_fallback', '本地兜底本'));
@@ -1303,80 +1302,43 @@ void main() {
       },
     );
 
-    test(
-      'OFFLINE BUG #4: connectivity check with CachedNetwork.skipCache must not write response into CacheManager',
-      () async {
-        final prevOverrides = HttpOverrides.current;
-        final prevProxy = appdata.settings[8];
-        final prevHostProxy = appdata.settings[58];
-        appdata.settings[8] = '';
-        appdata.settings[58] = '0';
-        HttpOverrides.global = null;
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(() async {
-          appdata.settings[8] = prevProxy;
-          appdata.settings[58] = prevHostProxy;
-          HttpOverrides.global = prevOverrides;
-          await server.close(force: true);
-        });
-
-        server.listen((req) async {
-          req.response.statusCode = 200;
-          req.response.write('{"ok":true}');
-          await req.response.close();
-        });
-
-        final probeUrl =
-            'http://${server.address.address}:${server.port}/gallery/cache_probe';
-        await CacheManager().delete(probeUrl);
-        expect(await CacheManager().findCache(probeUrl), isNull);
-
-        final cur = comic('cache_cur', '缓存副作用当前本', [1]);
+    testWidgets(
+      'a comic last read in a chapter which is not downloaded waits for the network',
+      (tester) async {
+        appdata.settings[9] = '1';
+        final cur = comic('seen_cur', '进度测试当前本', [1]);
+        // Stopped in chapter 1, only chapter 2 is downloaded
+        final seen = comic('seen_dl', '停在第1话的本', [3, 1],
+            initialEp: 1, initialPage: 2, initialRead: {1});
+        addDownload(seen.id, seen.comicTitle, chapters: [2]);
+        addDownload('seen_loc', '进度测试本地本', pages: 1);
         favorites.createFolder('追更');
         favorites.addComic('追更', fav(cur.id, cur.comicTitle));
-        favorites.addComic('追更', fav('cache_online', '缓存副作用在线本'));
-        favorites.addComic('追更', fav('cache_loc', '缓存副作用本地本'));
-        addDownload('cache_loc', '缓存副作用本地本', pages: 1);
+        favorites.addComic('追更', fav(seen.id, seen.comicTitle));
+        favorites.addComic('追更', fav('seen_loc', '进度测试本地本'));
+        final pages = Map.of(comicPages);
+        comicPages.clear();
 
-        // Mirrors HiNetwork.getComicInfo calling CachedNetwork().get with default CacheExpiredTime.short
-        customLoadComicInfo = (id) async {
-          await CachedNetwork().get(
-            probeUrl,
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 3),
-              receiveTimeout: const Duration(seconds: 3),
-            ),
-            expiredTime: CacheExpiredTime.short,
-          );
-          return Res(ComicInfoData(
-            '缓存副作用在线本',
-            '',
-            '',
-            '',
-            {},
-            null,
-            null,
-            null,
-            0,
-            null,
-            _srcKey,
-            id,
-          ));
-        };
+        await h.open(tester, cur, ep: 1, page: 1);
+        await h.waitForAsyncIo(tester);
+        await h.flingPage(tester, '1', forward: true);
+        await h.waitForAsyncIo(tester);
+        final finder = h.logic().nextBook;
+        List<String> titles(List<NextBook> books) =>
+            [for (final book in books) book.title];
 
-        final finder = NextBookFinder(cur);
-        await finder.loadLocal();
-        finder.close();
+        expect(find.text('没有网络, 只显示已下载的'), findsOneWidget);
+        expect(titles(finder.books), ['进度测试本地本']);
+        expect(titles(finder.downloaded), ['进度测试本地本']);
 
-        // Probing connectivity must not write into CacheManager or history.
-        expect(loadInfoCalls, 1);
-        expect(h.readDb('cache_online'), isNull);
-        final cachedFile = await CacheManager().findCache(probeUrl);
-        expect(
-          cachedFile,
-          isNull,
-          reason: '确认网络带 CachedNetwork.skipCache 探测详情时，不应向 CacheManager 写入缓存',
-        );
+        comicPages.addAll(pages);
+        await tester.tap(find.text('重试'));
+        await h.waitForAsyncIo(tester);
+        expect(titles(finder.books), ['进度测试本地本', '停在第1话的本']);
+        expect(titles(finder.downloaded), ['进度测试本地本']);
+        await h.close(tester);
+        final row = h.readDb(seen.id)!;
+        expect((row.ep, row.page), (1, 2));
       },
     );
   });

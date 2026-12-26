@@ -665,8 +665,9 @@ class ComicReadingPage extends StatelessWidget {
     saveImage(await _getImageFile(image));
   }
 
-  /// 换成[next], 从它上次的位置打开. 当前漫画的进度先保存, 返回时直接退出阅读器
-  void openNext(ComicReadingPageLogic logic, ReadingData next) {
+  /// 换成[next], 从它上次的位置打开, 从没看过时可以指定[ep]. 当前漫画的进度先保存, 返回时
+  /// 直接退出阅读器
+  void openNext(ComicReadingPageLogic logic, ReadingData next, [int? ep]) {
     _updateHistory(logic, false);
     logic.replaced = true;
     logic.listenVolume?.stop();
@@ -674,7 +675,7 @@ class ComicReadingPage extends StatelessWidget {
     final history = next.history;
     App.globalOff(() {
       final page = ComicReadingPage(
-          next, history?.page ?? 0, next.hasEp ? history?.ep ?? 0 : 1);
+          next, history?.page ?? 0, next.hasEp ? ep ?? history?.ep ?? 0 : 1);
       StateController.find<ComicReadingPageLogic>()
         ..replacing = true
         ..isFullScreen = logic.isFullScreen;
