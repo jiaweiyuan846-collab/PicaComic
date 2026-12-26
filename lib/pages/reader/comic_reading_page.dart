@@ -183,7 +183,10 @@ class ComicReadingPage extends StatelessWidget {
     history.page = seen.page;
     history.maxPage = seen.length;
     history.readEpisode.add(ep);
-    if (seen.order == readingData.eps!.length && seen.isLast) {
+    final isVolumeLastEp = !data.hasEp || ep == data.eps?.length;
+    if (seen.order == readingData.eps!.length &&
+        seen.isLast &&
+        isVolumeLastEp) {
       history.ep = 0;
       history.page = 0;
     }
