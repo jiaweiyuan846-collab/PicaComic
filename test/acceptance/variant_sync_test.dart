@@ -1362,5 +1362,37 @@ void main() {
       expect(okCancel, isFalse,
           reason: 'canceled exportComic save dialog must not report success');
     });
+
+    test('baseline: Webdav.uploadData(config) uploads backup and succeeds with valid 4-part config', () async {
+      final server = FakeWebdav();
+      await server.start();
+      addTearDown(server.stop);
+      Webdav.reset();
+      addTearDown(Webdav.reset);
+
+      final ok = await Webdav.uploadData(server.config);
+      expect(ok, isTrue);
+      expect(server.files.keys.where((k) => k.endsWith('.picadata')), isNotEmpty);
+    });
+
+    test('Webdav.uploadData(config) and downloadData(config) must fail with error when explicit config is invalid (e.g. password contains semicolon)', () async {
+      final server = FakeWebdav();
+      await server.start();
+      addTearDown(server.stop);
+      Webdav.reset();
+      addTearDown(Webdav.reset);
+
+      // Password containing ";" splits into 5 parts so _parse() returns null.
+      final badConfig = '${server.url};user;pass;word;/';
+      final uploadOk = await Webdav.uploadData(badConfig);
+      expect(uploadOk, isFalse,
+          reason: 'explicit Webdav.uploadData(config) with unparseable config must fail instead of silently returning true');
+      expect(Webdav.problem, isNotNull);
+      expect(server.requests, isEmpty);
+
+      final downloadOk = await Webdav.downloadData(badConfig);
+      expect(downloadOk, isFalse,
+          reason: 'explicit Webdav.downloadData(config) with unparseable config must fail instead of silently returning true');
+    });
   });
 }
