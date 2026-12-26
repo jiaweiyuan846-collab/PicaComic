@@ -5,11 +5,14 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/window_frame.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
@@ -18,9 +21,11 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
+import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/image_favorites.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/mouse_listener.dart';
 
 import 'sync_harness.dart';
 
@@ -191,4 +196,117 @@ void main() {
     expect(exportMessage, contains('Locked/0.png'));
     expect(old.readAsStringSync(), 'old');
   }, skip: !Platform.isWindows); // Other systems do not enforce locks.
+
+  Future<void> settle(WidgetTester tester) async {
+    for (int i = 0; i < 3; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+  }
+
+  /// Esc calls the same function.
+  Future<void> back(WidgetTester tester) async {
+    mouseSideButtonCallback();
+    await settle(tester);
+  }
+
+  testWidgets('Esc and the side button only close what may be closed',
+      (tester) async {
+    await tester.pumpWidget(
+        MaterialApp(navigatorKey: App.navigatorKey, home: const Scaffold()));
+    final spinner = find.byType(CircularProgressIndicator);
+
+    showLoadingDialog(App.globalContext!,
+        barrierDismissible: false, message: '', cancelButtonText: 'x');
+    await settle(tester);
+    expect(spinner, findsOneWidget);
+    await back(tester);
+    expect(spinner, findsNothing);
+
+    showPopUpWidget(App.globalContext!, const Text('popup'));
+    await settle(tester);
+    expect(find.text('popup'), findsOneWidget);
+    await back(tester);
+    expect(find.text('popup'), findsNothing);
+
+    final dialog = showLoadingDialog(App.globalContext!,
+        allowCancel: false, barrierDismissible: false);
+    await settle(tester);
+    await back(tester);
+    expect(spinner, findsOneWidget, reason: 'the task is still running');
+    dialog.close();
+    await settle(tester);
+    expect(spinner, findsNothing);
+  });
+
+  Future<void> pumpWindow(WidgetTester tester, Widget home) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('window_manager'), (call) async => false);
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (context, child) => WindowFrame(child!),
+        home: home));
+    await settle(tester);
+  }
+
+  bool sideBarIsOpen(WidgetTester tester) =>
+      tester.getTopLeft(find.byIcon(Icons.settings)).dx >= 0;
+
+  Future<bool> opensSideBar(WidgetTester tester) async {
+    await tester.tapAt(const Offset(20, 18));
+    await settle(tester);
+    return sideBarIsOpen(tester);
+  }
+
+  for (final first in [true, false]) {
+    testWidgets(
+        first
+            ? 'the app lock can not be skipped when the app is started'
+            : 'the app lock can not be skipped when coming back to the app',
+        (tester) async {
+      AuthPage.initial = first;
+      addTearDown(() {
+        AuthPage.initial = true;
+        AuthPage.lock = false;
+      });
+      final answer = Completer<bool>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/local_auth'),
+          (call) => answer.future);
+      await pumpWindow(tester, first ? const AuthPage() : const Scaffold());
+      if (!first) {
+        expect(await opensSideBar(tester), isTrue);
+        App.globalTo(() => const AuthPage());
+        await settle(tester);
+        expect(sideBarIsOpen(tester), isFalse);
+      }
+      expect(find.byType(AuthPage), findsOneWidget);
+      await back(tester);
+      expect(find.byType(AuthPage), findsOneWidget);
+      expect(await opensSideBar(tester), isFalse);
+
+      if (first) {
+        App.offAll(() => const Scaffold()); // Instead of the main page.
+      } else {
+        await tester.tapAt(const Offset(400, 300));
+        answer.complete(true);
+      }
+      await settle(tester);
+      expect(find.byType(AuthPage), findsNothing);
+      expect(await opensSideBar(tester), isTrue);
+    }, skip: !Platform.isWindows); // The menu button is elsewhere on macOS.
+  }
+
+  testWidgets('the side bar stays closed while a waiting dialog is open',
+      (tester) async {
+    await pumpWindow(tester, const Scaffold());
+    showLoadingDialog(App.globalContext!,
+        allowCancel: false, barrierDismissible: false);
+    await settle(tester);
+    expect(await opensSideBar(tester), isFalse);
+    // As after clearing all data, nobody closes the dialog.
+    App.offAll(() => const Scaffold());
+    await settle(tester);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(await opensSideBar(tester), isTrue);
+  }, skip: !Platform.isWindows); // The menu button is elsewhere on macOS.
 }

@@ -191,9 +191,14 @@ class __SideBarState extends State<_SideBar>
     if (_controller.isAnimating) return;
     if (_controller.isCompleted) {
       _controller.reverse();
-    } else {
+    } else if (!BlockingDialogScope.isOpen) {
       _controller.forward();
     }
+  }
+
+  /// It may be open already when the app gets locked.
+  void _closeIfBlocked() {
+    if (BlockingDialogScope.isOpen) _controller.reverse();
   }
 
   @override
@@ -203,10 +208,12 @@ class __SideBarState extends State<_SideBar>
         vsync: this, duration: const Duration(milliseconds: 160), value: 0);
     var controller = StateController.find<WindowFrameController>();
     controller.openSideBar = run;
+    BlockingDialogScope.openCount.addListener(_closeIfBlocked);
   }
 
   @override
   void dispose() {
+    BlockingDialogScope.openCount.removeListener(_closeIfBlocked);
     _controller.dispose();
     super.dispose();
   }

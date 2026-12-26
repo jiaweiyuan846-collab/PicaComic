@@ -1,4 +1,5 @@
 import 'package:flutter/scheduler.dart';
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
@@ -40,8 +41,7 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
     return GestureDetector(
       onTap: auth,
       child: Scaffold(
-        body: PopScope(
-          canPop: false,
+        body: BlockingDialogScope(
           child: SizedBox(
             width: MediaQuery.of(context).size.width,
             height: MediaQuery.of(context).size.height,

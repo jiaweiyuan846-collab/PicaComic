@@ -240,15 +240,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               widget = Shortcuts(
                 shortcuts: {
                   LogicalKeySet(LogicalKeyboardKey.escape):
-                  VoidCallbackIntent(
-                        () {
-                      if (App.canPop) {
-                        App.globalBack();
-                      } else {
-                        App.mainNavigatorKey?.currentContext?.pop();
-                      }
-                    },
-                  ),
+                  const VoidCallbackIntent(App.userBack),
                 },
                 child: WindowFrame(widget),
               );

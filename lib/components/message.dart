@@ -160,6 +160,41 @@ class LoadingDialogController {
   }
 }
 
+/// Placed in what the user must not leave: a waiting dialog that can not be
+/// closed, or the app lock. The user can not go back, and the side bar stays
+/// closed. Counts by its own life, a dialog may also disappear without
+/// [LoadingDialogController.close].
+class BlockingDialogScope extends StatefulWidget {
+  const BlockingDialogScope({super.key, required this.child});
+
+  final Widget child;
+
+  static final openCount = ValueNotifier(0);
+
+  static bool get isOpen => openCount.value > 0;
+
+  @override
+  State<BlockingDialogScope> createState() => _BlockingDialogScopeState();
+}
+
+class _BlockingDialogScopeState extends State<BlockingDialogScope> {
+  @override
+  void initState() {
+    super.initState();
+    BlockingDialogScope.openCount.value++;
+  }
+
+  @override
+  void dispose() {
+    BlockingDialogScope.openCount.value--;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      PopScope(canPop: false, child: widget.child);
+}
+
 LoadingDialogController showLoadingDialog(BuildContext context,
     {void Function()? onCancel,
     bool barrierDismissible = true,
@@ -172,40 +207,39 @@ LoadingDialogController showLoadingDialog(BuildContext context,
       context: context,
       barrierDismissible: barrierDismissible,
       builder: (BuildContext context) {
-        return PopScope(
-          // Also for the back button of Android.
-          canPop: allowCancel || barrierDismissible,
-          child: Dialog(
-            child: Container(
-              width: 100,
-              padding: const EdgeInsets.all(16.0),
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 30,
-                    height: 30,
-                    child: CircularProgressIndicator(),
-                  ),
-                  const SizedBox(
-                    width: 16,
-                  ),
-                  Text(
-                    message ?? 'Loading',
-                    style: const TextStyle(fontSize: 16),
-                  ),
-                  const Spacer(),
-                  if (allowCancel)
-                    TextButton(
-                        onPressed: () {
-                          controller.close();
-                          onCancel?.call();
-                        },
-                        child: Text(cancelButtonText.tl))
-                ],
-              ),
+        final dialog = Dialog(
+          child: Container(
+            width: 100,
+            padding: const EdgeInsets.all(16.0),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: CircularProgressIndicator(),
+                ),
+                const SizedBox(
+                  width: 16,
+                ),
+                Text(
+                  message ?? 'Loading',
+                  style: const TextStyle(fontSize: 16),
+                ),
+                const Spacer(),
+                if (allowCancel)
+                  TextButton(
+                      onPressed: () {
+                        controller.close();
+                        onCancel?.call();
+                      },
+                      child: Text(cancelButtonText.tl))
+              ],
             ),
           ),
         );
+        return allowCancel || barrierDismissible
+            ? dialog
+            : BlockingDialogScope(child: dialog);
       });
 
   var navigator = Navigator.of(context);
