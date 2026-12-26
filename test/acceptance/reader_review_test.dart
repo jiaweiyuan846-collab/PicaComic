@@ -477,6 +477,7 @@ void main() {
         1,
         reason: 'autoPageTurning must not keep turning into chapter 2 while app is paused in background',
       );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await h.close(tester);
       h.expectDb(
         d,
@@ -556,7 +557,8 @@ void main() {
         LocalFavoritesManager().createFolder(folder);
       } else {
         for (final item in LocalFavoritesManager().getAllComics(folder)) {
-          LocalFavoritesManager().deleteComic(folder, item);
+          LocalFavoritesManager()
+              .deleteComicWithTarget(folder, item.target, item.type);
         }
       }
       LocalFavoritesManager().addComic(
