@@ -82,6 +82,20 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               onTap: () {},
             ),
           ListTile(
+            leading: const Icon(Icons.vertical_align_bottom),
+            title: Text("自动接续下一章".tl),
+            trailing: Switch(
+              value: logic.autoNextChapter,
+              onChanged: (b) {
+                setState(() {
+                  appdata.settings[90] = b ? "1" : "0";
+                });
+                appdata.updateSettings();
+                logic.restartView();
+              },
+            ),
+          ),
+          ListTile(
             leading: const Icon(Icons.touch_app_outlined),
             title: Text("点按翻页".tl),
             trailing: Switch(

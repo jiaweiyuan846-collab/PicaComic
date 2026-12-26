@@ -32,6 +32,7 @@ class PositionedList extends StatefulWidget {
     this.separatorBuilder,
     this.controller,
     this.itemPositionsNotifier,
+    this.firstIndex = 0,
     this.positionedIndex = 0,
     this.alignment = 0,
     this.scrollDirection = Axis.vertical,
@@ -45,11 +46,19 @@ class PositionedList extends StatefulWidget {
     this.addRepaintBoundaries = true,
     this.addAutomaticKeepAlives = true,
     this.scrollBehavior,
-  })  : assert((positionedIndex == 0) || (positionedIndex < itemCount)),
+  })  : assert((positionedIndex == firstIndex) ||
+            (positionedIndex > firstIndex &&
+                positionedIndex < firstIndex + itemCount)),
+        assert(separatorBuilder == null || firstIndex == 0),
         super(key: key);
 
   /// Number of items the [itemBuilder] can produce.
   final int itemCount;
+
+  /// Index of the first item.
+  final int firstIndex;
+
+  int get _lastIndex => firstIndex + itemCount - 1;
 
   /// Called to build children for the list with
   /// 0 <= index < itemCount.
@@ -179,7 +188,7 @@ class _PositionedListState extends State<PositionedList> {
           semanticChildCount: widget.semanticChildCount ?? widget.itemCount,
           scrollBehavior: widget.scrollBehavior,
           slivers: <Widget>[
-            if (widget.positionedIndex > 0)
+            if (widget.positionedIndex > widget.firstIndex)
               SliverPadding(
                 padding: _leadingSliverPadding,
                 sliver: SliverList(
@@ -189,7 +198,7 @@ class _PositionedListState extends State<PositionedList> {
                         : _buildSeparatedListElement(
                             2 * widget.positionedIndex - (index + 1)),
                     childCount: widget.separatorBuilder == null
-                        ? widget.positionedIndex
+                        ? widget.positionedIndex - widget.firstIndex
                         : 2 * widget.positionedIndex,
                     addSemanticIndexes: false,
                     addRepaintBoundaries: widget.addRepaintBoundaries,
@@ -213,8 +222,7 @@ class _PositionedListState extends State<PositionedList> {
                 ),
               ),
             ),
-            if (widget.positionedIndex >= 0 &&
-                widget.positionedIndex < widget.itemCount - 1)
+            if (widget.positionedIndex < widget._lastIndex)
               SliverPadding(
                 padding: _trailingSliverPadding,
                 sliver: SliverList(
@@ -224,7 +232,7 @@ class _PositionedListState extends State<PositionedList> {
                         : _buildSeparatedListElement(
                             index + 2 * widget.positionedIndex + 1),
                     childCount: widget.separatorBuilder == null
-                        ? widget.itemCount - widget.positionedIndex - 1
+                        ? widget._lastIndex - widget.positionedIndex
                         : 2 * (widget.itemCount - widget.positionedIndex - 1),
                     addSemanticIndexes: false,
                     addRepaintBoundaries: widget.addRepaintBoundaries,
@@ -267,31 +275,31 @@ class _PositionedListState extends State<PositionedList> {
   EdgeInsets get _centerSliverPadding => widget.scrollDirection == Axis.vertical
       ? widget.reverse
           ? widget.padding?.copyWith(
-                  top: widget.positionedIndex == widget.itemCount - 1
+                  top: widget.positionedIndex == widget._lastIndex
                       ? widget.padding!.top
                       : 0,
-                  bottom: widget.positionedIndex == 0
+                  bottom: widget.positionedIndex == widget.firstIndex
                       ? widget.padding!.bottom
                       : 0) ??
               const EdgeInsets.all(0)
           : widget.padding?.copyWith(
-                  top: widget.positionedIndex == 0 ? widget.padding!.top : 0,
-                  bottom: widget.positionedIndex == widget.itemCount - 1
+                  top: widget.positionedIndex == widget.firstIndex ? widget.padding!.top : 0,
+                  bottom: widget.positionedIndex == widget._lastIndex
                       ? widget.padding!.bottom
                       : 0) ??
               const EdgeInsets.all(0)
       : widget.reverse
           ? widget.padding?.copyWith(
-                  left: widget.positionedIndex == widget.itemCount - 1
+                  left: widget.positionedIndex == widget._lastIndex
                       ? widget.padding!.left
                       : 0,
-                  right: widget.positionedIndex == 0
+                  right: widget.positionedIndex == widget.firstIndex
                       ? widget.padding!.right
                       : 0) ??
               const EdgeInsets.all(0)
           : widget.padding?.copyWith(
-                left: widget.positionedIndex == 0 ? widget.padding!.left : 0,
-                right: widget.positionedIndex == widget.itemCount - 1
+                left: widget.positionedIndex == widget.firstIndex ? widget.padding!.left : 0,
+                right: widget.positionedIndex == widget._lastIndex
                     ? widget.padding!.right
                     : 0,
               ) ??

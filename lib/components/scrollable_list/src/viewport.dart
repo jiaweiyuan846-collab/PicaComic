@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
@@ -175,12 +176,26 @@ class UnboundedRenderViewport extends RenderViewport {
 
     double correction;
     var count = 0;
+    var anchorItem = _findAnchorItem(mainAxisExtent);
+    final startPixels = offset.pixels;
     do {
       correction = _attemptLayout(mainAxisExtent, crossAxisExtent,
           offset.pixels + centerOffsetAdjustment);
       if (correction != 0.0) {
         offset.correctBy(correction);
       } else {
+        // *** Difference from [RenderViewport].
+        if (anchorItem != null) {
+          final drift =
+              startPixels + anchorItem.drift - offset.pixels;
+          anchorItem = null;
+          if (drift.abs() > precisionErrorTolerance) {
+            offset.correctBy(drift);
+            count += 1;
+            continue;
+          }
+        }
+        // *** End of difference from [RenderViewport].
         // *** Difference from [RenderViewport].
         final top = _minScrollExtent + mainAxisExtent * anchor;
         final bottom = _maxScrollExtent - mainAxisExtent * (1.0 - anchor);
@@ -216,6 +231,37 @@ class UnboundedRenderViewport extends RenderViewport {
       }
       return true;
     }());
+  }
+
+  /// Items out of sight, between the visible ones and [center], may change their
+  /// size, e.g. when an image was loaded. The visible items have to stay where
+  /// they are then.
+  ///
+  /// Finds the item at the edge of the viewport which is nearer to [center].
+  /// Must be called before the layout.
+  _AnchorItem? _findAnchorItem(double mainAxisExtent) {
+    final leading = offset.pixels - mainAxisExtent * anchor;
+    final forward = leading > 0;
+    final edge = forward ? leading : -leading - mainAxisExtent;
+    if (edge <= 0) return null;
+    _AnchorItem? result;
+    var sliver = forward ? center : childBefore(center!);
+    while (sliver != null) {
+      final list =
+          sliver is RenderSliverEdgeInsetsPadding ? sliver.child : sliver;
+      if (list is RenderSliverMultiBoxAdaptor && list.geometry != null) {
+        for (var item = list.firstChild;
+            item != null;
+            item = list.childAfter(item)) {
+          final position = _AnchorItem.positionOf(list, item);
+          if (position == null) continue;
+          if (position > edge) return result;
+          result = _AnchorItem(list, item, position, forward);
+        }
+      }
+      sliver = forward ? childAfter(sliver) : childBefore(sliver);
+    }
+    return result;
   }
 
   double _attemptLayout(
@@ -309,5 +355,34 @@ class UnboundedRenderViewport extends RenderViewport {
         break;
     }
     if (childLayoutGeometry.hasVisualOverflow) _hasVisualOverflow = true;
+  }
+}
+
+class _AnchorItem {
+  _AnchorItem(this.list, this.item, this.position, this.forward);
+
+  final RenderSliverMultiBoxAdaptor list;
+
+  final RenderBox item;
+
+  /// Distance to the center before the layout.
+  final double position;
+
+  final bool forward;
+
+  static double? positionOf(RenderSliverMultiBoxAdaptor list, RenderBox item) {
+    final offset =
+        (item.parentData as SliverMultiBoxAdaptorParentData).layoutOffset;
+    return offset == null
+        ? null
+        : list.constraints.precedingScrollExtent + offset;
+  }
+
+  /// How far the layout has moved the item.
+  double get drift {
+    if (!list.attached || item.parent != list) return 0;
+    final current = positionOf(list, item);
+    if (current == null) return 0;
+    return forward ? current - position : position - current;
   }
 }

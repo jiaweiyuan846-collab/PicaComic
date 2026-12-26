@@ -2,6 +2,7 @@ library pica_reader;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show max, min;
 import '../../hd/client.dart';
 import '../../hd/library.dart';
 import '../../hd/panel.dart';
@@ -56,6 +57,8 @@ part 'image.dart';
 part 'touch_control.dart';
 
 part 'reading_logic.dart';
+
+part 'reading_chapters.dart';
 
 part 'tool_bar.dart';
 
@@ -308,22 +311,12 @@ class ComicReadingPage extends StatelessWidget {
           floatingActionButton: buildEpChangeButton(logic),
           body: StateBuilder<ComicReadingPageLogic>(builder: (logic) {
             if (logic.isLoading) {
-              final (data, ep) = readingData.resolve(logic.order);
-              data.ensureHistory()?.readEpisode.add(ep);
+              logic.markRead();
               loadInfo(logic);
               return const Center(
                 child: CircularProgressIndicator(),
               );
             } else if (logic.urls.isNotEmpty) {
-              if (logic.readingMethod ==
-                      ReadingMethod.topToBottomContinuously &&
-                  !logic.haveUsedInitialPage &&
-                  initialPage != 0) {
-                Future.microtask(() {
-                  logic.jumpToPage(initialPage);
-                  logic.haveUsedInitialPage = true;
-                });
-              }
               //监听音量键
               if (appdata.settings[7] == "1") {
                 if (logic.listenVolume == null) {
@@ -349,11 +342,7 @@ class ComicReadingPage extends StatelessWidget {
                 onPointerCancel: TapController.onTapCancel,
                 child: Stack(
                   children: [
-                    buildComicView(
-                      logic,
-                      context,
-                      readingData.id,
-                    ),
+                    buildComicView(logic, context),
                     if (MediaQuery.of(context).platformBrightness ==
                             Brightness.dark &&
                         appdata.appSettings.reduceBrightnessInDarkMode)
@@ -496,24 +485,18 @@ class ComicReadingPage extends StatelessWidget {
 
   void loadInfo(ComicReadingPageLogic logic) async {
     logic.urls = [];
-    final order = logic.order;
-    Res<List<String>> res;
-    try {
-      res = await readingData.loadEp(order);
-    } catch (e) {
-      // e.g. the downloaded chapter was deleted
-      res = Res(null, errorMessage: e.toString());
-    }
+    final view = logic.viewId;
+    final res = await logic.chapters.load(logic.order);
     // Another chapter was opened while this one was loading.
-    if (order != logic.order) return;
+    if (view != logic.viewId || !logic.isLoading) return;
     if (res.error) {
       logic.errorMessage = res.errorMessage;
+      logic.isLoading = false;
+      logic.refreshHd();
+      logic.update();
     } else {
-      logic.urls = res.data;
+      logic.onChapterLoaded(res.data);
     }
-    logic.isLoading = false;
-    logic.refreshHd();
-    logic.update();
   }
 
   Widget buildEpsView() {
@@ -542,16 +525,31 @@ class ComicReadingPage extends StatelessWidget {
     }
   }
 
-  /// Used when [ComicReadingPageLogic.readingMethod] is [ReadingMethod.topToBottomContinuously].
+  /// The image to share, save or collect.
   ///
-  /// Select a image form screen, to share or download
-  Future<int?> selectImage() async {
+  /// Asks when [ReadingMethod.topToBottomContinuously] shows several images,
+  /// they may belong to different chapters.
+  Future<(ReaderChapter, int)?> selectImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
-    var items = logic.itemScrollListener.itemPositions.value.toList();
-    if (items.length == 1) {
-      return items[0].index;
+    final current = logic.chapters[logic.order];
+    if (current == null) return null;
+    final fallback = (current, (logic.index - 1).clamp(0, logic.length - 1));
+    if (logic.readingMethod != ReadingMethod.topToBottomContinuously) {
+      return fallback;
     }
-    int? res;
+    final indices = logic.itemScrollListener.itemPositions.value
+        .map((e) => e.index)
+        .toList()
+      ..sort();
+    final items = [
+      for (final index in indices)
+        if (logic.chapters.pageAt(index) case final item?) item
+    ];
+    if (items.length < 2) {
+      return items.firstOrNull ?? fallback;
+    }
+    final severalChapters = items.first.$1 != items.last.$1;
+    (ReaderChapter, int)? res;
     await showDialog(
         context: App.globalContext!,
         builder: (context) {
@@ -566,9 +564,14 @@ class ComicReadingPage extends StatelessWidget {
                   children: [
                     for (var item in items)
                       ListTile(
-                        title: Text((item.index + 1).toString()),
+                        title: Text((item.$2 + 1).toString()),
+                        subtitle: severalChapters
+                            ? Text(readingData.eps?.values
+                                    .elementAtOrNull(item.$1.order - 1) ??
+                                "")
+                            : null,
                         onTap: () {
-                          res = item.index;
+                          res = item;
                           App.globalBack();
                         },
                         trailing: const Icon(Icons.arrow_right),
@@ -582,16 +585,6 @@ class ComicReadingPage extends StatelessWidget {
     return res;
   }
 
-  String getImageKey(int index) {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    if (type == ComicType.ehentai) {
-      return "${readingData.id}${index + 1}";
-    }
-    return type == ReadingType.hitomi
-        ? (readingData as HitomiReadingData).images[index].hash
-        : logic.urls[index];
-  }
-
   Future<File> _getFileFromStream(Stream<DownloadProgress> stream) async {
     await for (var event in stream) {
       if (event.finished) {
@@ -601,52 +594,22 @@ class ComicReadingPage extends StatelessWidget {
     throw "failed";
   }
 
-  void share() async {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    int? index = logic.index - 1;
-    if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
-      index = await selectImage();
-    }
-    if (index == null) {
-      return;
-    }
-
-    var file = await _getFileFromStream(
-        readingData.loadImage(logic.order, index, logic.urls[index]));
-
-    shareImage(file);
+  Future<File> _getImageFile((ReaderChapter, int) image) {
+    final (chapter, page) = image;
+    return _getFileFromStream(
+        readingData.loadImage(chapter.order, page, chapter.urls[page]));
   }
 
-  Future<String?> _persistentCurrentImage() async {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    int? index = logic.index - 1;
-    if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
-      index = await selectImage();
-    }
-    if (index == null) {
-      return null;
-    }
-
-    var file = await _getFileFromStream(
-        readingData.loadImage(logic.order, index, logic.urls[index]));
-
-    return persistentCurrentImage(file);
+  void share() async {
+    final image = await selectImage();
+    if (image == null) return;
+    shareImage(await _getImageFile(image));
   }
 
   void saveCurrentImage() async {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    int? index = logic.index - 1;
-    if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
-      index = await selectImage();
-    }
-    if (index == null) {
-      return;
-    }
-
-    var file = await _getFileFromStream(
-        readingData.loadImage(logic.order, index, logic.urls[index]));
-
-    saveImage(file);
+    final image = await selectImage();
+    if (image == null) return;
+    saveImage(await _getImageFile(image));
   }
 
   Widget? buildEpChangeButton(ComicReadingPageLogic logic) {

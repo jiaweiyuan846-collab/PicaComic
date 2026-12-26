@@ -288,7 +288,8 @@ class JmReadingData extends ReadingData {
   @override
   final String id;
 
-  int? commentsLength;
+  /// Chapters are loaded ahead, therefore this is kept for each of them.
+  final commentsLength = <int, int?>{};
   
   static Map<String, String> generateMap(List<String> epIds, List<String> epNames){
     if(epIds.length == epNames.length){
@@ -316,7 +317,7 @@ class JmReadingData extends ReadingData {
   @override
   Future<Res<List<String>>> loadEpNetwork(int ep) async{
     var res = await JmNetwork().getChapter(eps.keys.elementAtOrNull(ep-1) ?? id);
-    commentsLength = res.subData;
+    commentsLength[ep] = res.subData;
     return res;
   }
 

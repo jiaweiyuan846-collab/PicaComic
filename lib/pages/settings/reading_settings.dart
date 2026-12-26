@@ -39,6 +39,11 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           },
         ),
         SwitchSetting(
+          title: "自动接续下一章".tl,
+          settingsIndex: 90,
+          icon: const Icon(Icons.vertical_align_bottom),
+        ),
+        SwitchSetting(
           title: "点按翻页".tl,
           settingsIndex: 0,
           icon: const Icon(Icons.touch_app_outlined),

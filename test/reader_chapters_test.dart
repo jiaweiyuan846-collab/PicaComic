@@ -1,0 +1,814 @@
+import 'dart:async';
+import 'dart:ffi' hide Size;
+import 'dart:io';
+import 'dart:math';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_view/photo_view.dart';
+import 'package:photo_view/photo_view_gallery.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/tools/translations.dart';
+import 'package:sqlite3/open.dart';
+
+late ui.Image _picture;
+
+/// A page without network. It is shown at once unless [delay] is set.
+class FakeImage extends ImageProvider<FakeImage> {
+  FakeImage(this.name, [this.delay]);
+
+  final String name;
+
+  final Duration? delay;
+
+  static int loads = 0;
+
+  @override
+  Future<FakeImage> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(this);
+
+  @override
+  ImageStreamCompleter loadImage(FakeImage key, ImageDecoderCallback decode) {
+    loads++;
+    final info = ImageInfo(image: _picture.clone(), debugLabel: name);
+    return OneFrameImageStreamCompleter(delay == null
+        ? SynchronousFuture(info)
+        : Future.delayed(delay!, () => info));
+  }
+
+  @override
+  bool operator ==(Object other) => other is FakeImage && other.name == name;
+
+  @override
+  int get hashCode => name.hashCode;
+}
+
+class FakeData extends ReadingData {
+  FakeData(this.id, this.lengths, {this.chapters = true, this.delay});
+
+  /// Pages of each chapter.
+  final List<int> lengths;
+
+  final bool chapters;
+
+  final Duration? delay;
+
+  /// Chapters which cannot be loaded.
+  final broken = <int>{};
+
+  /// How often each chapter was requested.
+  final requests = <int>[];
+
+  Completer<void>? gate;
+
+  @override
+  final String id;
+
+  @override
+  String get title => 'Comic';
+
+  @override
+  String get downloadId => id;
+
+  @override
+  bool get downloaded => false;
+
+  @override
+  ComicType get type => ComicType.other;
+
+  @override
+  String get sourceKey => 'fake';
+
+  @override
+  bool get hasEp => chapters;
+
+  @override
+  Map<String, String>? get eps => chapters
+      ? {for (int i = 1; i <= lengths.length; i++) 'c$i': '第$i话'}
+      : null;
+
+  @override
+  FavoriteType get favoriteType => const FavoriteType(99);
+
+  @override
+  Future<Res<List<String>>> loadEpNetwork(int ep) async {
+    requests.add(ep);
+    await gate?.future;
+    if (broken.contains(ep)) return const Res.error('no connection');
+    return Res([for (int i = 1; i <= lengths[ep - 1]; i++) '$id/$ep/$i']);
+  }
+
+  @override
+  ImageProvider createImageProvider(int ep, int page, String url) {
+    // The chapter and the page must belong to the image.
+    expect(url, '$id/$ep/${page + 1}');
+    return FakeImage(url, delay);
+  }
+
+  @override
+  Stream<DownloadProgress> loadImageNetwork(int ep, int page, String url) {
+    final file = File('${App.dataPath}/source/$ep/${page + 1}.png')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(url);
+    return Stream.value(DownloadProgress(1, 1, url, file.path));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  int comics = 0;
+
+  setUpAll(() async {
+    appdata.settings[50] = 'cn';
+    root = Directory.systemTemp.createTempSync('pica-reader-test-');
+    if (Platform.isWindows) {
+      open.overrideFor(
+          OperatingSystem.windows, () => DynamicLibrary.open('winsqlite3.dll'));
+    }
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            (call) async => root.path);
+    await App.init();
+    await AppTranslation.init();
+    await HistoryManager().init();
+    await LocalFavoritesManager().init();
+    await DownloadManager().init();
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawRect(
+        const Rect.fromLTWH(0, 0, 10, 14), Paint()..color = Colors.blue);
+    _picture = await recorder.endRecording().toImage(10, 14);
+  });
+
+  setUp(() {
+    appdata.settings[90] = '1';
+    appdata.settings[9] = '4';
+    appdata.settings[28] = '2';
+    appdata.settings[43] = '1';
+    appdata.settings[49] = '0';
+    appdata.implicitData[1] = '0';
+    FakeImage.loads = 0;
+    PaintingBinding.instance.imageCache.clear();
+  });
+
+  FakeData comic(List<int> lengths, {bool chapters = true, Duration? delay}) {
+    final data =
+        FakeData('comic${++comics}', lengths, chapters: chapters, delay: delay);
+    HistoryManager().addHistory(History(
+        const HistoryType(99), DateTime.now(), 'Comic', '', '', 0, 0, data.id));
+    return data;
+  }
+
+  ComicReadingPageLogic logic() => StateController.find();
+
+  (int, int) position() => (logic().order, logic().index);
+
+  History saved(FakeData data) => HistoryManager().findSync(data.id)!;
+
+  Future<void> settle(WidgetTester tester) async {
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  /// Every page is as wide as the screen and 700 high, the screen is 900 high.
+  Future<void> open_(WidgetTester tester, FakeData data,
+      {int page = 0, int ep = 0}) async {
+    await tester.binding.setSurfaceSize(const Size(500, 900));
+    tester.view.physicalSize = const Size(500, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (context, child) => OverlayWidget(child!),
+        home: const Scaffold()));
+    App.navigatorKey.currentState!.push(
+        MaterialPageRoute(builder: (_) => ComicReadingPage(data, page, ep)));
+    await settle(tester);
+  }
+
+  Future<void> close(WidgetTester tester) async {
+    App.navigatorKey.currentState!.pop();
+    await settle(tester);
+    expect(StateController.findOrNull<ComicReadingPageLogic>(), isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  }
+
+  Finder pageImage(FakeData data, int ep, int page) => find.byWidgetPredicate(
+      (widget) =>
+          widget is ComicImage &&
+          widget.image == FakeImage('${data.id}/$ep/$page'),
+      skipOffstage: false);
+
+  Finder galleryImage(FakeData data, int ep, int page) =>
+      find.byWidgetPredicate((widget) =>
+          widget is PhotoView &&
+              widget.imageProvider == FakeImage('${data.id}/$ep/$page') ||
+          widget is ComicImage &&
+              widget.image == FakeImage('${data.id}/$ep/$page'));
+
+  Future<void> scroll(WidgetTester tester, double offset) async {
+    await tester.dragFrom(const Offset(250, 450), Offset(0, -offset));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+
+  /// Pulls the list until [done], a screen has to be enough each time.
+  Future<void> scrollUntil(WidgetTester tester, bool Function() done,
+      {double step = 300}) async {
+    for (int i = 0; i < 100 && !done(); i++) {
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await scroll(tester, step);
+    }
+    expect(done(), isTrue, reason: 'stopped at ${position()}');
+  }
+
+  group('chapter window', () {
+    late List<int> requests;
+    late Set<int> broken;
+    late int changes;
+    late ChapterWindow window;
+    const lengths = [3, 2, 4, 1];
+
+    setUp(() {
+      requests = [];
+      broken = {};
+      changes = 0;
+      window = ChapterWindow(
+        count: 4,
+        fetch: (order) async {
+          requests.add(order);
+          if (broken.contains(order)) throw 'broken';
+          return Res(List.generate(lengths[order - 1], (i) => '$order-$i'));
+        },
+        onChange: () => changes++,
+      );
+    });
+
+    Future<void> openAt(int order) async =>
+        window.open(order, (await window.load(order)).data);
+
+    List<String> layout() => [
+          for (int i = window.first.start - 1; i <= window.last.end; i++)
+            switch (window.pageAt(i)) {
+              (final chapter, final page) => chapter.urls[page],
+              null => '|${window.chapterAfterGap(i)}',
+            }
+        ];
+
+    test('indices stay when chapters are added on both sides', () async {
+      await openAt(2);
+      final chapter = window[2]!;
+      expect(layout(), ['|2', '2-0', '2-1', '|3']);
+      await window.extend(3);
+      await window.extend(1);
+      expect(layout(), [
+        '|1', '1-0', '1-1', '1-2', '|2', '2-0', '2-1', //
+        '|3', '3-0', '3-1', '3-2', '3-3', '|4',
+      ]);
+      expect(identical(window[2], chapter), isTrue);
+      expect((chapter.start, window.first.start), (0, -4));
+      expect(changes, 2);
+      // nothing before the first and after the last chapter
+      await window.extend(0);
+      await window.extend(4);
+      await window.extend(5);
+      expect(window.last.order, 4);
+      expect(requests, [2, 3, 1, 4]);
+    });
+
+    test('a chapter is requested once and only next to the others', () async {
+      await openAt(1);
+      await Future.wait([window.extend(2), window.extend(2), window.load(2)]);
+      expect(requests, [1, 2]);
+      expect(window.last.order, 2);
+      await window.extend(4);
+      expect(window[4], isNull);
+      expect((await window.load(2)).data, ['2-0', '2-1']);
+      expect(requests, [1, 2]);
+    });
+
+    test('a failure is kept until the user tries again', () async {
+      await openAt(1);
+      broken.add(2);
+      await window.extend(2);
+      expect(window.errorOf(2), 'broken');
+      await window.extend(2);
+      expect(requests, [1, 2]);
+      broken.clear();
+      await window.extend(2, retry: true);
+      expect(window.errorOf(2), isNull);
+      expect(window.last.order, 2);
+    });
+
+    test('an empty chapter is an error', () async {
+      final empty = ChapterWindow(
+          count: 1, fetch: (_) async => const Res([]), onChange: () {});
+      expect((await empty.load(1)).error, isTrue);
+    });
+
+    test('results which arrive after a jump are dropped', () async {
+      await openAt(1);
+      final late_ = window.extend(2);
+      final epoch = window.epoch;
+      await openAt(4);
+      await late_;
+      expect((window.first.order, window.last.order), (4, 4));
+      expect(window.epoch, isNot(epoch));
+      // opening a loaded chapter keeps the others
+      await window.extend(3);
+      final current = window.epoch;
+      await openAt(3);
+      expect((window.first.order, window.last.order), (3, 4));
+      expect(window.epoch, current);
+    });
+  });
+
+  testWidgets('scrolling goes on with the next chapter', (tester) async {
+    final data = comic([4, 3, 3]);
+    await open_(tester, data);
+    expect(position(), (1, 1));
+    final view = logic().viewId;
+    await scrollUntil(tester, () => logic().order == 2);
+    expect(position(), (2, 1));
+    expect(logic().viewId, view);
+    expect(logic().urls, hasLength(3));
+    expect(find.text('第2话 : 1/3'), findsWidgets);
+    expect((saved(data).ep, saved(data).page, saved(data).maxPage), (2, 1, 3));
+    expect(saved(data).readEpisode, {1, 2});
+    await scrollUntil(tester, () => position() == (3, 2));
+    expect(saved(data).readEpisode, {1, 2, 3});
+    expect(data.requests, [1, 2, 3]);
+    await close(tester);
+    expect((saved(data).ep, saved(data).page), (3, 2));
+
+    // and continues there
+    await open_(tester, data, page: 2, ep: 3);
+    expect(position(), (3, 2));
+    expect(tester.getTopLeft(pageImage(data, 3, 2)).dy, 0);
+    await close(tester);
+    expect((saved(data).ep, saved(data).page), (3, 2));
+  });
+
+  testWidgets('the gap names the new chapter', (tester) async {
+    final data = comic([2, 2]);
+    await open_(tester, data);
+    await scroll(tester, 700);
+    expect(find.byType(ChapterGap), findsWidgets);
+    expect(find.text('第2话'), findsOneWidget);
+    final gap = tester.getRect(find.byType(ChapterGap).first);
+    expect(gap.top, tester.getRect(pageImage(data, 1, 2)).bottom);
+    expect(gap.bottom, tester.getRect(pageImage(data, 2, 1)).top);
+    expect(gap.height, lessThan(100));
+    await close(tester);
+  });
+
+  testWidgets('scrolling back shows the end of the previous chapter',
+      (tester) async {
+    final data = comic([5, 4], delay: const Duration(milliseconds: 150));
+    await open_(tester, data, page: 0, ep: 2);
+    expect(position(), (2, 1));
+    // the previous chapter is not requested before it is needed
+    expect(data.requests, [2]);
+    final gate = data.gate = Completer();
+    await scroll(tester, -60);
+    expect(data.requests, [2, 1]);
+    final top = tester.getTopLeft(pageImage(data, 2, 1)).dy;
+    expect(top, 60);
+    gate.complete();
+    for (int i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.getTopLeft(pageImage(data, 2, 1)).dy, top);
+    }
+    expect(position(), (2, 1));
+    await scroll(tester, -200);
+    expect(position(), (1, 5));
+    expect((saved(data).ep, saved(data).page, saved(data).maxPage), (1, 5, 5));
+    expect(find.text('第1话 : 5/5'), findsWidgets);
+    expect(logic().urls, hasLength(5));
+    await scroll(tester, 400);
+    expect(position(), (2, 1));
+    await close(tester);
+  });
+
+  testWidgets('images loaded out of sight do not move the visible ones',
+      (tester) async {
+    final data = comic([12, 8], delay: const Duration(seconds: 1));
+    await open_(tester, data, page: 0, ep: 2);
+    await settle(tester);
+    await scroll(tester, -60);
+    await tester.pump();
+    // Several pages are passed before their images are there.
+    for (int i = 0; i < 4; i++) {
+      await scroll(tester, -400);
+    }
+    expect(logic().order, 1);
+    Finder? visible;
+    for (int page = 12; page > 0 && visible == null; page--) {
+      final finder = pageImage(data, 1, page);
+      if (finder.evaluate().isEmpty) continue;
+      final rect = tester.getRect(finder);
+      if (rect.top < 900 && rect.bottom >= 900) visible = finder;
+    }
+    final bottom = tester.getRect(visible!).bottom;
+    final below = tester.getRect(pageImage(data, 1, 12)).bottom;
+    await settle(tester);
+    await settle(tester);
+    expect(tester.getRect(visible).bottom, closeTo(bottom, 1));
+    // The pages below did grow.
+    expect(tester.getRect(pageImage(data, 1, 12)).bottom,
+        greaterThan(below + 300));
+    await close(tester);
+  });
+
+  testWidgets('a failed chapter can be loaded again in place', (tester) async {
+    final data = comic([3, 3]);
+    data.broken.add(2);
+    await open_(tester, data);
+    for (int i = 0; i < 12; i++) {
+      await scroll(tester, 300);
+    }
+    expect(find.textContaining('no connection'), findsOneWidget);
+    expect(logic().order, 1);
+    expect(logic().isLoading, isFalse);
+    // this chapter can still be read
+    await scroll(tester, -900);
+    expect(position().$1, 1);
+    expect(pageImage(data, 1, 2), findsOneWidget);
+    await scroll(tester, 2000);
+    await settle(tester);
+    data.broken.clear();
+    final last = tester.getRect(pageImage(data, 1, 3));
+    await tester.tap(find.text('重试'));
+    await settle(tester);
+    expect(logic().tools, isFalse);
+    expect(find.textContaining('no connection'), findsNothing);
+    expect(tester.getRect(pageImage(data, 1, 3)), last);
+    await scrollUntil(tester, () => logic().order == 2);
+    await close(tester);
+  });
+
+  testWidgets('the last chapter ends the comic', (tester) async {
+    final data = comic([2, 3]);
+    await open_(tester, data, page: 0, ep: 2);
+    expect(find.text('已读完'), findsNothing);
+    for (int i = 0; i < 12; i++) {
+      await scroll(tester, 300);
+    }
+    expect(find.text('已读完'), findsOneWidget);
+    expect(position(), (2, 3));
+    expect(logic().isFinished, isTrue);
+    // finished comics have no position
+    expect((saved(data).ep, saved(data).page), (0, 0));
+    await close(tester);
+  });
+
+  testWidgets('a comic without chapters ends, too', (tester) async {
+    final data = comic([4], chapters: false);
+    await open_(tester, data);
+    expect(find.byType(ChapterGap), findsNothing);
+    for (int i = 0; i < 12; i++) {
+      await scroll(tester, 300);
+    }
+    expect(find.text('已读完'), findsOneWidget);
+    expect(position(), (1, 4));
+    expect(data.requests, [1]);
+    await close(tester);
+  });
+
+  testWidgets('fast scrolling in both directions', (tester) async {
+    final data = comic([3, 1, 6, 2, 4, 5]);
+    await open_(tester, data, page: 0, ep: 3);
+    final random = Random(7);
+    for (int i = 0; i < 160; i++) {
+      final up = i % 40 < 14;
+      final gesture = await tester.startGesture(const Offset(250, 450));
+      final distance = 200.0 + random.nextInt(500);
+      await gesture.moveBy(Offset(0, up ? 40 : -40));
+      await gesture.moveBy(Offset(0, up ? distance : -distance));
+      if (random.nextBool()) {
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+      await gesture.up();
+      await tester.pump(Duration(milliseconds: random.nextInt(60)));
+      await tester.pump();
+      // The page at the top of the screen is the current one.
+      final (order, index) = position();
+      final chapter = logic().chapters[order]!;
+      expect(logic().urls, same(chapter.urls));
+      final visible = logic()
+          .itemScrollListener
+          .itemPositions
+          .value
+          .map((e) => e.index)
+          .reduce(min);
+      final target = logic().chapters.pageAt(visible);
+      if (target != null && !logic().isFinished) {
+        expect((target.$1.order, target.$2 + 1), (order, index));
+      }
+    }
+    expect(tester.takeException(), isNull);
+    expect(data.requests.toSet().length, data.requests.length,
+        reason: 'every chapter is loaded once');
+    await settle(tester);
+    final (order, index) = position();
+    if (!logic().isFinished) {
+      expect((saved(data).ep, saved(data).page), (order, index));
+    }
+    await close(tester);
+  });
+
+  testWidgets('images of read chapters are released', (tester) async {
+    final data = comic(List.filled(12, 15));
+    await open_(tester, data);
+    int most = 0;
+    for (int i = 0; i < 300 && logic().order < 12; i++) {
+      await scroll(tester, 700);
+      most = max(most, PaintingBinding.instance.imageCache.currentSize);
+    }
+    expect(logic().order, 12);
+    expect(FakeImage.loads, greaterThan(160));
+    expect(most, lessThan(30));
+    expect(tester.widgetList(find.byType(ComicImage)).length, lessThan(12));
+    await close(tester);
+  });
+
+  testWidgets('jumping, the slider and turning by key stay in the chapter',
+      (tester) async {
+    final data = comic([5, 5, 5]);
+    await open_(tester, data);
+    await scrollUntil(tester, () => logic().order == 2);
+    logic().jumpToPage(4);
+    await tester.pump();
+    await tester.pump();
+    expect(position(), (2, 4));
+    expect(tester.getTopLeft(pageImage(data, 2, 4)).dy, 0);
+    logic().jumpToNextPage();
+    await tester.pump();
+    expect(tester.getTopLeft(pageImage(data, 2, 4)).dy, -600);
+    logic().jumpToLastPage();
+    await tester.pump();
+    expect(tester.getTopLeft(pageImage(data, 2, 4)).dy, 0);
+    logic().jumpToPage(1);
+    await tester.pump();
+    logic().jumpToLastPage();
+    await tester.pump();
+    await tester.pump();
+    expect(position(), (1, 5));
+    logic().jumpToChapter(3);
+    await settle(tester);
+    expect(position(), (3, 1));
+    expect(tester.getTopLeft(pageImage(data, 3, 1)).dy, 0);
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  testWidgets('pages turn automatically through the chapters', (tester) async {
+    appdata.settings[33] = '1';
+    for (final mode in ['1', '4', '5']) {
+      appdata.settings[9] = mode;
+      final data = comic([3, 2]);
+      await open_(tester, data);
+      logic().runningAutoPageTurning = true;
+      logic().autoPageTurning();
+      for (int i = 0; i < 200 && logic().runningAutoPageTurning; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(logic().runningAutoPageTurning, isFalse);
+      expect(position(), (2, mode == '5' ? 1 : 2), reason: 'mode $mode');
+      await close(tester);
+    }
+    appdata.settings[33] = '5';
+  });
+
+  testWidgets('without the setting the chapter ends with a button',
+      (tester) async {
+    appdata.settings[90] = '0';
+    final data = comic([3, 3]);
+    await open_(tester, data);
+    await scrollUntil(tester, () => logic().showFloatingButtonValue == 1);
+    await settle(tester);
+    expect(find.byType(ChapterGap), findsNothing);
+    expect(logic().order, 1);
+    expect(data.requests, [1]);
+    await tester.tap(find.byIcon(Icons.arrow_forward_ios));
+    await settle(tester);
+    expect(position(), (2, 1));
+
+    // It can be changed while reading.
+    logic().jumpToPage(2);
+    await tester.pump();
+    appdata.settings[90] = '1';
+    logic().restartView();
+    await settle(tester);
+    expect(position(), (2, 2));
+    expect(tester.getTopLeft(pageImage(data, 2, 2)).dy, 0);
+    for (int i = 0; i < 3; i++) {
+      await scroll(tester, -400);
+      await settle(tester);
+    }
+    expect(position().$1, 1);
+    appdata.settings[90] = '0';
+    logic().restartView();
+    await settle(tester);
+    expect(position().$1, 1);
+    expect(find.byType(ChapterGap), findsNothing);
+    await close(tester);
+  });
+
+  for (final (mode, name, forward) in [
+    ('1', 'left to right', const Offset(-400, 0)),
+    ('2', 'right to left', const Offset(400, 0)),
+    ('3', 'top to bottom', const Offset(0, -700)),
+    ('5', 'two pages', const Offset(-400, 0)),
+    ('6', 'two pages reversed', const Offset(400, 0)),
+  ]) {
+    testWidgets('turning pages enters the next chapter: $name', (tester) async {
+      appdata.settings[9] = mode;
+      final twoPage = mode == '5' || mode == '6';
+      final data = comic([4, 5, 2]);
+      await open_(tester, data);
+      Future<void> turn(Offset offset) async {
+        await tester.fling(find.byType(PhotoViewGallery), offset, 1500);
+        for (int i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+        }
+      }
+
+      expect(position(), (1, 1));
+      for (int i = 0; i < (twoPage ? 1 : 3); i++) {
+        await turn(forward);
+      }
+      expect(position(), (1, twoPage ? 3 : 4));
+      await turn(forward);
+      expect(position(), (2, 1));
+      expect(galleryImage(data, 2, 1), findsWidgets);
+      expect(find.text('第2话'), findsOneWidget);
+      expect(saved(data).readEpisode, {1, 2});
+      expect((saved(data).ep, saved(data).page), (2, 1));
+      expect(data.requests, contains(2));
+
+      await turn(-forward);
+      expect(position(), (1, twoPage ? 3 : 4));
+      expect(galleryImage(data, 1, 4), findsWidgets);
+      expect((saved(data).ep, saved(data).page), (1, twoPage ? 3 : 4));
+      expect(data.requests.where((e) => e == 1), hasLength(1));
+
+      // to the end of the comic
+      await turn(forward);
+      for (int i = 0; i < (twoPage ? 3 : 5); i++) {
+        await turn(forward);
+      }
+      expect(position(), (3, 1));
+      if (!twoPage) await turn(forward);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.fling(find.byType(PhotoViewGallery), forward, 1500);
+      await tester.pump();
+      expect(find.text('已读完'), findsWidgets);
+      await settle(tester);
+      await settle(tester);
+      expect(position(), (3, twoPage ? 1 : 2));
+      expect(logic().isBetweenChapters, isFalse);
+      expect(logic().isFinished, isTrue);
+
+      // and before its beginning
+      logic().jumpToChapter(1);
+      await settle(tester);
+      await tester.fling(find.byType(PhotoViewGallery), -forward, 1500);
+      await settle(tester);
+      await settle(tester);
+      expect(position(), (1, 1));
+      expect(logic().isBetweenChapters, isFalse);
+      await close(tester);
+    });
+  }
+
+  testWidgets('a page waits for the next chapter', (tester) async {
+    appdata.settings[9] = '1';
+    final data = comic([2, 2]);
+    data.broken.add(2);
+    await open_(tester, data);
+    const forward = Offset(-400, 0);
+    final gallery = find.byType(PhotoViewGallery);
+    await tester.fling(gallery, forward, 1500);
+    await settle(tester);
+    await tester.fling(gallery, forward, 1500);
+    await settle(tester);
+    expect(find.textContaining('no connection'), findsOneWidget);
+    expect(position(), (1, 2));
+    expect(logic().isBetweenChapters, isTrue);
+    // back to the page before, not to the one before that
+    logic().jumpToLastPage();
+    await settle(tester);
+    expect(galleryImage(data, 1, 2), findsWidgets);
+    expect(logic().isBetweenChapters, isFalse);
+    logic().jumpToNextPage();
+    await settle(tester);
+    data.broken.clear();
+    final gate = data.gate = Completer();
+    await tester.tap(find.text('重试'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('no connection'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(position(), (1, 2));
+    gate.complete();
+    await settle(tester);
+    expect(position(), (2, 1));
+    expect(galleryImage(data, 2, 1), findsWidgets);
+    await close(tester);
+  });
+
+  testWidgets('without the setting pages turn as before', (tester) async {
+    appdata.settings[9] = '1';
+    appdata.settings[90] = '0';
+    final data = comic([2, 3]);
+    await open_(tester, data);
+    final gallery = find.byType(PhotoViewGallery);
+    for (int i = 0; i < 2; i++) {
+      await tester.fling(gallery, const Offset(-400, 0), 1500);
+      await settle(tester);
+    }
+    expect(position(), (2, 1));
+    await tester.fling(gallery, const Offset(400, 0), 1500);
+    await settle(tester);
+    expect(position(), (1, 1));
+    await close(tester);
+  });
+
+  testWidgets('a collected image keeps its chapter and page', (tester) async {
+    final data = comic([2, 2]);
+    await open_(tester, data);
+    // page 2 of the first chapter and page 1 of the second one are visible
+    await scroll(tester, 900);
+    expect(position(), (1, 2));
+    logic().tools = true;
+    logic().update();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    Future<void> collect(String chapter) async {
+      await tester.tap(find.byIcon(Icons.favorite_outline));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.descendant(
+          of: find.byType(SimpleDialog), matching: find.text(chapter)));
+      for (int i = 0; i < 6; i++) {
+        await tester
+            .runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+    }
+
+    await collect('第2话');
+    // The toast covers the button.
+    await tester.pump(const Duration(seconds: 3));
+    await collect('第1话');
+    final images = ImageFavoriteManager.getAll()
+        .where((e) => e.id == 'fake-${data.id}')
+        .toList();
+    expect({for (final e in images) (e.ep, e.page)}, {(2, 1), (1, 2)});
+    for (final image in images) {
+      expect(image.otherInfo['url'], '${data.id}/${image.ep}/${image.page}');
+      expect(
+          File('${App.dataPath}/images/${image.imagePath}').readAsStringSync(),
+          image.otherInfo['url']);
+    }
+    await close(tester);
+  });
+
+  testWidgets('enhanced images replace the page they belong to',
+      (tester) async {
+    final data = comic([3, 3]);
+    await open_(tester, data);
+    await scrollUntil(tester, () => logic().order == 2);
+    final page = ComicReadingPage(data, 0, 1);
+    StateController.remove<ComicReadingPageLogic>();
+    final first = logic().chapters[1]!, second = logic().chapters[2]!;
+    final bytes = Uint8List(1);
+    logic().hd.chapter = logic().chapters.epoch;
+    logic().hd.ready[second.start + 1] = bytes;
+    logic().hdEnabled = true;
+    expect(page.createImageProvider(logic(), second, 1), MemoryImage(bytes));
+    expect(page.createImageProvider(logic(), first, 1),
+        FakeImage('${data.id}/1/2'));
+    expect(page.createImageProvider(logic(), second, 0),
+        FakeImage('${data.id}/2/1'));
+    logic().hdEnabled = false;
+    logic().hd.reset();
+    await close(tester);
+  });
+}

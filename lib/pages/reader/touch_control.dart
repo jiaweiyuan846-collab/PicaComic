@@ -338,6 +338,7 @@ class TapController {
 
   static void _handleDoubleClick(Offset position) async {
     var logic = StateController.find<ComicReadingPageLogic>();
+    if (logic.isBetweenChapters) return;
     var controller = logic.photoViewController;
     double target;
     if (controller.scale == null || controller.getInitialScale?.call() == null) {
@@ -358,6 +359,7 @@ class TapController {
 
   static void _handleLongPressStart(Offset position){
     var logic = StateController.find<ComicReadingPageLogic>();
+    if (logic.isBetweenChapters) return;
     var controller = logic.photoViewController;
     if(controller.scale != controller.getInitialScale?.call() || controller.scale == null
         || controller.getInitialScale?.call() == null){
@@ -371,6 +373,7 @@ class TapController {
 
   static void _handleLongPressEnd(PointerUpEvent event){
     var logic = StateController.find<ComicReadingPageLogic>();
+    if (logic.isBetweenChapters) return;
     var controller = logic.photoViewController;
     if(controller.scale == controller.getInitialScale?.call() || controller.scale == null){
       return;
