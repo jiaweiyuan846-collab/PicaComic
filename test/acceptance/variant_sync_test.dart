@@ -26,6 +26,7 @@ import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/image_check.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -930,6 +931,35 @@ void main() {
       expect(manager.isExists('keep2'), isTrue);
       expect(manager.isExists('fromBackup'), isTrue);
       expect(manager.getDirectory('keep1'), isNot(manager.getDirectory('keep2')));
+    });
+
+    test('baseline: sanitizeFileName and findFreeName produce Windows-safe names scannable by scanVolume', () {
+      final name = findFreeName([libDir.path], sanitizeFileName('Normal Title'));
+      Directory('${libDir.path}/$name/1').createSync(recursive: true);
+      File('${libDir.path}/$name/1/0.png').writeAsBytesSync(_validPngA);
+      final vol = scanVolume(
+        libDir.path,
+        (id: 'n1', title: 'Normal Title', source: 'picacg', language: '未知', directory: name),
+        null,
+      );
+      expect(vol.complete, isTrue);
+    });
+
+    test('sanitizeFileName and findFreeName must strip trailing dots and post-truncation trailing spaces on Windows', () {
+      // 1. Trailing dots ("Story...") collapse onto "Story" on Windows and fail childPath().
+      final dotName = sanitizeFileName('Story...');
+      expect(dotName.endsWith('.'), isFalse,
+          reason: 'Windows strips trailing dots, causing "Story..." to collide with "Story" and break childPath');
+
+      // 2. Long name truncated at 255 bytes leaving a trailing space collides with trimmed name on Windows.
+      final longName = sanitizeFileName('${'a' * 254} b');
+      expect(longName.endsWith(' '), isFalse,
+          reason: 'truncation after trim() must not leave trailing spaces that Windows strips');
+
+      // 3. findFreeName must also avoid returning a trailing-dot name.
+      Directory('${libDir.path}/Story').createSync();
+      final freeName = findFreeName([libDir.path], 'Story...');
+      expect(freeName.endsWith('.'), isFalse);
     });
   });
 }
