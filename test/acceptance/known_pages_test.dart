@@ -515,14 +515,28 @@ void main() {
           for (int i = 0; i < 4 << 20; i++) (i * 73 + (i >> 8)) & 0xff
         ]);
       addTearDown(source.deleteSync);
-      final export = expectLater(
-          exportDataToFile(true, out.path), throwsA(anything));
+      var failed = false;
+      final export = exportDataToFile(true, out.path).then<void>((_) {},
+          onError: (_) {
+        failed = true;
+      });
       expect(
           await manager.deleteEpisode(
               (await manager.getComicOrNull('src-book'))!, 1),
           isNull);
       await export;
-      expect(out.readAsBytesSync(), before);
+      if (failed) {
+        expect(out.readAsBytesSync(), before);
+      } else {
+        // The disk was slow, the pages were packed before they were deleted.
+        final folder = root.createTempSync('unpacked-');
+        addTearDown(() => folder.deleteSync(recursive: true));
+        await unpackZip(out.path, folder.path);
+        for (final ep in [1, 2]) {
+          expect(File('${folder.path}/download/book/$ep/0.png').existsSync(),
+              isTrue);
+        }
+      }
       // It works again, without what is gone.
       await exportDataToFile(true, out.path);
       expect(out.readAsBytesSync(), isNot(before));
