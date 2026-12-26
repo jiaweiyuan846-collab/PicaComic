@@ -214,6 +214,8 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
             title: Text("自动翻页时间间隔".tl),
           ),
+          if (logic.readingMethod == ReadingMethod.topToBottomContinuously)
+            const AutoScrollSpeedSetting(),
           if (App.isAndroid)
             ListTile(
               leading: const Icon(Icons.screenshot_outlined),
@@ -446,6 +448,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     var logic = StateController.find<ComicReadingPageLogic>();
     logic.tools = false;
     logic.showSettings = false;
+    logic.autoScrolling = false;
     logic.index = 1;
     logic.restartView();
   }

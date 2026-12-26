@@ -62,6 +62,8 @@ part 'reading_chapters.dart';
 
 part 'tool_bar.dart';
 
+part 'auto_scroll.dart';
+
 part 'reading_type.dart';
 
 part 'reading_settings.dart';
@@ -377,6 +379,11 @@ class ComicReadingPage extends StatelessWidget {
 
                     //顶部工具栏
                     buildTopToolBar(logic, context),
+
+                    if (logic.autoScrolling &&
+                        logic.readingMethod ==
+                            ReadingMethod.topToBottomContinuously)
+                      const AutoScrollBar(),
                   ],
                 ),
               );

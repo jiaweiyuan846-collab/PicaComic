@@ -18,6 +18,9 @@ extension ToolBar on ComicReadingPage {
             text = "P${logic.index}";
           }
 
+          final isContinuous = logic.readingMethod ==
+              ReadingMethod.topToBottomContinuously;
+
           Widget child = SizedBox(
             height: 105 + MediaQuery.of(context).padding.bottom,
             child: Column(
@@ -189,6 +192,19 @@ extension ToolBar on ComicReadingPage {
                         },
                       ),
                     ),
+                    if (isContinuous)
+                      Tooltip(
+                        message: "自动滚动".tl,
+                        child: IconButton(
+                          icon: Icon(
+                            Icons.keyboard_double_arrow_down,
+                            color: logic.autoScrolling
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                          ),
+                          onPressed: logic.toggleAutoScroll,
+                        ),
+                      ),
                     if (showEps)
                       Tooltip(
                         message: "章节".tl,
@@ -219,6 +235,18 @@ extension ToolBar on ComicReadingPage {
               ],
             ),
           );
+
+          if (isContinuous) {
+            // 多一个按钮, 收窄后在手机上仍能放下
+            child = IconButtonTheme(
+              data: const IconButtonThemeData(
+                style: ButtonStyle(
+                  visualDensity: VisualDensity(horizontal: -2),
+                ),
+              ),
+              child: child,
+            );
+          }
 
           child = Material(
             borderRadius: const BorderRadius.only(

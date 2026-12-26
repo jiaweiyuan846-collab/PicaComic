@@ -11,7 +11,8 @@
 - `RG` = `test/acceptance/reader_progress_rules_test.dart`（进度与已读规则矩阵，60 条：51 通过 / 9 失败）
 - `IN` = `test/acceptance/reader_inputs_test.dart`（输入入口矩阵，26 条：25 通过 / 1 失败）
 - `MS` = `test/acceptance/reader_media_series_test.dart`（收藏保存分享/合并系列/无章节，18 条：16 通过 / 2 失败）
-- `AS` = `test/next/auto_scroll.dart`（第二批「匀速自动滚动」，9 条：0 通过 / 9 失败，未以 `_test.dart` 结尾）
+- `AS` = `test/next/auto_scroll_test.dart`（第二批「匀速自动滚动」，9 条：8 通过 / 1 失败，失败的一条是题里的时间算错了，见第 3 节）
+- `AT` = `test/acceptance/reader_auto_scroll_test.dart`（自动滚动的补充用例，16 条：全部通过）
 - `NB` = `test/next/next_book_page.dart`（第二批「看完一本后的接着看页」，20 条：0 通过 / 20 失败，未以 `_test.dart` 结尾）
 
 ---
@@ -70,7 +71,7 @@
 
 ## 3. 第二批「匀速自动滚动」约定与验收题
 
-测试文件：`test/next/auto_scroll.dart`（暂不以 `_test.dart` 结尾，功能开工时改名为 `auto_scroll_test.dart`）。
+测试文件：`test/next/auto_scroll_test.dart`，补充用例在 `test/acceptance/reader_auto_scroll_test.dart`。实现在 `lib/pages/reader/auto_scroll.dart`。
 
 ### 给实现方的界面与设置约定
 
@@ -82,9 +83,16 @@
 | 速度显示单位 | `px/s` | `ListTile.trailing` 显示如 `120px/s` 或 `120 px/s` |
 | 连续模式点屏翻页 | 滚动 `75% ~ 98%` 屏高 | 替换写死的 `600px`，推荐 `viewportHeight * 0.85`~`0.90`，保留少量上下文重叠 |
 
-### 用例清单（当前全部因功能未实现而失败：0 通过 / 9 失败）
+### 实现时补充的约定
 
-| 场景 | 用例名 (`test/next/auto_scroll.dart`) | 校验要点 |
+- 开始后收起工具栏，右下角的小条显示速度，可以调慢、调快和停止。等图时显示「等待加载」，图或下一章失败时显示「重试」。
+- 工具栏、设置、章节列表或弹窗打开时原地等待，关掉后接着滚。按住超过 0.3 秒再松开不算点按，不会翻页或打开工具栏，也不触发长按缩放。
+- 停在章末等待下一章时，本章最后一页已完整显示，进度记到这一页。
+- `滚动时退出` 一条仍失败：题里以 `300px/s` 滚 `1.5s`，约 `465px`，而第 1 页高 `700px`，到不了第 2 页。只有工具栏在开始后仍开着、边滚边等题目去关时才够得着，与「滚动中工具栏收起来」相反。同样的检查加长时间后在 `AT` 的 `leaving while it scrolls keeps the page of that moment` 中通过。
+
+### 用例清单（8 通过 / 1 失败）
+
+| 场景 | 用例名 (`test/next/auto_scroll_test.dart`) | 校验要点 |
 | --- | --- | --- |
 | 点屏滚将近一屏 | `tap screen in continuous mode scrolls nearly one viewport height` | 900px / 600px 两种屏高下，点下区滚动在 `75%~98%` 屏高内，点上区回顶 |
 | 匀速滚动 + 接下一章 | `smooth auto-scroll advances steadily and chains into next chapter` | 帧间平滑推进（非跳步）、按 `px/s` 速度前进、跨进第 2 章、末章末页自动停并落库 `(0,0)` |
