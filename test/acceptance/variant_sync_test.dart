@@ -360,5 +360,45 @@ void main() {
       expect(isWholeImage(cover.readAsBytesSync()), isTrue);
       manager.downloading.clear();
     });
+
+    test('baseline: runningExportComic exports a complete comic to zip', () async {
+      Directory('${libDir.path}/expOk/1').createSync(recursive: true);
+      File('${libDir.path}/expOk/1/0.png').writeAsBytesSync(_validPngA);
+      File('${libDir.path}/expOk/cover.jpg').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'expOk',
+        title: 'ExpOk',
+        directory: 'expOk',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final ok = await runningExportComic(
+        ExportComicData('expOk', libDir.path, 'ExpOk', ['Ep 1'], 'expOk'),
+      );
+      expect(ok, isTrue);
+      expect(File('${libDir.path}/ExpOk.zip').existsSync(), isTrue);
+    });
+
+    test('runningExportComic must fail when the comic folder has no pages or has a 0-byte page', () async {
+      Directory('${libDir.path}/expBroken/1').createSync(recursive: true);
+      // 0-byte page in the chapter directory.
+      File('${libDir.path}/expBroken/1/0.png').writeAsBytesSync(const []);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'expBroken',
+        title: 'ExpBroken',
+        directory: 'expBroken',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final ok = await runningExportComic(
+        ExportComicData('expBroken', libDir.path, 'ExpBroken', ['Ep 1'], 'expBroken'),
+      );
+      expect(ok, isFalse,
+          reason: 'exporting a comic with a 0-byte/damaged page must not report success');
+    });
   });
 }
