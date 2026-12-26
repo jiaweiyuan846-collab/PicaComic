@@ -1,6 +1,7 @@
 library pica_reader;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
 import '../../hd/client.dart';
