@@ -676,6 +676,10 @@ class ComicReadingPage extends StatelessWidget {
     if (!readingData.hasEp) return null;
     // 位置留给[AutoScrollBar], 停下后再出现. 返回null时, 旧按钮在消失的动画中仍会挡住点按
     if (logic.autoScrolling) return const SizedBox();
+    // 连点停止时, 多余的点按也不能翻页
+    if (logic._justStopped) {
+      return const AbsorbPointer(child: SizedBox.square(dimension: 56));
+    }
     switch (logic.showFloatingButtonValue) {
       case -1:
         return FloatingActionButton(

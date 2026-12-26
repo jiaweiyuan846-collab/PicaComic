@@ -150,7 +150,7 @@ void main() {
 
     // Stopped by hand.
     await tester.tap(find.byTooltip('停止自动滚动'));
-    await h.settle(tester);
+    await run(tester, 1100);
     expect(button, findsOneWidget);
 
     // Stopped by the end of the chapter.
@@ -160,11 +160,56 @@ void main() {
     await start(tester);
     await runUntilStill(tester);
     expect(h.logic().autoScrolling, isFalse);
+    await run(tester, 1100);
     await tester.tap(button);
     await h.settle(tester);
     expect(h.logic().order, 2);
     await h.close(tester);
   });
+
+  for (final autoNext in ['0', '1']) {
+    testWidgets('a double tap on stop stays in the chapter, auto next $autoNext',
+        (tester) async {
+      appdata.settings[90] = autoNext;
+      final button = find.byIcon(Icons.arrow_forward_ios).hitTestable();
+      final d = h.createComic([3, 3]);
+      if (autoNext == '0') FakeImage.hold('${d.id}/1/3');
+      await h.open(tester, d);
+      // Waiting at the end, where the button for the next chapter belongs.
+      if (autoNext == '0') await h.scroll(tester, 5000);
+      await h.settle(tester);
+      await start(tester);
+      await run(tester, 300);
+
+      final stop = tester.getCenter(find.byTooltip('停止自动滚动'));
+      await tester.tapAt(stop);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(h.logic().autoScrolling, isFalse);
+      final stoppedAt = offset();
+      for (int i = 0; i < 3; i++) {
+        await tester.tapAt(stop);
+        await run(tester, 150);
+      }
+      expect(h.logic().order, 1);
+      expect(offset(), stoppedAt, reason: '多余的点按也不能翻页');
+      expect(h.logic().tools, isFalse);
+      expect(button, findsNothing);
+
+      await run(tester, 700);
+      if (autoNext == '0') {
+        expect(button, findsOneWidget);
+        await tester.tapAt(stop);
+        await h.settle(tester);
+        expect(h.logic().order, 2);
+      } else {
+        expect(button, findsNothing);
+        await tester.tapAt(stop);
+        await run(tester, 300);
+        expect(offset(), greaterThan(stoppedAt), reason: '之后点按照常翻页');
+      }
+      await h.close(tester);
+    });
+  }
 
   for (final setting in ['0', '1']) {
     testWidgets('the screen stays on while reading by itself, setting $setting',

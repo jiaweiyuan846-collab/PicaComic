@@ -39,6 +39,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   void close() {
     runningAutoPageTurning = false;
     autoScrolling = false;
+    _justStoppedTimer?.cancel();
     _cancelNextBookTimer();
     nextBook.close();
     closeHd();
@@ -999,9 +1000,18 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     update();
   }
 
+  /// 自动滚动刚停下, 换章按钮稍后才出现在停止按钮的位置, 以免连点停止时换章
+  bool get _justStopped => _justStoppedTimer?.isActive ?? false;
+
+  Timer? _justStoppedTimer;
+
   /// 停止自动翻页和自动滚动
   void stopAutoReading() {
     if (!runningAutoPageTurning && !autoScrolling) return;
+    if (autoScrolling) {
+      _justStoppedTimer?.cancel();
+      _justStoppedTimer = Timer(const Duration(seconds: 1), update);
+    }
     runningAutoPageTurning = false;
     autoScrolling = false;
     update();

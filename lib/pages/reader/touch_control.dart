@@ -67,7 +67,8 @@ class ScrollManager {
             logic.scrollController.position.maxScrollExtent &&
         controller.scale == 1 &&
         logic.showFloatingButtonValue == 1 &&
-        !logic.autoScrolling) {
+        !logic.autoScrolling &&
+        !logic._justStopped) {
       logic.fABValue -= value.dy / 3;
       logic.update(["FAB"]);
       return;
