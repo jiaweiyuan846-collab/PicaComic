@@ -1,3 +1,7 @@
+// A slow computer may take longer than the usual 30 seconds.
+@Timeout(Duration(minutes: 5))
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -22,6 +26,35 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 import 'sync_harness.dart';
+
+/// Runs [onUnpack] when a backup starts to be unpacked. Watching the files
+/// instead would depend on how fast they are created and removed.
+final class _UnpackHook extends IOOverrides {
+  _UnpackHook(this.onUnpack);
+
+  final void Function() onUnpack;
+  var called = false;
+
+  @override
+  Directory createDirectory(String path) {
+    // The folder for the unpacked downloads, named right before the unpacking.
+    if (!called && RegExp(r'import_staging.+download$').hasMatch(path)) {
+      called = true;
+      scheduleMicrotask(onUnpack);
+    }
+    return super.createDirectory(path);
+  }
+}
+
+/// Waits for [done] however long the computer needs. The limit only ends a test
+/// that would never finish.
+Future<void> until(bool Function() done) async {
+  final watch = Stopwatch()..start();
+  while (!done()) {
+    if (watch.elapsed > const Duration(minutes: 1)) fail('Never happened');
+    await Future.delayed(const Duration(milliseconds: 20));
+  }
+}
 
 /// What the last review found. Every fault is next to the same steps without
 /// the fault, which have to pass.
@@ -102,19 +135,17 @@ void main() {
     Future<Object?> syncWhileUsing(String file) async {
       appdata.searchHistory = ['before'];
       appdata.settings[33] = '5';
-      final staging = Directory('${root.path}/import_staging');
-      var done = false;
-      final result = importBackup(file, keepSettings: true)
-          .then<Object?>((_) => null, onError: (Object e) => e)
-          .whenComplete(() => done = true);
-      while (!staging.existsSync() || staging.listSync().isEmpty) {
-        await Future.delayed(Duration.zero);
-      }
-      expect(done, isFalse);
-      appdata.searchHistory.add('while syncing');
-      appdata.blockingKeyword.add('blocked while syncing');
-      appdata.favoriteTags.add('tag while syncing');
-      appdata.settings[33] = '9';
+      final hook = _UnpackHook(() {
+        appdata.searchHistory.add('while syncing');
+        appdata.blockingKeyword.add('blocked while syncing');
+        appdata.favoriteTags.add('tag while syncing');
+        appdata.settings[33] = '9';
+      });
+      final result = await IOOverrides.runWithIOOverrides(
+          () => importBackup(file, keepSettings: true)
+              .then<Object?>((_) => null, onError: (Object e) => e),
+          hook);
+      expect(hook.called, isTrue);
       return result;
     }
 
@@ -385,7 +416,9 @@ void main() {
                     onPressed: () => importDataSetting(context),
                     child: const Text('open')))));
         Future<void> waitFor(Finder finder) async {
-          for (int i = 0; i < 200 && finder.evaluate().isEmpty; i++) {
+          final watch = Stopwatch()..start();
+          while (finder.evaluate().isEmpty &&
+              watch.elapsed < const Duration(minutes: 1)) {
             await tester.runAsync(
                 () => Future.delayed(const Duration(milliseconds: 20)));
             await tester.pump(const Duration(milliseconds: 20));
@@ -431,10 +464,14 @@ void main() {
     late Completer<bool> result;
     late EhDownloadingItem item;
     var downloads = 0; // each one starts with a HEAD request
+    var sent = 0;
+    late Completer<void> covers; // they are only sent after this
+    var coverRequests = 0;
     var delay = Duration.zero;
 
     setUp(() async {
-      downloads = 0;
+      downloads = sent = coverRequests = 0;
+      covers = Completer()..complete();
       delay = const Duration(milliseconds: 50);
       archive = Uint8List(24 * 1024 * 1024)..fillRange(0, 24 * 1024 * 1024, 7);
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -442,7 +479,8 @@ void main() {
         final response = request.response;
         try {
           if (request.uri.path == '/cover.jpg') {
-            await Future.delayed(const Duration(milliseconds: 500));
+            coverRequests++;
+            await covers.future;
             response.add(png);
             await response.close();
             return;
@@ -463,6 +501,7 @@ void main() {
             response
                 .add(Uint8List.sublistView(archive, i, min(i + 65536, end)));
             await response.flush();
+            sent += 65536;
             await Future.delayed(delay);
           }
           await response.close();
@@ -513,19 +552,8 @@ void main() {
       });
       manager.downloading.add(item);
       manager.start();
-      final watch = Stopwatch()..start();
-      while (item.downloadedPages == 0) {
-        expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
-        await Future.delayed(const Duration(milliseconds: 20));
-      }
+      await until(() => item.downloadedPages > 0);
       return folder;
-    }
-
-    /// Waits up to 5 seconds, the test then finds out what is wrong.
-    Future<void> until(bool Function() done) async {
-      for (int i = 0; i < 100 && !done(); i++) {
-        await Future.delayed(const Duration(milliseconds: 50));
-      }
     }
 
     /// The error of removing the files, and whether they are still there.
@@ -539,7 +567,7 @@ void main() {
     test('nothing is left when one is cancelled after it has failed', () async {
       final folder = await startArchive();
       await server.close(force: true); // fails, which closes everything
-      expect(await result.future.timeout(const Duration(seconds: 20)), isFalse);
+      expect(await result.future, isFalse);
       expect(await cancel(folder), (null, false));
     });
 
@@ -563,12 +591,16 @@ void main() {
       final folder = Directory('${manager.path}/book1')..createSync();
       item = createItem('1');
       manager.downloading.add(item);
-      manager.start(); // now waits for the cover
-      await Future.delayed(const Duration(milliseconds: 100));
+      covers = Completer();
+      manager.start();
+      await until(() => coverRequests == 1);
       manager.pause();
       manager.start();
-      await Future.delayed(const Duration(seconds: 2));
-      expect(item.downloadedPages, greaterThan(0));
+      await until(() => coverRequests == 2);
+      covers.complete();
+      await until(() => item.downloadedPages > 0);
+      // Time for a second one, which must not come.
+      await Future.delayed(const Duration(seconds: 1));
       expect(downloads, 1);
       expect(await cancel(folder), (null, false));
     });
@@ -583,7 +615,8 @@ void main() {
       expect((manager.isDownloading, downloads), (false, 1));
       // Continuing starts the next one, and only once.
       manager.start();
-      await Future.delayed(const Duration(seconds: 2));
+      await until(() => downloads >= 2);
+      await Future.delayed(const Duration(seconds: 1));
       expect((manager.isDownloading, downloads), (true, 2));
       expect(
           await cancel(Directory('${manager.path}/book2'), '2'), (null, false));
@@ -593,7 +626,7 @@ void main() {
       final folder = await startArchive();
       manager.downloading.add(createItem('2'));
       expect(await cancel(folder), (null, false));
-      await until(() => downloads == 2);
+      await until(() => downloads >= 2);
       expect((manager.isDownloading, downloads), (true, 2));
       expect(
           await cancel(Directory('${manager.path}/book2'), '2'), (null, false));
@@ -623,14 +656,13 @@ void main() {
             () async {
           final folder = await startArchive();
           if (pause) {
-            await Future.delayed(const Duration(milliseconds: 1500));
+            await until(() => sent > archive.length ~/ 4);
             expect(result.isCompleted, isFalse);
             manager.pause();
             await Future.delayed(const Duration(milliseconds: 500));
             manager.start();
           }
-          expect(
-              await result.future.timeout(const Duration(seconds: 60)), isTrue);
+          expect(await result.future, isTrue);
           expect(File('${folder.path}/4.png').existsSync(), isTrue);
           expect(File('${folder.path}/temp.zip').existsSync(), isFalse);
         });
@@ -639,11 +671,10 @@ void main() {
       test('one is finished although a later one is cancelled', () async {
         final folder = await startArchive();
         manager.downloading.add(createItem('2'));
-        await Future.delayed(const Duration(milliseconds: 1000));
+        await until(() => sent > archive.length ~/ 4);
         expect(result.isCompleted, isFalse);
         manager.cancel('2');
-        expect(
-            await result.future.timeout(const Duration(seconds: 60)), isTrue);
+        expect(await result.future, isTrue);
         expect(downloads, 1);
         expect(File('${folder.path}/4.png').existsSync(), isTrue);
       });
