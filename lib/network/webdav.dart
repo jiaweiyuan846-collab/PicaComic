@@ -291,6 +291,7 @@ class WebdavBackups {
         } catch (e) {
           Log.error('Sync', 'Could not merge a backup (${e.runtimeType})');
           failed = true;
+          if (restore) break;
           if (newest == null) usedOlder = true;
           continue;
         }
@@ -301,7 +302,7 @@ class WebdavBackups {
     state.seen.removeWhere((name, _) => !names.contains(name));
     state.deferred.removeWhere((name, _) => !names.contains(name));
     state.save();
-    if (failed && !(restore && newest != null)) return PullResult.failed;
+    if (failed) return PullResult.failed;
     return damaged && newest == null ? PullResult.damaged : PullResult.ok;
   }
 
@@ -450,9 +451,50 @@ class Webdav {
       ..save();
   }
 
-  static List<String>? _parse(String config) {
+  static bool _isUnconfigured(String config) {
+    if (config.isEmpty) return true;
     final configs = config.split(';');
-    return configs.length != 4 || configs.first.isEmpty ? null : configs;
+    return configs.length == 4 && configs.first.trim().isEmpty;
+  }
+
+  static String? _validateConfig(String config) {
+    final configs = config.split(';');
+    if (configs.length > 4) {
+      return "WebDAV 配置无效: 地址、用户名、密码和路径不能包含分号 (;)".tl;
+    }
+    if (configs.length < 4) {
+      return "WebDAV 配置格式无效".tl;
+    }
+    final url = configs.first.trim();
+    if (url.isEmpty) {
+      return "WebDAV 地址不能为空".tl;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return "WebDAV 地址格式无效, 请以 http:// 或 https:// 开头".tl;
+    }
+    return null;
+  }
+
+  /// Validate WebDAV form fields before saving or syncing.
+  static String? validateFields(
+      String url, String username, String password, String path) {
+    if (url.contains(';') ||
+        username.contains(';') ||
+        password.contains(';') ||
+        path.contains(';')) {
+      return "WebDAV 配置无效: 地址、用户名、密码和路径不能包含分号 (;)".tl;
+    }
+    return _validateConfig('${url.trim()};$username;$password;$path');
+  }
+
+  static List<String>? _parse(String config) {
+    if (_validateConfig(config) != null) return null;
+    final configs = config.split(';');
+    configs[0] = configs[0].trim();
+    return configs;
   }
 
   static bool get enabled => _parse(appdata.settings[45]) != null;
@@ -488,8 +530,17 @@ class Webdav {
 
   static Future<bool> _run(String? config, bool upload,
       {bool older = false}) async {
-    final configs = _parse(config ?? appdata.settings[45]);
-    if (configs == null) return true;
+    final raw = config ?? appdata.settings[45];
+    if (config == null && _isUnconfigured(raw)) {
+      problem = null;
+      return true;
+    }
+    final validationError = _validateConfig(raw);
+    if (validationError != null) {
+      problem = validationError;
+      return false;
+    }
+    final configs = _parse(raw)!;
     String? issue;
     _notices.clear();
     try {
@@ -598,7 +649,10 @@ class Webdav {
   /// it, new backups of other devices are merged first.
   static Future<bool> uploadData([String? config]) {
     if (config != null) return exclusive(() => _run(config, true));
-    if (_parse(appdata.settings[45]) == null) return Future.value(true);
+    if (_isUnconfigured(appdata.settings[45])) return Future.value(true);
+    if (_validateConfig(appdata.settings[45]) != null) {
+      return exclusive(() => _run(null, true));
+    }
     _setPending(true);
     // Coalesce automatic uploads while one runs.
     return _queuedUpload ??= exclusive(() {
@@ -617,7 +671,7 @@ class Webdav {
       exclusive(() => _run(null, false, older: true));
 
   static void syncData({bool manual = false}) async {
-    if (_syncing || _parse(appdata.settings[45]) == null) return;
+    if (_syncing || _isUnconfigured(appdata.settings[45])) return;
     _syncing = true;
     // Report a problem once, later attempts stay silent until one succeeds.
     final show = manual || !_reportedFailure;
@@ -631,7 +685,9 @@ class Webdav {
           )
         : null;
     var res = await downloadData();
-    for (int i = 1; !res && !_onlyDamaged && i < 3; i++) {
+    for (int i = 1;
+        !res && !_onlyDamaged && _parse(appdata.settings[45]) != null && i < 3;
+        i++) {
       await Future.delayed(Duration(seconds: i));
       res = await downloadData();
     }

@@ -623,9 +623,13 @@ class ImageManager {
     }
   }
 
+  static String customImageKey(
+          String sourceKey, String comicId, String epId, String url) =>
+      jsonEncode([sourceKey, comicId, epId, url]);
+
   Stream<DownloadProgress> getCustomImage(
       String url, String comicId, String epId, String sourceKey) async* {
-    var cacheKey = "$sourceKey$comicId$epId$url";
+    var cacheKey = customImageKey(sourceKey, comicId, epId, url);
     await wait(cacheKey);
     loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
 

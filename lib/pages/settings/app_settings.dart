@@ -533,7 +533,11 @@ void clearUserData(BuildContext context) {
 
 void exportDataSetting(BuildContext context) {
   void export(bool includeDownloads) async {
-    var dialog = showLoadingDialog(context, allowCancel: false);
+    var dialog = showLoadingDialog(
+      context,
+      allowCancel: false,
+      barrierDismissible: false,
+    );
     var res = await runExportData(includeDownloads);
     if (context.mounted) {
       dialog.close();
@@ -605,7 +609,11 @@ void importDataSetting(BuildContext context) {
               TextButton(
                   onPressed: () {
                     App.globalBack();
-                    var dialog = showLoadingDialog(context, allowCancel: false);
+                    var dialog = showLoadingDialog(
+                      context,
+                      allowCancel: false,
+                      barrierDismissible: false,
+                    );
                     importData(null, false, _askToSkipComics).then((v) {
                       dialog.close();
                       final title = v ? "成功导入".tl : "导入失败".tl;
@@ -624,7 +632,8 @@ void importDataSetting(BuildContext context) {
 void syncDataSettings(BuildContext context) {
   var configs = ["", "", "", ""];
   if (appdata.settings[45] != "") {
-    configs = appdata.settings[45].split(';');
+    final parts = appdata.settings[45].split(';');
+    if (parts.length == 4) configs = parts;
   }
   String url = configs[0];
   String username = configs[1];
@@ -703,23 +712,34 @@ void syncDataSettings(BuildContext context) {
             child: FilledButton(
               child: Text("提交".tl),
               onPressed: () async {
-                if (url.isEmpty) {
-                  appdata.settings[45] = "$url;$username;$pwd;$path";
-                  appdata.updateSettings();
+                final trimmedUrl = url.trim();
+                if (trimmedUrl.isEmpty) {
+                  appdata.settings[45] = [username, pwd, path]
+                          .any((e) => e.contains(';'))
+                      ? ""
+                      : ";$username;$pwd;$path";
+                  await appdata.updateSettings(false);
                   App.globalBack();
                   return;
                 }
+                final invalid =
+                    Webdav.validateFields(trimmedUrl, username, pwd, path);
+                if (invalid != null) {
+                  showToast(message: invalid);
+                  return;
+                }
+                final config = "$trimmedUrl;$username;$pwd;$path";
                 var dialog = showLoadingDialog(context,
                     allowCancel: false, barrierDismissible: false);
                 var res = value == 0
-                    ? await Webdav.uploadData("$url;$username;$pwd;$path")
-                    : await Webdav.downloadData("$url;$username;$pwd;$path");
+                    ? await Webdav.uploadData(config)
+                    : await Webdav.downloadData(config);
                 final problem = Webdav.problem;
                 if (!res) {
                   dialog.close();
                   showToast(message: problem ?? "Failed to sync data");
                 } else {
-                  appdata.settings[45] = "$url;$username;$pwd;$path";
+                  appdata.settings[45] = config;
                   await appdata.updateSettings(false);
                   dialog.close();
                   App.globalBack();

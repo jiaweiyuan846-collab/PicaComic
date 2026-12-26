@@ -10,7 +10,8 @@ class RecycleBin {
   final String root;
   final String Function(String) sanitize;
   final bool Function() busy;
-  RecycleBin(this.db, this.root, this.sanitize, this.busy);
+  final ExpectedLayout? Function(String id, String json)? expectedOf;
+  RecycleBin(this.db, this.root, this.sanitize, this.busy, [this.expectedOf]);
   static const _columns = 'id,title,subtitle,time,directory,size,json';
   bool get exists => db
       .select(
@@ -26,11 +27,25 @@ class RecycleBin {
     if (busy()) throw StateError('请等待下载结束，或重新打开查重页');
   }
 
+  String _dirKey(String name) {
+    var key = sanitize(name);
+    if (Platform.isWindows) {
+      key = key.replaceFirst(RegExp(r'[.\s]+$'), '');
+    }
+    return key.toLowerCase();
+  }
+
   void _verify(Volume v) {
-    final rows = db.select('SELECT id,directory FROM download').where((r) =>
-        sanitize(r['directory']).toLowerCase() == v.directory.toLowerCase());
+    final rows = db.select('SELECT id,directory,json FROM download').where((r) =>
+        _dirKey(r['directory'] as String) == _dirKey(v.directory));
     if (!v.complete || rows.length != 1 || rows.single['id'] != v.id) {
       throw StateError('下载记录变化或目录共用，请重新扫描');
+    }
+    if (expectedOf != null) {
+      final layout = expectedOf!(v.id, rows.single['json'] as String);
+      if (layout != null && !volumeMatchesExpected(v, layout)) {
+        throw StateError('下载记录变化或目录共用，请重新扫描');
+      }
     }
     final dir = childPath(root, v.directory);
     for (final p in v.pages) {
@@ -123,9 +138,21 @@ class RecycleBin {
         'SELECT * FROM library_bin WHERE token=? AND pending=0',
         [token]).single;
     final keeper = db.select(
-        'SELECT directory FROM download WHERE id=?', [row['keeper']]).single;
+        'SELECT directory,json FROM download WHERE id=?',
+        [row['keeper']]).single;
     final name = sanitize(keeper['directory']);
-    final checked = await _checkFiles(root, token, row['keeper'], name);
+    final keepExpected =
+        expectedOf?.call(row['keeper'] as String, keeper['json'] as String);
+    final recycledExpected =
+        expectedOf?.call(row['id'] as String, row['json'] as String);
+    final checked = await _checkFiles(
+      root,
+      token,
+      row['keeper'],
+      name,
+      keepExpected: keepExpected,
+      recycledExpected: recycledExpected,
+    );
     if (!active()) return;
     _guard();
     if (!checked.identical ||
@@ -185,7 +212,7 @@ class RecycleBin {
         !_missing(target) ||
         db.select('SELECT id,directory FROM download').any((r) =>
             r['id'] == row['id'] ||
-            sanitize(r['directory']).toLowerCase() == name.toLowerCase()) ||
+            _dirKey(r['directory'] as String) == _dirKey(name)) ||
         FileSystemEntity.typeSync(path, followLinks: false) !=
             FileSystemEntityType.directory) {
       throw StateError('文件缺失或原位置已占用，无法覆盖');
@@ -207,13 +234,15 @@ class RecycleBin {
 }
 
 Future<Comparison> _checkFiles(
-        String root, int token, String keeper, String name) =>
+        String root, int token, String keeper, String name,
+        {ExpectedLayout? keepExpected, ExpectedLayout? recycledExpected}) =>
     Isolate.run(() {
       BookInput input(String id, String directory) =>
           (id: id, title: '', source: '', language: '未知', directory: directory);
-      final keep = scanVolume(root, input(keeper, name), null);
+      final keep =
+          scanVolume(root, input(keeper, name), null, expected: keepExpected);
       final recycled = scanVolume(
           root, input('bin', '.pica-recycle-$token'), null,
-          recycled: token);
+          recycled: token, expected: recycledExpected);
       return compare(keep, recycled);
     });

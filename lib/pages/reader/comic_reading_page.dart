@@ -1,6 +1,7 @@
 library pica_reader;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
 import '../../hd/client.dart';
@@ -200,8 +201,11 @@ class ComicReadingPage extends StatelessWidget {
     history.page = seen.page;
     history.maxPage = seen.length;
     history.readEpisode.add(ep);
-    if (seen.isLast && data.isLastChapter(ep)) history.finished = true;
-    if (seen.order == readingData.eps!.length && seen.isLast) {
+    final isVolumeLastEp = data.isLastChapter(ep);
+    if (seen.isLast && isVolumeLastEp) history.finished = true;
+    if (seen.order == readingData.eps!.length &&
+        seen.isLast &&
+        isVolumeLastEp) {
       history.ep = 0;
       history.page = 0;
     }

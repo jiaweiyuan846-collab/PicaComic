@@ -587,13 +587,14 @@ class HistoryManager {
     _db.execute("BEGIN IMMEDIATE;");
     try {
       final latest = findSync(history.target);
+      _ensureClock();
+      // Also later than all other comics, a series continues with the latest.
+      final tick = max(Webdav.now(time), _tickOf('')! + 1);
+      history.time = DateTime.fromMillisecondsSinceEpoch(tick);
       if (latest != null) {
-        _ensureClock();
         history.readEpisode = {...latest.readEpisode, ...history.readEpisode};
         // A sync can know it from another device since [history] was loaded.
         if (latest.finished == true) history.finished = true;
-        // Also later than all other comics, a series continues with the latest.
-        final tick = max(Webdav.now(time), _tickOf('')! + 1);
         _db.execute("""
           update history
           set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?, finished = ?
@@ -607,10 +608,16 @@ class HistoryManager {
           _finishedValue(history),
           history.target
         ]);
-        // Nothing was shown without a chapter.
-        if (history.readEpisode.isNotEmpty) _stamp(history.target, tick);
+      } else {
+        _db.execute("""
+          insert or replace into history (${_columns.join(', ')})
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, toRow(history));
       }
+      // Nothing was shown without a chapter.
+      if (history.readEpisode.isNotEmpty) _stamp(history.target, tick);
       _db.execute("COMMIT;");
+      _cachedHistory?[history.target] = true;
     } catch (_) {
       _db.execute("ROLLBACK;");
       rethrow;
