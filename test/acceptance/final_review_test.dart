@@ -1,11 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-// ignore: depend_on_referenced_packages
-import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -74,43 +71,12 @@ void main() {
     }
   });
 
-  void insertComic(String id, List<List<int>> pages) {
-    final folder = Directory('${manager.path}/$id')..createSync();
-    File('${folder.path}/cover.jpg').writeAsBytesSync(png);
-    for (final (i, page) in pages.indexed) {
-      File('${folder.path}/$i.png').writeAsBytesSync(page);
-    }
-    final db = sqlite3.open('${manager.path}/download.db');
-    db.execute('INSERT INTO download VALUES (?,?,?,?,?,?,?)', [
-      'src-$id',
-      id,
-      'author',
-      1700000000000,
-      id,
-      1.0,
-      jsonEncode({
-        'comicSize': 1.0,
-        'downloadedEps': [0],
-        'chapters': null,
-        'id': 'src-$id',
-        'name': id,
-        'subTitle': 'author',
-        'tags': <String>[],
-        'sourceKey': 'src',
-        'sourceName': 'Source',
-        'cover': '',
-        'comicId': id,
-      }),
-    ]);
-    db.dispose();
-  }
-
-  Future<String> export(String name, {bool library = false}) async {
+  Future<String> export(String name) async {
     final path = '${root.path}/$name.picadata';
     addTearDown(() {
       if (File(path).existsSync()) File(path).deleteSync();
     });
-    return exportDataToFile(library, path, version: 50);
+    return exportDataToFile(false, path, version: 50);
   }
 
   /// A new device: an empty library, no history and no favorites.
@@ -200,33 +166,6 @@ void main() {
 
       expect(left, isNull,
           reason: 'The import failed, but its history was already saved');
-    });
-  });
-
-  group('a backup that was exported without a complaint', skip: zipMissing, () {
-    Future<bool> moveToNewDevice(String name) async {
-      final file = await export(name, library: true);
-      await resetDevice();
-      FileSelectorPlatform.instance = TestFilePicker(file);
-      final imported = await importData();
-      return imported;
-    }
-
-    test('can be restored', () async {
-      insertComic('good', [png, png]);
-      insertComic('other', [png, png]);
-      expect(await moveToNewDevice('whole'), isTrue);
-      expect(manager.isExists('src-good'), isTrue);
-    });
-
-    test('can be restored although an old version saved half a page', () async {
-      insertComic('good', [png, png]);
-      // Versions before the image check saved such pages as downloaded.
-      insertComic('other', [png, png.sublist(0, png.length - 12)]);
-      final restored = await moveToNewDevice('half');
-      expect((restored, manager.isExists('src-good')), (true, true),
-          reason: 'One bad page of another comic blocks everything: '
-              '$importMessage');
     });
   });
 

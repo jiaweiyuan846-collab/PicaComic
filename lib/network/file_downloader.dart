@@ -38,6 +38,7 @@ class FileDownloader {
   RandomAccessFile? _file;
   Timer? _timer;
   Future<void> _writeChain = Future.value();
+  Future<void>? _running;
   List<_DownloadBlock> _blocks = [];
 
   File get _statusFile => File("$savePath.download");
@@ -47,17 +48,16 @@ class FileDownloader {
   Stream<DownloadingStatus> start() {
     setProxy(proxy);
     final stream = StreamController<DownloadingStatus>();
-    _download(stream);
+    _running = _download(stream);
     return stream.stream;
   }
 
+  /// The file is closed afterwards. Only [_download] does that, a second one
+  /// closing it at the same time would leave it open.
   Future<void> stop() async {
     _canceled = true;
-    _timer?.cancel();
     if (!_cancelToken.isCancelled) _cancelToken.cancel("stopped");
-    await _writeChain;
-    await _flushPendingStatus();
-    await _closeFile();
+    await _running;
   }
 
   Future<void> _download(StreamController<DownloadingStatus> out) async {
@@ -120,7 +120,8 @@ class FileDownloader {
       await _writeChain;
       await _flushPendingStatus();
       await _closeFile();
-      if (!out.isClosed) await out.close();
+      // Completes only after somebody has listened to all of it.
+      if (!out.isClosed) unawaited(out.close());
     }
   }
 

@@ -269,8 +269,10 @@ class HistoryManager {
     return res;
   }
 
-  /// Add what does not exist yet, either everything or nothing.
-  void mergeBackup(List<List<Object?>> history, List<ImageFavorite> images) {
+  /// Add what does not exist yet, either everything or nothing. Nothing is
+  /// added either when [beforeCommit] throws.
+  void mergeBackup(List<List<Object?>> history, List<ImageFavorite> images,
+      {void Function()? beforeCommit}) {
     ImageFavoriteManager.init();
     _db.execute("BEGIN IMMEDIATE;");
     try {
@@ -282,6 +284,7 @@ class HistoryManager {
           ImageFavoriteManager._insert(image);
         }
       }
+      beforeCommit?.call();
       _db.execute("COMMIT;");
     } catch (_) {
       _db.execute("ROLLBACK;");

@@ -725,17 +725,7 @@ Future<Map<String, dynamic>> importBackup(String file,
   }
   parent.createSync(recursive: true);
   final staging = parent.createTempSync().path;
-  final settings = List.of(appdata.settings);
-  final firstUse = List.of(appdata.firstUse);
-  final blockingKeyword = List.of(appdata.blockingKeyword);
-  final favoriteTags = Set.of(appdata.favoriteTags);
-  final searchHistory = List.of(appdata.searchHistory);
-  final settingsFile = File('$path/settings');
-  final hadSettingsFile =
-      FileSystemEntity.typeSync(settingsFile.path) == FileSystemEntityType.file;
-  final oldSettingsBytes =
-      hadSettingsFile ? settingsFile.readAsBytesSync() : null;
-  var wroteAppdata = false;
+  Future<void> Function()? undoAppdata;
   Future<void> Function(bool success)? finishLibrary;
   void Function()? undoCookies;
   void Function()? undoSources;
@@ -813,16 +803,18 @@ Future<Map<String, dynamic>> importBackup(String file,
       // Another device may use a different address, or have sync turned off.
       json["settings"][45] = appdata.settings[45];
     }
+    // Not earlier, the user can change something until now.
+    final undo = _snapshotAppdata();
     if (!appdata.readDataFromJson(json, useSettings)) {
       throw Exception('Failed to read app data');
     }
-    wroteAppdata = true;
+    undoAppdata = undo;
     await appdata.writeData(false);
     await appdata.writeHistory();
     // Commit both databases synchronously after all slow/awaited steps finish
     // so no transaction is held open across awaits.
-    HistoryManager().mergeBackup(history, images);
-    LocalFavoritesManager().mergeBackup(favorites);
+    HistoryManager().mergeBackup(history, images,
+        beforeCommit: () => LocalFavoritesManager().mergeBackup(favorites));
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {
@@ -835,36 +827,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     LocalFavoritesManager().updateUI();
     return json;
   } catch (_) {
-    // Restore all in-memory fields, including the version so the backup is retried.
-    appdata.settings = settings;
-    appdata.firstUse = firstUse;
-    appdata.blockingKeyword = blockingKeyword;
-    appdata.favoriteTags = favoriteTags;
-    appdata.searchHistory = searchHistory;
-    if (wroteAppdata) {
-      try {
-        if (hadSettingsFile && oldSettingsBytes != null) {
-          if (FileSystemEntity.typeSync(settingsFile.path) !=
-              FileSystemEntityType.directory) {
-            await settingsFile.writeAsBytes(oldSettingsBytes, flush: true);
-          }
-        } else if (FileSystemEntity.typeSync(settingsFile.path) ==
-            FileSystemEntityType.file) {
-          await settingsFile.delete();
-        }
-      } catch (e) {
-        Log.error("importData", "Could not restore settings file ($e)");
-      }
-      try {
-        final s = await SharedPreferences.getInstance();
-        await s.setStringList("blockingKeyword", blockingKeyword);
-        await s.setStringList("firstUse", firstUse);
-        await s.setStringList("search", searchHistory);
-        await s.setStringList("favoriteTags", favoriteTags.toList());
-      } catch (e) {
-        Log.error("importData", "Could not restore preferences ($e)");
-      }
-    }
+    await undoAppdata?.call();
     try {
       undoCookies?.call();
     } catch (e) {
@@ -880,6 +843,43 @@ Future<Map<String, dynamic>> importBackup(String file,
     await finishLibrary?.call(false);
     await Directory(staging).deleteIgnoreError(recursive: true);
   }
+}
+
+/// The returned function puts the current app data back, in memory and on disk.
+/// That includes the version, so that the backup is tried again.
+Future<void> Function() _snapshotAppdata() {
+  final settings = List.of(appdata.settings);
+  final firstUse = List.of(appdata.firstUse);
+  final blockingKeyword = List.of(appdata.blockingKeyword);
+  final favoriteTags = Set.of(appdata.favoriteTags);
+  final searchHistory = List.of(appdata.searchHistory);
+  final file = File('${App.dataPath}/settings');
+  final bytes = file.existsSync() ? file.readAsBytesSync() : null;
+  return () async {
+    appdata.settings = settings;
+    appdata.firstUse = firstUse;
+    appdata.blockingKeyword = blockingKeyword;
+    appdata.favoriteTags = favoriteTags;
+    appdata.searchHistory = searchHistory;
+    try {
+      if (bytes != null) {
+        await file.writeAsBytes(bytes, flush: true);
+      } else if (file.existsSync()) {
+        await file.delete();
+      }
+    } catch (e) {
+      Log.error("importData", "Could not restore settings file ($e)");
+    }
+    try {
+      final s = await SharedPreferences.getInstance();
+      await s.setStringList("blockingKeyword", blockingKeyword);
+      await s.setStringList("firstUse", firstUse);
+      await s.setStringList("search", searchHistory);
+      await s.setStringList("favoriteTags", favoriteTags.toList());
+    } catch (e) {
+      Log.error("importData", "Could not restore preferences ($e)");
+    }
+  };
 }
 
 /// Replace the cookies with a checked database. The returned function puts the

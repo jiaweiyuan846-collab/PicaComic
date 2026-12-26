@@ -792,7 +792,6 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Reconcile `.pica-del-*` leftovers on startup: restore the directory name
   /// if the DB record still exists, or remove the directory if the record is gone.
   void _cleanupPendingDeletes() {
-    final activeStaged = <String>{};
     for (final row in _db!.select('select staged, target, id, ep from pending_delete')) {
       final staged = row['staged'] as String;
       final target = row['target'] as String;
@@ -816,47 +815,14 @@ class DownloadManager with _DownloadDb implements Listenable {
         }
         if (!stagedDir.existsSync()) {
           _db!.execute('delete from pending_delete where staged = ?', [staged]);
-        } else {
-          activeStaged.add(staged);
         }
       } else {
         try {
           stagedDir.deleteSync(recursive: true);
           _db!.execute('delete from pending_delete where staged = ?', [staged]);
         } catch (e) {
-          activeStaged.add(staged);
           Log.error('IO', 'Failed to clean up pending delete $staged: $e');
         }
-      }
-    }
-
-    // Also reconcile any untracked `.pica-del-*` directories at the library root.
-    final liveDirs = <String, String>{};
-    for (final row in _db!.select('select directory from download')) {
-      final dirName = sanitizeFileName(row['directory']);
-      liveDirs[dirName.toLowerCase()] = dirName;
-    }
-    for (final entry
-        in Directory(path!).listSync(followLinks: false).whereType<Directory>()) {
-      final name = entry.name;
-      if (!name.startsWith(_pendingDeletePrefix) || activeStaged.contains(name)) {
-        continue;
-      }
-      final suffix = name.substring(_pendingDeletePrefix.length);
-      final matched = liveDirs[suffix.toLowerCase()];
-      if (matched != null && !Directory('$path/$matched').existsSync()) {
-        try {
-          entry.renameSync('$path/$matched');
-          continue;
-        } catch (e) {
-          Log.error('IO', 'Failed to restore $name to $matched: $e');
-          continue;
-        }
-      }
-      try {
-        entry.deleteSync(recursive: true);
-      } catch (e) {
-        Log.error('IO', 'Failed to clean up orphan $name: $e');
       }
     }
   }

@@ -388,17 +388,22 @@ void main() {
       final beforeAlive = snapshotDir(Directory('$libPath/alive'));
 
       // 1. Simulate crash after renaming 'alive' to .pica-del-* while DB row still exists
-      // (both untracked suffix form and pending_delete table form with opaque token).
       insertComic(libPath, 'tracked', 'tracked', pages: 1);
       final beforeTracked = snapshotDir(Directory('$libPath/tracked'));
-      Directory('$libPath/alive').renameSync('$libPath/.pica-del-alive');
+      Directory('$libPath/alive').renameSync('$libPath/.pica-del-token-41');
       Directory('$libPath/tracked').renameSync('$libPath/.pica-del-token-42');
       final db = sqlite3.open('$libPath/download.db');
       try {
-        db.execute(
-          'INSERT INTO pending_delete (staged, target, id, ep) VALUES (?, ?, ?, ?)',
+        for (final row in [
+          ['.pica-del-token-41', 'alive', 'src-alive', null],
           ['.pica-del-token-42', 'tracked', 'src-tracked', null],
-        );
+          ['.pica-del-orphan-123', 'gone', 'src-gone', null],
+        ]) {
+          db.execute(
+            'INSERT INTO pending_delete (staged, target, id, ep) VALUES (?, ?, ?, ?)',
+            row,
+          );
+        }
       } finally {
         db.dispose();
       }
@@ -413,7 +418,7 @@ void main() {
       expect(Directory('$libPath/alive').existsSync(), isTrue,
           reason: 'Startup must restore .pica-del-* back when DB record still exists');
       expectDirBytesEqual(Directory('$libPath/alive'), beforeAlive);
-      expect(Directory('$libPath/.pica-del-alive').existsSync(), isFalse);
+      expect(Directory('$libPath/.pica-del-token-41').existsSync(), isFalse);
       expect(Directory('$libPath/tracked').existsSync(), isTrue,
           reason: 'Startup must restore tracked pending_delete folder when DB record exists');
       expectDirBytesEqual(Directory('$libPath/tracked'), beforeTracked);

@@ -247,6 +247,8 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _stop = true;
       _downloader?.stop();
+      // It still saves its progress and has the archive open.
+      await _downloader?.exited;
       await _downloader?.unpacking;
       var directory = Directory(path);
       if(await directory.exists()) {
@@ -357,6 +359,9 @@ class _IsolateDownloader{
 
   Isolate? isolate;
 
+  /// Completes when the isolate has ended.
+  Future<void>? exited;
+
   bool _stopped = false;
 
   /// Whether all pages were saved. It never fails.
@@ -390,8 +395,11 @@ class _IsolateDownloader{
 
   void start() async{
     port = ReceivePort();
+    final exit = ReceivePort();
+    exited = exit.first;
     final spawned = await Isolate.spawn<_DownloadData>(run, _DownloadData(
-        port.sendPort, url, savePath, await getProxy()));
+        port.sendPort, url, savePath, await getProxy()),
+        onExit: exit.sendPort);
     if (_stopped) {
       spawned.kill(priority: Isolate.immediate);
       port.close();
@@ -402,10 +410,6 @@ class _IsolateDownloader{
     port.listen((message) async {
       if(message is SendPort){
         sendPort = message;
-        if (_stopped) {
-          message.send("stop");
-          port.close();
-        }
       } else if(message is DownloadingStatus){
         updateInfo(message.downloadedBytes, message.totalBytes+1, message.bytesPerSecond);
         total = message.totalBytes;
