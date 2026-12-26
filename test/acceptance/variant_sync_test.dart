@@ -762,7 +762,7 @@ void main() {
     setUp(() async {
       manager.dispose();
       await manager.idle;
-      libDir = root.createTempSync('cat3-lib-');
+      libDir = Directory.systemTemp.createTempSync('pica-cat3-lib-');
       appdata.settings[22] = libDir.path;
       await manager.init();
     });
@@ -817,6 +817,119 @@ void main() {
       final files = out.listSync(recursive: true).whereType<File>().toList();
       expect(files.length, 2,
           reason: 'two distinct comics whose titles collide after sanitization must get distinct zip folders');
+    });
+
+    test('baseline: replaceLibrary keeps two non-colliding local comics alongside backup comic', () async {
+      Directory('${libDir.path}/LocalA/1').createSync(recursive: true);
+      File('${libDir.path}/LocalA/1/0.png').writeAsBytesSync(_validPngA);
+      Directory('${libDir.path}/LocalB/1').createSync(recursive: true);
+      File('${libDir.path}/LocalB/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'keepA',
+        title: 'LocalA',
+        directory: 'LocalA',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'keepB',
+        title: 'LocalB',
+        directory: 'LocalB',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final staged = root.createTempSync('cat3-staged-ok-');
+      addTearDown(() {
+        if (staged.existsSync()) staged.deleteSync(recursive: true);
+      });
+      final db = sqlite3.open('${staged.path}/download.db');
+      db.execute('''
+        CREATE TABLE download (
+          id text primary key, title text, subtitle text,
+          time int, directory text, size int, json text
+        );
+        CREATE TABLE download_series (id text primary key, name text not null);
+        CREATE TABLE hd_page (digest text primary key) without rowid;
+      ''');
+      db.dispose();
+      Directory('${staged.path}/FromBackup/1').createSync(recursive: true);
+      File('${staged.path}/FromBackup/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${staged.path}/download.db',
+        id: 'fromBackup',
+        title: 'FromBackup',
+        directory: 'FromBackup',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final finish = await manager.replaceLibrary(staged, keep: ['keepA', 'keepB']);
+      await finish(true);
+      expect(manager.isExists('keepA'), isTrue);
+      expect(manager.isExists('keepB'), isTrue);
+      expect(manager.isExists('fromBackup'), isTrue);
+    });
+
+    test('replaceLibrary must not assign the same folder name to two kept local comics', () async {
+      // Local has "Book" and "(1)Book", both kept when skipping incomplete comics.
+      Directory('${libDir.path}/Book/1').createSync(recursive: true);
+      File('${libDir.path}/Book/1/0.png').writeAsBytesSync(_validPngA);
+      Directory('${libDir.path}/(1)Book/1').createSync(recursive: true);
+      File('${libDir.path}/(1)Book/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'keep1',
+        title: 'Book',
+        directory: 'Book',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'keep2',
+        title: '(1)Book',
+        directory: '(1)Book',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      // Backup also uses folder "Book" for another comic.
+      final staged = root.createTempSync('cat3-staged-collide-');
+      addTearDown(() {
+        if (staged.existsSync()) staged.deleteSync(recursive: true);
+      });
+      final db = sqlite3.open('${staged.path}/download.db');
+      db.execute('''
+        CREATE TABLE download (
+          id text primary key, title text, subtitle text,
+          time int, directory text, size int, json text
+        );
+        CREATE TABLE download_series (id text primary key, name text not null);
+        CREATE TABLE hd_page (digest text primary key) without rowid;
+      ''');
+      db.dispose();
+      Directory('${staged.path}/Book/1').createSync(recursive: true);
+      File('${staged.path}/Book/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${staged.path}/download.db',
+        id: 'fromBackup',
+        title: 'Book',
+        directory: 'Book',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      // Both keep1 ("Book" -> "(1)Book") and keep2 ("(1)Book" -> "(1)Book")
+      // collide unless previously assigned names are reserved.
+      final finish = await manager.replaceLibrary(staged, keep: ['keep1', 'keep2']);
+      await finish(true);
+      expect(manager.isExists('keep1'), isTrue);
+      expect(manager.isExists('keep2'), isTrue);
+      expect(manager.isExists('fromBackup'), isTrue);
+      expect(manager.getDirectory('keep1'), isNot(manager.getDirectory('keep2')));
     });
   });
 }
