@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/file_type.dart';
+import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 
@@ -75,6 +77,10 @@ enum DownloadType {
 typedef DownloadProgressCallback = void Function();
 
 typedef DownloadProgressCallbackAsync = Future<void> Function();
+
+/// Older versions saved some types without an extension.
+final _pageName = RegExp(r'^(0|[1-9]\d*)'
+    r'(\.(jpg|jpeg|jpe|png|webp|gif|bmp|avif|heic|heif|tif|tiff)?)?$');
 
 abstract class DownloadingItem with _TransferSpeedMixin {
   ///完成时调用
@@ -173,25 +179,46 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   final _downloading = <String, _ImageDownloadWrapper>{};
   Set<int> _existingPages = const {};
 
+  /// Hash of the images that were cut off, to notice that the image on the
+  /// server is like that.
+  final _cutOff = <String, String>{};
+
+  /// Throws if [data] is not a complete image.
+  void _checkImage(String page, Uint8List data) {
+    final whole = isWholeImage(data);
+    if (whole == null) throw Exception('Not an image');
+    if (whole) return;
+    final hash = sha256.convert(data).toString();
+    if (_cutOff[page] == hash) return;
+    _cutOff[page] = hash;
+    throw Exception('Incomplete image');
+  }
+
   /// The saved progress can be ahead of the files, so only trust the files.
   /// Also clears what an interrupted write left, which would count as a page.
-  Future<Map<int, Set<int>>> _pagesOnDisk() {
+  ///
+  /// With [check] the content of the pages is checked. Pages that are cut off
+  /// do not count, and stay there until they are downloaded again.
+  Future<Map<int, Set<int>>> _pagesOnDisk({required bool check}) {
     final root = path;
     final chapters = haveEps;
     final episodes = links!.keys.toList();
     return Isolate.run(() {
       final pages = <int, Set<int>>{};
-      // The extension can be missing when the image type is unknown.
-      final pattern = RegExp(r'^(0|[1-9]\d*)(\..*)?$');
+      final temporary = RegExp(r'^\.\d+-\d+\.part$');
       for (final ep in episodes) {
         final dir = Directory(chapters ? '$root/$ep' : root);
         final found = pages[ep] = <int>{};
         if (!dir.existsSync()) continue;
         for (final file in dir.listSync(followLinks: false).whereType<File>()) {
-          final match = pattern.firstMatch(file.name);
-          if (match != null && file.lengthSync() > 0) {
-            found.add(int.parse(match[1]!));
-          } else if (match != null || file.name.endsWith('.part')) {
+          final match = _pageName.firstMatch(file.name);
+          if (match != null) {
+            if (check
+                ? isWholeImage(file.readAsBytesSync()) == true
+                : file.lengthSync() > 0) {
+              found.add(int.parse(match[1]!));
+            }
+          } else if (temporary.hasMatch(file.name)) {
             try {
               file.deleteSync();
             } catch (_) {
@@ -221,6 +248,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         downloadImage(link),
         downloadTo,
         basename,
+        (data) => _checkImage("$ep/$index", data),
         onData,
         () {
           if (key != _runtimeKey) return;
@@ -264,13 +292,13 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       if (_runtimeKey != currentKey) return;
       await downloadCover();
       if (_runtimeKey != currentKey) return;
-      final existing = await _pagesOnDisk();
+      final existing = await _pagesOnDisk(check: true);
       if (_runtimeKey != currentKey) return;
       _stopAllTasks();
       _downloading.clear();
       _downloadingEp = index = _downloadedNum = 0;
-      if (totalPages == 0) {
-        links = null;
+      if (totalPages == 0 || links!.values.any((urls) => urls.isEmpty)) {
+        links = null; // get them again when retrying
         throw Exception('Missing image links');
       }
       runRecorder();
@@ -315,7 +343,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
       // finish downloading
       if (currentKey != _runtimeKey) return;
-      final saved = await _pagesOnDisk();
+      final saved = await _pagesOnDisk(check: false);
       if (currentKey != _runtimeKey ||
           !identical(DownloadManager().downloading.firstOrNull, this)) {
         return;
@@ -479,6 +507,8 @@ class _ImageDownloadWrapper {
 
   final String fileBaseName;
 
+  final void Function(Uint8List data) check;
+
   final void Function(int length)? onReceiveData;
 
   final void Function()? onFinished;
@@ -497,6 +527,7 @@ class _ImageDownloadWrapper {
     this.stream,
     this.path,
     this.fileBaseName,
+    this.check,
     this.onReceiveData,
     this.onFinished,
   ) {
@@ -517,7 +548,13 @@ class _ImageDownloadWrapper {
         last = progress.currentBytes;
         if (progress.finished) {
           var data = progress.data ?? await progress.getFile().readAsBytes();
-          if (data.isEmpty) throw Exception('Empty image');
+          try {
+            check(data);
+          } catch (_) {
+            // Otherwise the cache would return the same data again.
+            await File(progress.savePath).deleteIgnoreError();
+            rethrow;
+          }
           final type = detectFileType(data);
           final file = File("$path/$fileBaseName${type.ext}");
           await file.parent.create(recursive: true);
@@ -527,6 +564,7 @@ class _ImageDownloadWrapper {
             await temp.writeAsBytes(data, flush: true);
             if (_canceled) break;
             temp.renameSync(file.path);
+            await _removeOther(file);
           } finally {
             if (temp.existsSync()) temp.deleteSync();
           }
@@ -542,6 +580,17 @@ class _ImageDownloadWrapper {
     if (!_canceled && isFinished) onFinished?.call();
     for (var c in completers) {
       c.complete(this);
+    }
+  }
+
+  /// A damaged older version of the page can have a different type.
+  Future<void> _removeOther(File page) async {
+    await for (final file in page.parent.list(followLinks: false)) {
+      if (file is File &&
+          file.name != page.name &&
+          _pageName.firstMatch(file.name)?[1] == fileBaseName) {
+        await file.deleteIgnoreError();
+      }
     }
   }
 

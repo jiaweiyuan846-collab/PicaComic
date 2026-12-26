@@ -8,7 +8,8 @@ import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/file_downloader.dart';
 import 'package:pica_comic/network/http_client.dart';
-import 'package:zip_flutter/zip_flutter.dart';
+import 'package:pica_comic/tools/image_check.dart';
+import 'package:pica_comic/tools/zip_check.dart';
 import 'dart:io';
 import '../../tools/io_tools.dart';
 import '../download.dart';
@@ -263,6 +264,39 @@ class EhDownloadingItem extends DownloadingItem{
   }
 }
 
+/// Turn temp.zip into numbered pages. It is only deleted when it is damaged,
+/// so that it gets downloaded again, or when all pages are there.
+Future<void> _unpackArchive(String savePath) =>
+    Isolate.run(() => _unpack(savePath));
+
+void _unpack(String savePath) {
+  final zip = File("$savePath/temp.zip");
+  // Not directly, a page may have the same name as an original file.
+  final extracted = Directory("$savePath/.archive");
+  if (extracted.existsSync()) extracted.deleteSync(recursive: true);
+  try {
+    extractZip(zip.path, extracted.path);
+  } on FormatException {
+    zip.deleteSync();
+    rethrow;
+  }
+  final files = extracted
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((file) => isWholeImage(file.readAsBytesSync()) != null)
+      .toList();
+  if (files.isEmpty) {
+    zip.deleteSync();
+    throw const FormatException('No images in the archive');
+  }
+  files.sort((a, b) => a.path.compareTo(b.path));
+  for (int i = 0; i < files.length; i++) {
+    files[i].renameSync("$savePath/$i.${files[i].path.split(".").last}");
+  }
+  extracted.deleteSync(recursive: true);
+  zip.deleteSync();
+}
+
 class _IsolateDownloader{
   final String url;
 
@@ -341,23 +375,7 @@ class _IsolateDownloader{
         await for (var status in task!.start()) {
           sendPort.send(status);
         }
-        ZipFile.openAndExtract("$savePath/temp.zip", savePath);
-        var files = Directory(savePath).listSync();
-        files.sort((a, b) => a.path.compareTo(b.path));
-        int index = 0;
-        for(var entry in Directory(savePath).listSync()){
-          if(entry is File){
-            var name = entry.path.split(pathSep).last;
-            if(name.endsWith(".zip")){
-              entry.deleteSync();
-            } else if(!name.contains("cover")){
-              var baseName = index.toString();
-              index++;
-              var ext = name.split(".").last;
-              entry.renameSync("$savePath/$baseName.$ext");
-            }
-          }
-        }
+        await _unpackArchive(savePath);
         sendPort.send("finish");
       }
       catch(e, s){

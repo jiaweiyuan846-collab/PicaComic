@@ -11,6 +11,13 @@ class FileType {
 
 FileType detectFileType(List<int> data) {
   var mime = lookupMimeType('no-file', headerBytes: data);
+  if (mime == null && data.length > 12) {
+    // not known to the package
+    var brand = String.fromCharCodes(data, 4, 12);
+    if (brand == 'ftypavif' || brand == 'ftypavis') {
+      return const FileType('.avif', 'image/avif');
+    }
+  }
   var ext = mime == null ? '' : extensionFromMime(mime);
   if(ext == 'jpe') {
     ext = 'jpg';

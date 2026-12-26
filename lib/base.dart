@@ -127,7 +127,6 @@ class Appdata {
     "0", // 双页模式下第一页显示单页
     "0", // 点击关闭按钮时不显示提示
     webUA, // UA
-    "0", // WebDAV有尚未上传的改动
   ];
 
   void writeImplicitData() async {
@@ -220,7 +219,7 @@ class Appdata {
     await s.setStringList("firstUse", firstUse);
   }
 
-  void writeHistory() async {
+  Future<void> writeHistory() async {
     var s = await SharedPreferences.getInstance();
     await s.setStringList("search", searchHistory);
     await s.setStringList("favoriteTags", favoriteTags.toList());
@@ -231,7 +230,7 @@ class Appdata {
       Webdav.uploadData();
     }
     var s = await SharedPreferences.getInstance();
-    await updateSettings();
+    await updateSettings(sync);
     await s.setStringList("blockingKeyword", blockingKeyword);
     await s.setStringList("firstUse", firstUse);
   }
@@ -263,9 +262,12 @@ class Appdata {
         "favoriteTags": favoriteTags.toList(),
       };
 
-  bool readDataFromJson(Map<String, dynamic> json) {
+  /// 合并备份中的数据, 不会保存. [useSettings]为false时只合并标签和屏蔽词
+  bool readDataFromJson(Map<String, dynamic> json, [bool useSettings = true]) {
     try {
-      var newSettings = List<String>.from(json["settings"]);
+      var newSettings = useSettings
+          ? List<String>.from(json["settings"])
+          : List.of(settings);
       var downloadPath = settings[22];
       var authRequired = settings[13];
       for (var i = 0; i < settings.length && i < newSettings.length; i++) {
@@ -273,12 +275,10 @@ class Appdata {
       }
       settings[22] = downloadPath;
       settings[13] = authRequired;
-      var newFirstUse = List<String>.from(json["firstUse"]);
+      var newFirstUse =
+          useSettings ? List<String>.from(json["firstUse"]) : firstUse;
       for (var i = 0; i < firstUse.length && i < newFirstUse.length; i++) {
         firstUse[i] = newFirstUse[i];
-      }
-      if (json["history"] != null) {
-        history.readDataFromJson(json["history"]);
       }
       // merge data
       blockingKeyword = Set<String>.from(
@@ -286,7 +286,6 @@ class Appdata {
           .toList();
       favoriteTags =
           Set.from((json["favoriteTags"] ?? []) + List.from(favoriteTags));
-      writeData(false);
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Appdata.readDataFromJson",
@@ -316,6 +315,7 @@ Future<void> clearAppdata() async {
   await eraseCache();
   await JmNetwork().cookieJar.deleteAll();
   await LocalFavoritesManager().clearAll();
+  Webdav.forget();
 }
 
 class _Settings {

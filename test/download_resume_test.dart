@@ -8,6 +8,7 @@ import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/file_downloader.dart';
+import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 
 import 'fake_webdav.dart';
@@ -17,14 +18,19 @@ class _Resume extends DownloadingItem {
   final requests = <String>[];
   final Completer<bool> result;
   final Uint8List Function(String link, int attempt) load;
+  final void Function()? onRetry;
 
   _Resume(
       {Completer<bool>? result,
       Uint8List Function(String link, int attempt)? load,
+      void Function()? onRetry,
+      Map<String, List<String>>? links,
       bool chapters = true})
-      : this._(result ?? Completer(), load ?? ((_, __) => png), chapters);
+      : this._(result ?? Completer(), load ?? ((_, __) => png), onRetry, links,
+            chapters);
 
-  _Resume._(this.result, this.load, bool chapters)
+  _Resume._(this.result, this.load, this.onRetry,
+      Map<String, List<String>>? links, bool chapters)
       : super.fromMap({
           'id': 'test',
           'type': (chapters ? DownloadType.picacg : DownloadType.hitomi).index,
@@ -33,14 +39,16 @@ class _Resume extends DownloadingItem {
           '_downloadingEp': chapters ? 1 : 0,
           'index': 1,
           'finishedTasks': ['21', '01'],
-          'links': {
-            if (chapters) '1': ['a', 'b'],
-            (chapters ? '2' : '0'): ['c', 'd'],
-          },
+          'links': links ??
+              {
+                if (chapters) '1': ['a', 'b'],
+                (chapters ? '2' : '0'): ['c', 'd'],
+              },
         }, () => result.complete(true), null, null);
 
   @override
-  Future<void> retry() async => result.complete(false);
+  Future<void> retry() async =>
+      onRetry == null ? result.complete(false) : onRetry!();
   @override
   Stream<DownloadProgress> downloadImage(String link) async* {
     requests.add(link);
@@ -68,7 +76,7 @@ void main() {
 
   setUpAll(() async => root = await initTestApp());
   setUp(() async {
-    appdata.settings[22] = root.createTempSync('library-').path;
+    appdata.settings[22] = createLibrary().path;
     await manager.init();
   });
   tearDown(() {
@@ -77,6 +85,7 @@ void main() {
     }
     manager.downloading.clear();
     manager.dispose();
+    deleteLibraries();
   });
   tearDownAll(() => root.deleteSync(recursive: true));
 
@@ -122,7 +131,7 @@ void main() {
   test('resuming repairs earlier chapters and pages behind the cursor',
       () async {
     final task = _Resume();
-    final kept = page(task, '1/1.png', 'kept'.codeUnits);
+    final kept = page(task, '1/1.png', [...png, 0]);
     // Left by writes that were cut off.
     page(task, '2/0.jpg', []);
     page(task, '2/.1-123.part');
@@ -131,7 +140,7 @@ void main() {
     expect(await task.result.future, isTrue);
     expect(task.requests, unorderedEquals(['a', 'c', 'd']));
     expect(task.downloadedPages, 4);
-    expect(kept.readAsStringSync(), 'kept');
+    expect(kept.readAsBytesSync(), [...png, 0]);
     for (final name in ['1/0', '2/0', '2/1']) {
       expect(File('${task.path}/$name.png').readAsBytesSync(), png);
     }
@@ -157,6 +166,109 @@ void main() {
     expect(await task.result.future, isFalse);
   });
 
+  group('pages that were cut off', () {
+    final whole = Uint8List.fromList(
+        [0xff, 0xd8, 0xff, 0xe0, ...List.filled(9000, 7), 0xff, 0xd9]);
+    final cut = Uint8List.sublistView(whole, 0, 5000);
+
+    test('are downloaded again when resuming', () async {
+      final task = _Resume(chapters: false);
+      final damaged = page(task, '0.jpg', cut);
+      page(task, '1.jpg', whole);
+      final unknown = page(task, '1.part', [1]);
+      manager.downloading.add(task);
+      task.start();
+      // The damaged page is better than none until there is a new one.
+      expect(damaged.existsSync(), isTrue);
+      expect(await task.result.future, isTrue);
+      expect(task.requests, ['c']);
+      expect(damaged.existsSync(), isFalse);
+      expect(File('${task.path}/0.png').readAsBytesSync(), png);
+      expect(unknown.existsSync(), isTrue);
+    });
+
+    test('do not complete a download', () async {
+      final task = _Resume(chapters: false, load: (_, __) => cut);
+      manager.downloading.add(task);
+      task.start();
+      expect(await task.result.future, isFalse);
+      expect(
+          Directory(manager.path!)
+              .listSync(recursive: true)
+              .where((e) => e.path.contains('test') && e is File),
+          isEmpty);
+    });
+
+    test('are accepted when the server always sends the same', () async {
+      var failures = 0;
+      late _Resume task;
+      task = _Resume(
+          chapters: false,
+          load: (_, __) => cut,
+          onRetry: () {
+            failures++;
+            task.start();
+          });
+      manager.downloading.add(task);
+      task.start();
+      expect(await task.result.future, isTrue);
+      expect(failures, inInclusiveRange(1, 2));
+      expect(File('${task.path}/0.jpg').readAsBytesSync(), cut);
+    });
+
+    test('something that is not an image is refused', () async {
+      final task = _Resume(
+          chapters: false,
+          load: (_, __) => Uint8List.fromList('<html></html>'.codeUnits));
+      manager.downloading.add(task);
+      task.start();
+      expect(await task.result.future, isFalse);
+      expect(
+          Directory(manager.path!)
+              .listSync(recursive: true)
+              .where((e) => e.path.contains('test') && e is File),
+          isEmpty);
+    });
+
+    test('formats', () {
+      final view = [0, 0, 0, 16, ...'ftypavif'.codeUnits, 0, 0, 0, 0];
+      final avif =
+          Uint8List.fromList([...view, 0, 0, 0, 12, 0, 0, 0, 0, 1, 2, 3, 4]);
+      final webp = Uint8List.fromList([
+        ...'RIFF'.codeUnits,
+        12,
+        0,
+        0,
+        0,
+        ...'WEBPVP8 '.codeUnits,
+        1,
+        2,
+        3,
+        4
+      ]);
+      final gif = Uint8List.fromList(
+          [...'GIF89a'.codeUnits, ...List.filled(20, 1), 0x3b]);
+      for (final image in [png, avif, webp, gif, whole]) {
+        expect(isWholeImage(image), isTrue);
+        expect(isWholeImage(Uint8List.sublistView(image, 0, image.length - 3)),
+            isFalse);
+      }
+    });
+  });
+
+  test('a chapter without pages does not complete a download', () async {
+    final task = _Resume(links: {
+      '1': ['a'],
+      '2': []
+    });
+    page(task, '1/0.png');
+    manager.downloading.add(task);
+    task.start();
+    expect(await task.result.future, isFalse);
+    // They are requested again by the next attempt.
+    expect(task.links, isNull);
+  });
+
   test('a page that disappears while downloading is reported', () async {
     late _Resume task;
     task = _Resume(load: (link, _) {
@@ -180,30 +292,35 @@ void main() {
     expect(task.requests, ['c', 'd', 'd']);
   });
 
-  test('an archive whose file was lost is downloaded from the start', () async {
-    HttpOverrides.global = null;
-    final data = List.generate(3000, (i) => i % 251);
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    server.listen((request) async {
-      final response = request.response;
-      if (request.method == 'HEAD') {
-        response.contentLength = data.length;
-      } else {
-        final range = RegExp(r'bytes=(\d+)-(\d+)')
-            .firstMatch(request.headers.value('range')!)!;
-        response.statusCode = 206;
-        response.add(data.sublist(int.parse(range[1]!), int.parse(range[2]!) + 1));
-      }
-      await response.close();
+  // The second one was allocated, but the data was never written.
+  for (final (state, bytes) in [('was lost', null), ('is empty', 3000)]) {
+    test('an archive whose file $state is downloaded from the start', () async {
+      HttpOverrides.global = null;
+      final data = List.generate(3000, (i) => i % 251);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final response = request.response;
+        if (request.method == 'HEAD') {
+          response.contentLength = data.length;
+        } else {
+          final range = RegExp(r'bytes=(\d+)-(\d+)')
+              .firstMatch(request.headers.value('range')!)!;
+          response.statusCode = 206;
+          response.add(
+              data.sublist(int.parse(range[1]!), int.parse(range[2]!) + 1));
+        }
+        await response.close();
+      });
+      final file = File('${root.path}/archive/temp.zip');
+      File('${file.path}.download')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('0-3000-2000');
+      if (bytes != null) file.writeAsBytesSync(Uint8List(bytes));
+      await FileDownloader('http://127.0.0.1:${server.port}', file.path, null)
+          .start()
+          .drain();
+      expect(file.readAsBytesSync(), data);
     });
-    final file = File('${root.path}/archive/temp.zip');
-    File('${file.path}.download')
-      ..createSync(recursive: true)
-      ..writeAsStringSync('0-3000-2000');
-    await FileDownloader('http://127.0.0.1:${server.port}', file.path, null)
-        .start()
-        .drain();
-    expect(file.readAsBytesSync(), data);
-  });
+  }
 }

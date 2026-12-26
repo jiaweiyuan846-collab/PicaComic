@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:pica_comic/network/http_client.dart';
@@ -47,6 +48,22 @@ class FileDownloader{
     _blocks = lines.map((e) => _DownloadBlock.fromString(e)).toList();
   }
 
+  /// After a crash the progress can be ahead of the data, which is then empty.
+  Future<void> _dropMissingData() async{
+    var file = await File(savePath).open();
+    try {
+      for(var block in _blocks){
+        var length = min(block.downloadedBytes, 4096);
+        await file.setPosition(block.start + block.downloadedBytes - length);
+        if(length > 0 && (await file.read(length)).every((e) => e == 0)){
+          block.downloadedBytes = 0;
+        }
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
   /// create file and write empty bytes
   Future<void> _prepareFile() async{
     var file = File(savePath);
@@ -79,6 +96,7 @@ class FileDownloader{
 
     if(File("$savePath.download").existsSync()){
       await _readStatus();
+      await _dropMissingData();
       _currentBytes = _blocks.fold<int>(0,
               (previousValue, element) => previousValue + element.downloadedBytes);
     } else {

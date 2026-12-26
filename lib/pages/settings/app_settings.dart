@@ -678,14 +678,16 @@ void syncDataSettings(BuildContext context) {
                 var res = value == 0
                     ? await Webdav.uploadData("$url;$username;$pwd;$path")
                     : await Webdav.downloadData("$url;$username;$pwd;$path");
+                final problem = Webdav.problem;
                 if (!res) {
                   dialog.close();
-                  showToast(message: "Failed to sync data");
+                  showToast(message: problem ?? "Failed to sync data");
                 } else {
                   appdata.settings[45] = "$url;$username;$pwd;$path";
-                  appdata.updateSettings();
+                  await appdata.updateSettings(false);
                   dialog.close();
                   App.globalBack();
+                  if (problem != null) showToast(message: problem);
                 }
               },
             ),

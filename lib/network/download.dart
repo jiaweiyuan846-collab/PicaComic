@@ -49,7 +49,11 @@ class DownloadManager with _DownloadDb implements Listenable {
   RecycleBin get recycleBin {
     final root = path!;
     return RecycleBin(_db!, root, sanitizeFileName,
-        () => path != root || downloading.isNotEmpty || isDownloading);
+        () =>
+            path != root ||
+            _changingPath ||
+            downloading.isNotEmpty ||
+            isDownloading);
   }
 
   void libraryChanged() {
@@ -167,6 +171,10 @@ class DownloadManager with _DownloadDb implements Listenable {
         destination.createSync();
       }
       if (FileSystemEntity.identicalSync(oldPath, destination.path)) return "ok";
+      if (overlapsAppData(destination.path) ||
+          transform && containsAppData(oldPath)) {
+        return "下载目录不能与应用数据目录重叠".tl;
+      }
       if (_saveTimer != null) await _saveInfo(flush: true);
       await _writing;
       // Every change to the library is recorded in the database.
@@ -180,7 +188,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           isDownloading ||
           path != oldPath ||
           changes() != before) {
-        copy?.discard();
+        await copy?.discard();
         return "请在下载任务完成后进行操作".tl;
       }
 
@@ -201,12 +209,19 @@ class DownloadManager with _DownloadDb implements Listenable {
         appdata.saveDownloadPath(newPath);
         oldDb.dispose();
         closed = true;
-        copy?.removeOriginals();
-      } on OriginalsLostException {
-        // Only the new directory is complete, so keep using it.
-        libraryChanged();
-        return "已切换到新目录, 但旧目录未能清理".tl;
-      } catch (_) {
+        await copy?.removeOriginals({"download.db", "newDownload.json"});
+      } catch (e) {
+        // The new directory may already have been used, or is the only one
+        // that is complete.
+        if (closed &&
+            (e is OriginalsLostException ||
+                downloading.isNotEmpty ||
+                isDownloading ||
+                _db!.select("SELECT total_changes()").first.columnAt(0) != 0)) {
+          Log.error("IO", "Failed to clean up the old download directory\n$e");
+          libraryChanged();
+          return "已切换到新目录, 但旧目录未能清理".tl;
+        }
         _saveTimer?.cancel();
         _saveTimer = null;
         downloading.clear();
@@ -216,7 +231,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (appdata.settings[22] != oldSetting) {
           appdata.saveDownloadPath(oldSetting);
         }
-        copy?.discard();
+        await copy?.discard();
         rethrow;
       }
       libraryChanged();
@@ -230,6 +245,112 @@ class DownloadManager with _DownloadDb implements Listenable {
     } finally {
       _changingPath = false;
     }
+  }
+
+  /// Replace the library with a checked backup in [staged].
+  ///
+  /// Nothing is deleted before the returned function is called with true.
+  /// Calling it with false puts everything back.
+  Future<Future<void> Function(bool success)> replaceLibrary(
+      Directory staged) async {
+    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
+    final root = path!;
+    if (overlapsAppData(root)) {
+      throw StateError("下载目录不能与应用数据目录重叠".tl);
+    }
+    _changingPath = true;
+    // Everything stays inside the library, so that it only has to be renamed.
+    final id = DateTime.now().millisecondsSinceEpoch;
+    final incoming = Directory("$root/.pica-new-$id");
+    final previous = Directory("$root/.pica-old-$id");
+    final moved = <String>[];
+    final added = <String>[];
+    final owned = <String>{"download.db", "newDownload.json", ".nomedia"};
+    var closed = false;
+
+    Future<void> undo() async {
+      try {
+        if (closed) dispose();
+        for (final name in {...added, ...moved}) {
+          _moveItem("$root/$name", "${incoming.path}/$name");
+        }
+        for (final name in moved.reversed) {
+          _moveItem("${previous.path}/$name", "$root/$name");
+        }
+        await previous.deleteIgnoreError();
+        await incoming.deleteIgnoreError(recursive: true);
+      } finally {
+        if (closed) await init();
+        libraryChanged();
+        _changingPath = false;
+      }
+    }
+
+    try {
+      try {
+        staged.renameSync(incoming.path);
+      } on FileSystemException {
+        // On another volume.
+        incoming.createSync();
+        await copyDirectory(staged, incoming);
+      }
+      await _saveInfo(flush: true);
+      for (final row in _db!.select("SELECT directory FROM download")) {
+        owned.add(sanitizeFileName(row["directory"]));
+      }
+      for (final item in downloading) {
+        if (item.directory != null) owned.add(item.directory!);
+      }
+      if (recycleBin.exists) {
+        for (final row in recycleBin.entries) {
+          owned.add(".pica-recycle-${row["token"]}");
+        }
+      }
+      final names = [for (final item in incoming.listSync()) item.name];
+      previous.createSync();
+      closed = true;
+      dispose();
+      await _writing;
+      for (final name in {...owned, ...names}) {
+        if (_moveItem("$root/$name", "${previous.path}/$name")) moved.add(name);
+      }
+      for (final name in names) {
+        if (_moveItem("${incoming.path}/$name", "$root/$name")) added.add(name);
+      }
+      await init();
+      _db!.select("SELECT id FROM download LIMIT 1");
+      libraryChanged();
+    } catch (_) {
+      await undo();
+      rethrow;
+    }
+    return (success) async {
+      if (!success) return undo();
+      _changingPath = false;
+      await incoming.deleteIgnoreError(recursive: true);
+      for (final name in owned.intersection(moved.toSet())) {
+        final item = "${previous.path}/$name";
+        final isDirectory = FileSystemEntity.isDirectorySync(item);
+        await (isDirectory ? Directory(item) : File(item))
+            .deleteIgnoreError(recursive: true);
+      }
+      // Files of the user that had the same name as a new one stay there.
+      await previous.deleteIgnoreError();
+    };
+  }
+
+  /// Returns false if [from] does not exist. Never replaces anything.
+  static bool _moveItem(String from, String to) {
+    final type = FileSystemEntity.typeSync(from, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return false;
+    if (FileSystemEntity.typeSync(to, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw FileSystemException('目标已有同名文件或目录', to);
+    }
+    type == FileSystemEntityType.directory
+        ? Directory(from).renameSync(to)
+        : File(from).renameSync(to);
+    return true;
   }
 
   ///读取数据, 获取未完成的下载和已下载的漫画ID

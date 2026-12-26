@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -17,7 +16,10 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
+import 'package:pica_comic/tools/zip_check.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 import '../foundation/app.dart';
@@ -228,37 +230,103 @@ Future<void> eraseCache() async {
 /// The verified copy is complete.
 class OriginalsLostException implements Exception {}
 
-/// Keep a manifest so cleanup can never delete unrelated or newly added files.
+bool _exists(FileSystemEntity entity) =>
+    FileSystemEntity.typeSync(entity.path, followLinks: false) !=
+    FileSystemEntityType.notFound;
+
+bool _sameContent(File a, File b) {
+  if (!_exists(a) || !_exists(b) || a.lengthSync() != b.lengthSync()) {
+    return false;
+  }
+  final first = a.openSync();
+  try {
+    final second = b.openSync();
+    try {
+      final x = Uint8List(1 << 20), y = Uint8List(1 << 20);
+      while (true) {
+        final n = first.readIntoSync(x);
+        if (second.readIntoSync(y) != n) return false;
+        if (n == 0) return true;
+        for (int i = 0; i < n; i++) {
+          if (x[i] != y[i]) return false;
+        }
+      }
+    } finally {
+      second.closeSync();
+    }
+  } finally {
+    first.closeSync();
+  }
+}
+
+Future<bool> sameContent(File a, File b) =>
+    Isolate.run(() => _sameContent(a, b));
+
+/// Keeps a list of what was copied. Neither cleanup nor rollback touches
+/// anything else, or a file that is no longer the same on both sides.
 class DirectoryCopy {
   final _entries = <(FileSystemEntity, FileSystemEntity)>[];
 
-  /// Undo the copy. The originals must still exist.
-  void discard() {
-    for (final (_, copy) in _entries.reversed) {
+  /// Undo the copy. A copy that differs from its original is kept.
+  Future<void> discard() => Isolate.run(() => _discard(false));
+
+  void _discard(bool unfinished) {
+    for (final (original, copy) in _entries.reversed) {
       try {
-        copy.deleteSync();
+        if (copy is! File ||
+            unfinished ||
+            _sameContent(original as File, copy)) {
+          copy.deleteSync();
+        }
       } catch (_) {
         // Something else is using the file or was added to the directory.
       }
     }
   }
 
-  void removeOriginals() {
+  /// Delete the originals, comparing each one with its copy right before.
+  /// When anything is different all originals are put back.
+  ///
+  /// [indexes] are files in the top directory that the app may already have
+  /// changed in the copy. They are removed last, and kept if they differ.
+  Future<void> removeOriginals([Set<String> indexes = const {}]) =>
+      Isolate.run(() => _removeOriginals(indexes));
+
+  void _removeOriginals(Set<String> indexes) {
     final removed = <(FileSystemEntity, FileSystemEntity)>[];
+    final top = _entries.isEmpty ? '' : _entries.first.$1.parent.path;
     try {
       for (final pair in _entries.reversed) {
-        pair.$1.deleteSync(); // Never recursively delete unverified children.
+        final (original, copy) = pair;
+        if (original is File) {
+          if (indexes.contains(original.name) && original.parent.path == top) {
+            continue;
+          }
+          if (!_sameContent(original, copy as File)) {
+            throw FileSystemException('原文件或副本在转移时发生了变化', original.path);
+          }
+        }
+        original.deleteSync(); // Never recursively delete unverified children.
         removed.add(pair);
       }
+      for (final (original, copy) in _entries) {
+        if (original is File && copy is File && _sameContent(original, copy)) {
+          original.deleteSync();
+          removed.add((original, copy));
+        }
+      }
     } catch (_) {
-      // A locked file can interrupt cleanup even after successful verification.
-      // Restore removed parents before their children. Keep the verified copy.
+      // Restore removed parents before their children.
       try {
         for (final (original, copy) in removed.reversed) {
-          if (copy is Directory) {
-            Directory(original.path).createSync();
+          if (_exists(original)) continue; // created again by something else
+          if (copy is File) {
+            copy.copySync(original.path);
+            if (!_sameContent(original as File, copy)) {
+              throw OriginalsLostException();
+            }
           } else {
-            (copy as File).copySync(original.path);
+            Directory(original.path).createSync();
           }
         }
       } catch (_) {
@@ -269,18 +337,45 @@ class DirectoryCopy {
   }
 }
 
-bool _containsDirectory(Directory parent, Directory child) {
-  for (var d = child; ; d = d.parent) {
-    if (FileSystemEntity.identicalSync(parent.path, d.path)) return true;
+String _resolve(String path) {
+  final directory = Directory(path);
+  return directory.existsSync()
+      ? directory.resolveSymbolicLinksSync()
+      : directory.absolute.path;
+}
+
+bool _isSame(String a, String b) =>
+    Directory(a).existsSync() &&
+    Directory(b).existsSync() &&
+    FileSystemEntity.identicalSync(_resolve(a), _resolve(b));
+
+bool _containsDirectory(String parent, String child) {
+  for (var d = Directory(_resolve(child)); ; d = d.parent) {
+    if (_isSame(parent, d.path)) return true;
     if (d.parent.path == d.path) return false;
   }
 }
 
+/// Whether a library in [path] contains the working files of the app.
+bool containsAppData(String path) =>
+    [App.dataPath, App.cachePath].any((dir) =>
+        _containsDirectory(path, dir));
+
+/// Whether [path] shares files with the app. Only the default download
+/// directory is reserved for the library.
+bool overlapsAppData(String path) {
+  if (_isSame(path, '${App.dataPath}/download')) return false;
+  return containsAppData(path) ||
+      [App.dataPath, App.cachePath].any((dir) =>
+          _containsDirectory(dir, path));
+}
+
 Future<DirectoryCopy> copyDirectory(Directory source, Directory destination) {
-  return Isolate.run(() async {
+  return Isolate.run(() {
     final from = Directory(source.resolveSymbolicLinksSync());
     final to = Directory(destination.resolveSymbolicLinksSync());
-    if (_containsDirectory(from, to) || _containsDirectory(to, from)) {
+    if (_containsDirectory(from.path, to.path) ||
+        _containsDirectory(to.path, from.path)) {
       throw const FileSystemException('下载目录不能相同或互相包含');
     }
     final copy = DirectoryCopy();
@@ -308,44 +403,16 @@ Future<DirectoryCopy> copyDirectory(Directory source, Directory destination) {
     try {
       walk(from, to);
       for (final (original, target) in copy._entries) {
-        if (original is File && target is File) {
-          if (original.lengthSync() != target.lengthSync() ||
-              await sha256.bind(original.openRead()).first !=
-                  await sha256.bind(target.openRead()).first) {
-            throw FileSystemException('复制校验失败', original.path);
-          }
+        if (original is File && !_sameContent(original, target as File)) {
+          throw FileSystemException('复制校验失败', original.path);
         }
       }
       return copy;
     } catch (_) {
-      copy.discard();
+      copy._discard(true);
       rethrow;
     }
   });
-}
-
-/// move all files and directories from source to destination
-Future<void> moveDirectory(Directory source, Directory destination) async {
-  try {
-    source = source.absolute;
-    destination = destination.absolute;
-    List<FileSystemEntity> contents = source.listSync();
-    for (FileSystemEntity content in contents) {
-      if (content is File) {
-        await content
-            .rename(destination.path + Platform.pathSeparator + content.name);
-      } else if (content is Directory) {
-        Directory newDirectory =
-            Directory(destination.path + Platform.pathSeparator + content.name);
-        newDirectory.createSync(recursive: true);
-        await moveDirectory(content, newDirectory);
-      }
-    }
-    await source.deleteIgnoreError(recursive: true);
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    rethrow;
-  }
 }
 
 ///检查下载目录是否可用, 不可用则重置
@@ -419,13 +486,15 @@ Future<String?> _exportData(String path, String appdataString,
 }
 
 Future<String> exportDataToFile(bool includeDownload, String outPath,
-    {int? version}) async {
+    {int? version, Map<String, String>? merged}) async {
   var path = App.dataPath;
   try {
     final snapshot = appdata.toJson();
     if (version != null) {
       snapshot["settings"] = List.of(appdata.settings)..[46] = '$version';
     }
+    // The cloud backups whose data is already part of this one.
+    if (merged != null) snapshot["merged"] = merged;
     var appdataString = const JsonEncoder().convert(snapshot);
     var downloadPath = includeDownload ? DownloadManager().path : null;
     var res = await compute<List<String?>, String?>(
@@ -479,10 +548,12 @@ Future<bool> runExportData(bool includeDownload) async {
   return true;
 }
 
-/// import data, filePath is used for webdav
-Future<bool> importData([String? filePath]) async {
-  final enableCheck = filePath != null;
-  var path = (await getApplicationSupportDirectory()).path;
+/// Import a file that the user picks, or [filePath].
+///
+/// Without [filePath] everything including the downloads is replaced.
+/// [restore] applies the settings even if they are not newer.
+Future<bool> importData([String? filePath, bool restore = false]) async {
+  final manual = filePath == null;
   if (filePath == null) {
     if (App.isMobile) {
       var params = const OpenFileDialogParams();
@@ -500,102 +571,170 @@ Future<bool> importData([String? filePath]) async {
       return false;
     }
   }
-  SingleInstanceCookieJar.instance?.dispose();
-  // WebDAV backups contain settings and metadata only. Keep the local
-  // queue, database and in-flight image writes alive during sync.
-  if (!enableCheck) DownloadManager().dispose();
-  String data = '';
+  final file = filePath;
   try {
-    data = await compute<List<String>, String>((data) async {
-      var path = data[0];
-      final temp = Directory("$path/dataTemp");
-      if (temp.existsSync()) temp.deleteSync(recursive: true);
-      ZipFile.openAndExtract(data[1], "$path/dataTemp");
-      var downloadPath = Directory(data[2]);
-      List<FileSystemEntity> contents = Directory("$path/dataTemp").listSync();
-      for (FileSystemEntity item in contents) {
-        if (item is Directory) {
-          if (item.name != "comic_source" && item.name != "download") {
-            item.renameSync('$path/dataTemp/download');
-          }
-        }
-      }
-      final json = File("$path/dataTemp/appdata").readAsStringSync();
-      int fileVersion = int.parse(
-          ((const JsonDecoder().convert(json))["settings"] as List)
-                  .elementAtOrNull(46) ??
-              "1");
-      if (fileVersion <= int.parse(data[3]) && data[4] == "1") {
-        return json;
-      }
-      var localFavorite = File('$path/dataTemp/localFavorite');
-      if (localFavorite.existsSync()) {
-        localFavorite.copySync('$path/localFavorite');
-      } else {
-        var localFavorite2 = File('$path/dataTemp/local_favorite.db');
-        localFavorite2.copySync('$path/local_favorite_temp.db');
-      }
-      var history = File('$path/dataTemp/history.db');
-      if (history.existsSync()) {
-        history.copySync('$path/history_temp.db');
-      }
-      var comicSource = Directory('$path/dataTemp/comic_source');
-      if (comicSource.existsSync()) {
-        Directory("$path/comic_source").deleteSync(recursive: true);
-        comicSource.renameSync('$path/comic_source');
-      }
-      var cookies = File('$path/dataTemp/cookies.db');
-      if (cookies.existsSync()) {
-        cookies.copySync('$path/cookies.db');
-      }
-      var downloadData = Directory("$path/dataTemp/download");
-      if (data[4] != "1" && downloadData.existsSync()) {
-        downloadPath.deleteSync(recursive: true);
-        downloadPath.createSync();
-        await moveDirectory(downloadData, downloadPath);
-      }
-      return json;
-    }, [
-      path,
-      filePath,
-      DownloadManager().path!,
-      appdata.settings[46],
-      (enableCheck ? "1" : "0")
-    ]);
+    if (manual) {
+      await Webdav.exclusive(() => importBackup(file, manual: true));
+    } else {
+      await importBackup(file, restore: restore);
+    }
+    return true;
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
     return false;
+  }
+}
+
+/// Merge a backup and return its app data.
+///
+/// The backup is unpacked and checked first. If it is damaged, a
+/// [FormatException] is thrown and nothing was changed. The version of the
+/// backup is only saved after everything else, so an interrupted import is
+/// repeated. Never starts an upload.
+///
+/// * [restore]: apply the settings even if they are not newer.
+/// * [keepSettings]: only merge favorites, history and tags.
+/// * [manual]: replace all settings and, if there are any, the downloads.
+Future<Map<String, dynamic>> importBackup(String file,
+    {bool restore = false,
+    bool keepSettings = false,
+    bool manual = false}) async {
+  final path = App.dataPath;
+  // Only used here. The library is never allowed inside the data directory.
+  final parent = Directory('$path/import_staging');
+  final current = DownloadManager().path;
+  if (current != null && !overlapsAppData(current)) {
+    await parent.deleteIgnoreError(recursive: true); // after a crash
+  }
+  parent.createSync(recursive: true);
+  final staging = parent.createTempSync().path;
+  final settings = List.of(appdata.settings);
+  Future<void> Function(bool success)? finishLibrary;
+  try {
+    // Read everything before changing anything.
+    final Map<String, dynamic> json;
+    final int version;
+    final List<List<Object?>> history;
+    final List<ImageFavorite> images;
+    final List<FavoriteItemWithFolderInfo> favorites;
+    var library = Directory('$staging/download');
+    try {
+      await Isolate.run(() => extractZip(file, staging));
+      for (final item in Directory(staging).listSync()) {
+        if (item is Directory &&
+            item.name != "comic_source" &&
+            item.name != "download" &&
+            !library.existsSync()) {
+          item.renameSync(library.path);
+        }
+      }
+      json = jsonDecode(File('$staging/appdata').readAsStringSync());
+      List<String>.from(json["firstUse"]);
+      version = int.parse(
+          List<String>.from(json["settings"]).elementAtOrNull(46) ?? "1");
+      final (rows, favoriteImages) =
+          HistoryManager.readBackup(File('$staging/history.db'));
+      history = [
+        ...rows,
+        for (final h in json.remove("history") as List? ?? [])
+          HistoryManager.toRow(History.fromMap(h)),
+      ];
+      images = favoriteImages;
+      final old = File('$staging/localFavorite');
+      favorites = LocalFavoritesManager.readBackup(
+          old.existsSync() ? old : File('$staging/local_favorite.db'));
+      if (manual && File('${library.path}/download.db').existsSync()) {
+        final db = sqlite3.open('${library.path}/download.db');
+        try {
+          db.select('SELECT id, json, directory FROM download');
+        } finally {
+          db.dispose();
+        }
+      }
+    } on FormatException {
+      rethrow;
+    } catch (e) {
+      throw FormatException('Damaged backup: $e');
+    }
+
+    final useSettings = manual ||
+        restore ||
+        (!keepSettings && version > int.parse(appdata.settings[46]));
+    HistoryManager().mergeBackup(history, images);
+    LocalFavoritesManager().mergeBackup(favorites);
+    if (manual && library.existsSync()) {
+      finishLibrary = await DownloadManager().replaceLibrary(library);
+    }
+    final sourcesChanged = _importSources(
+        Directory('$staging/comic_source'), staging, useSettings);
+    final cookies = File('$staging/cookies.db');
+    if (useSettings && cookies.existsSync() && cookies.lengthSync() > 0) {
+      SingleInstanceCookieJar.instance?.dispose();
+      try {
+        cookies.copySync('$path/cookies.db');
+      } finally {
+        SingleInstanceCookieJar.instance?.init();
+      }
+    }
+    if (!manual && (json["settings"] as List).length > 45) {
+      // Another device may use a different address, or have sync turned off.
+      json["settings"][45] = appdata.settings[45];
+    }
+    if (!appdata.readDataFromJson(json, useSettings)) {
+      throw Exception('Failed to read app data');
+    }
+    await appdata.writeData(false);
+    await appdata.writeHistory();
+    await finishLibrary?.call(true);
+    finishLibrary = null;
+    if (sourcesChanged || useSettings) {
+      try {
+        await ComicSource.reload();
+      } catch (e, s) {
+        Log.error("importData", "$e\n$s");
+      }
+    }
+    LocalFavoritesManager().updateUI();
+    return json;
+  } catch (_) {
+    // Including the version, so that this backup is tried again.
+    appdata.settings = settings;
+    final sources = Directory('$staging/old_sources');
+    if (sources.existsSync()) {
+      final current = Directory('$path/comic_source');
+      await current.deleteIgnoreError(recursive: true); // from the backup
+      sources.renameSync(current.path);
+    }
+    rethrow;
   } finally {
-    if (data.isNotEmpty) await ComicSource.reload();
-    SingleInstanceCookieJar.instance?.init();
-    if (!enableCheck) await DownloadManager().init();
-    await Directory("$path/dataTemp").deleteIgnoreError(recursive: true);
+    await finishLibrary?.call(false);
+    await Directory(staging).deleteIgnoreError(recursive: true);
   }
-  var json = const JsonDecoder().convert(data);
-  int fileVersion =
-      int.parse((json["settings"] as List).elementAtOrNull(46) ?? "1");
-  int appVersion = int.parse(appdata.settings[46]);
-  if (fileVersion <= appVersion && enableCheck) {
-    LogManager.addLog(
-        LogLevel.info,
-        "Appdata",
-        "The data file version is $fileVersion, while the app data version is "
-            "$appVersion\nStop importing data");
+}
+
+/// Replace the comic sources, or only add missing ones.
+bool _importSources(Directory from, String staging, bool replace) {
+  if (!from.existsSync()) return false;
+  final current = Directory('${App.dataPath}/comic_source');
+  if (replace) {
+    final old = Directory('$staging/old_sources');
+    if (current.existsSync()) current.renameSync(old.path);
+    try {
+      from.renameSync(current.path);
+    } catch (_) {
+      if (old.existsSync()) old.renameSync(current.path);
+      rethrow;
+    }
+    return true;
   }
-  // Another device may use a different address, or have sync turned off.
-  if (enableCheck && (json["settings"] as List).length > 45) {
-    json["settings"][45] = appdata.settings[45];
+  var changed = false;
+  current.createSync();
+  for (final file in from.listSync().whereType<File>()) {
+    if (_exists(File('${current.path}/${file.name}'))) continue;
+    file.copySync('${current.path}/${file.name}');
+    changed = true;
   }
-  var dataReadRes = appdata.readDataFromJson(json);
-  if (!dataReadRes) {
-    LogManager.addLog(
-        LogLevel.error, "Appdata", "appdata.readDataFromJson(json) failed");
-    return false;
-  }
-  await LocalFavoritesManager().readData();
-  LocalFavoritesManager().updateUI();
-  await HistoryManager().tryUpdateDb();
-  return true;
+  return changed;
 }
 
 void saveLog(String log) async {

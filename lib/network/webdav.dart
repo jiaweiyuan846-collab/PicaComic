@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
@@ -8,18 +10,107 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:pica_comic/tools/zip_check.dart';
 import 'package:webdav_client/webdav_client.dart' as dav;
 
 import '../base.dart';
 
+/// What this device knows about the backups in the cloud. It is only stored
+/// locally. Without it nothing is deleted and backups are merged again.
+class SyncState {
+  final File file;
+
+  /// Hash of the address that everything below belongs to.
+  String location = '';
+
+  /// Name and identity of the backups that were merged completely, or whose
+  /// data is part of one that was.
+  Map<String, String> seen = {};
+
+  /// Backups that this device uploaded. No other file is ever deleted.
+  Map<String, String> own = {};
+
+  /// Unfinished uploads of this device.
+  Set<String> parts = {};
+
+  /// There are local changes that were not uploaded yet.
+  bool pending = false;
+
+  SyncState(this.file) {
+    try {
+      if (!file.existsSync()) return;
+      final json = jsonDecode(file.readAsStringSync());
+      pending = json['pending'] == true;
+      final seen = Map<String, String>.from(json['seen']);
+      final own = Map<String, String>.from(json['own']);
+      parts = Set.from(json['parts']);
+      location = json['location'];
+      this.seen = seen;
+      this.own = own;
+    } catch (_) {
+      Log.warning('Sync', 'The sync state is not readable');
+    }
+  }
+
+  void select(String address) {
+    final hash = '${sha256.convert(utf8.encode(address))}';
+    if (hash == location) return;
+    location = hash;
+    seen = {};
+    own = {};
+    parts = {};
+  }
+
+  void save() {
+    try {
+      final temp = File('${file.path}.tmp');
+      temp.writeAsStringSync(
+          jsonEncode({
+            'location': location,
+            'seen': seen,
+            'own': own,
+            'parts': parts.toList(),
+            'pending': pending,
+          }),
+          flush: true);
+      temp.renameSync(file.path);
+    } catch (e) {
+      Log.warning('Sync', 'Could not save the sync state (${e.runtimeType})');
+    }
+  }
+}
+
+enum PullResult {
+  ok,
+
+  /// There is no backup.
+  empty,
+
+  /// All new backups are damaged.
+  damaged,
+
+  /// A backup is fine, but could not be merged.
+  failed,
+}
+
 class WebdavBackups {
   final dav.Client client;
   final String directory;
+  final SyncState state;
 
-  WebdavBackups(this.client, this.directory);
+  WebdavBackups(this.client, this.directory, this.state);
+
+  /// Not saved, a damaged file is tried again after a restart.
+  static final _damaged = <String>{};
+
+  /// A newer backup could not be used by the last [pull].
+  bool usedOlder = false;
+
+  /// The newest backup of this device was deleted by something else.
+  bool lostUpload = false;
 
   static int? _version(dav.File file) {
-    if (file.isDir == true) return null;
+    if (file.isDir != false) return null;
     final match = RegExp(r'^(\d+)\.picadata$').firstMatch(file.name ?? '');
     return match == null ? null : int.tryParse(match[1]!);
   }
@@ -29,97 +120,187 @@ class WebdavBackups {
   static List<dav.File> candidates(List<dav.File> files) => [
         ...files.where((f) => _version(f) != null).toList()
           ..sort((a, b) => _version(b)!.compareTo(_version(a)!)),
-        ...files.where((f) => f.isDir != true && f.name == 'picadata'),
+        ...files.where((f) => f.isDir == false && f.name == 'picadata'),
       ];
 
-  /// zip_flutter does not report errors. The end record of a zip is written
-  /// last, so a file without it was cut off.
-  static bool _isComplete(File archive) {
-    final size = archive.lengthSync();
-    final handle = archive.openSync();
-    try {
-      handle.setPositionSync(max(0, size - 65557));
-      final tail = handle.readSync(min(size, 65557));
-      for (int i = tail.length - 22; i >= 0; i--) {
-        if (tail[i] == 0x50 &&
-            tail[i + 1] == 0x4b &&
-            tail[i + 2] == 5 &&
-            tail[i + 3] == 6 &&
-            i + 22 + tail[i + 20] + 256 * tail[i + 21] == tail.length) {
-          return true;
+  static String _identity(dav.File file) => '${file.size}|${file.eTag ?? ''}|'
+      '${file.mTime?.toUtc().toIso8601String() ?? ''}';
+
+  bool _isKnown(dav.File file) =>
+      state.seen[file.name] == _identity(file) ||
+      state.own[file.name] == _identity(file);
+
+  String _key(dav.File file) =>
+      '${state.location}/${file.name}|${_identity(file)}';
+
+  /// Get backups from the newest to the oldest.
+  ///
+  /// [import] returns the app data of a backup. It throws a [FormatException]
+  /// if the backup is damaged, then the previous one is used.
+  ///
+  /// Without [restore] everything that is new gets merged. With it only the
+  /// newest usable backup is imported, even if it was merged before.
+  Future<PullResult> pull(Future<Map<String, dynamic>> Function(String) import,
+      {bool restore = false, String? local}) async {
+    final path = local ?? '${App.cachePath}/picadata';
+    final files = await client.readDir(directory);
+    final names = {for (final file in files) file.name};
+    final uploads = [
+      for (final name in state.own.keys) int.parse(name.split('.').first)
+    ];
+    lostUpload = uploads.isNotEmpty &&
+        !names.contains('${uploads.reduce(max)}.picadata');
+    usedOlder = false;
+    final backups = candidates(files);
+    if (backups.isEmpty) return PullResult.empty;
+    final firstSync = !backups.any(_isKnown);
+    var damaged = false, failed = false;
+    dav.File? newest;
+    final covered = <String, String>{};
+    for (final file in backups) {
+      if (!restore) {
+        if (_isKnown(file)) {
+          newest ??= file;
+          continue;
+        }
+        // The data of this one is part of a newer backup. On the first sync
+        // the history of the last years is not merged again, that would bring
+        // back everything that was deleted since.
+        if (newest != null &&
+            (covered[file.name] == _identity(file) ||
+                firstSync &&
+                    (_version(file) ?? 0) < (_version(newest) ?? 0) - 86400)) {
+          state.seen[file.name!] = _identity(file);
+          continue;
         }
       }
-      return false;
-    } finally {
-      handle.closeSync();
+      if (restore || !_damaged.contains(_key(file))) {
+        await client.read2File('$directory${file.name}', path);
+        if (file.size != null && file.size != File(path).lengthSync()) {
+          throw const HttpException('Interrupted download');
+        }
+        try {
+          final data = await import(path);
+          _damaged.remove(_key(file));
+          state.seen[file.name!] = _identity(file);
+          if (data['merged'] case final Map merged) {
+            merged.forEach((name, id) => covered['$name'] = '$id');
+          }
+          newest ??= file;
+          if (restore) break;
+          continue;
+        } on FormatException catch (e) {
+          // Kept in the cloud, only the user can decide to delete it.
+          Log.warning('Sync', 'Skipped a damaged backup (${e.message})');
+          _damaged.add(_key(file));
+        } catch (e) {
+          Log.error('Sync', 'Could not merge a backup (${e.runtimeType})');
+          failed = true;
+          if (newest == null) usedOlder = true;
+          continue;
+        }
+      }
+      // It does not matter when there is a newer one.
+      if (newest == null) damaged = usedOlder = true;
     }
+    state.seen.removeWhere((name, _) => !names.contains(name));
+    state.save();
+    if (failed && !(restore && newest != null)) return PullResult.failed;
+    return damaged && newest == null ? PullResult.damaged : PullResult.ok;
   }
 
-  Future<int> publish(int now, Future<String> Function(int) export) async {
+  Future<dav.File> _find(String name, int size) async {
+    // This client's readProps appends a slash, even for regular files.
+    final file =
+        (await client.readDir(directory)).singleWhere((f) => f.name == name);
+    if (file.isDir != false || file.size != size) {
+      throw const FormatException('Incomplete WebDAV backup');
+    }
+    return file;
+  }
+
+  /// Upload a new backup, read it back, and only then delete older ones that
+  /// this device uploaded on the same day.
+  ///
+  /// Returns the version and whether another device uploaded something that
+  /// was not merged yet.
+  Future<(int, bool)> publish(
+      int now, Future<String> Function(int) export) async {
     final files = await client.readDir(directory);
     final last = files.map(_version).nonNulls.fold(0, max);
     final version = max(now, last + 1);
-    final local = await export(version);
-    if (!_isComplete(File(local))) throw const FormatException('Bad export');
-    final size = File(local).lengthSync();
-    final temp =
-        '${directory}upload-$version-${Random.secure().nextInt(1 << 32)}.part';
-    final finalPath = '$directory$version.picadata';
-    Future<void> verify(String path) async {
-      // This client's readProps appends a slash, even for regular files.
-      final props = (await client.readDir(directory))
-          .singleWhere((f) => '$directory${f.name}' == path);
-      if (props.isDir == true || props.size != size) {
-        throw const FormatException('Incomplete WebDAV backup');
-      }
-    }
-
+    final local = File(await export(version));
+    zipEntries(local.path);
+    final size = local.lengthSync();
     // Even older clients that split at the first dot ignore this staging name.
-    await client.writeFromFile(local, temp);
-    await verify(temp);
+    final part = 'upload-$version-${Random.secure().nextInt(1 << 32)}.part';
+    final name = '$version.picadata';
+    state.parts.add(part);
+    state.save();
+    await client.writeFromFile(local.path, '$directory$part');
+    await _find(part, size);
     // The client would repeat a MOVE forever when it gets a conflict.
     client.c.options.validateStatus = (status) => status != 409;
-    await client.rename(temp, finalPath, false);
-    await verify(finalPath);
+    await client.rename('$directory$part', '$directory$name', false);
+    final uploaded = await _find(name, size);
+    final copy = File('${local.path}.check');
+    try {
+      await client.read2File('$directory$name', copy.path);
+      if (!await sameContent(local, copy)) {
+        throw const FormatException('The uploaded backup is different');
+      }
+    } finally {
+      if (copy.existsSync()) copy.deleteSync();
+    }
+    state.own[name] = _identity(uploaded);
+    state.parts.remove(part);
+    state.save();
+    await _prune(version, now);
+    final foreign = candidates(await client.readDir(directory))
+        .any((f) => !_isKnown(f) && !_damaged.contains(_key(f)));
+    return (version, foreign);
+  }
+
+  /// Only files that this device created and that were not changed since.
+  Future<void> _prune(int version, int now) async {
+    final List<dav.File> files;
+    try {
+      files = await client.readDir(directory);
+    } catch (_) {
+      return;
+    }
     for (final file in files) {
       final old = _version(file);
-      final part = RegExp(r'^upload-(\d+)-\d+\.part$').firstMatch(file.name ?? '');
-      // An upload that another device is still running is younger than a day.
-      final stale = part != null && int.parse(part[1]!) < now - 86400;
-      if (!stale && (old == null || old ~/ 86400 != now ~/ 86400)) continue;
+      final backup = old != null &&
+          old < version &&
+          old ~/ 86400 == now ~/ 86400 &&
+          // Without these a file that was replaced can not be recognized.
+          (file.mTime != null || (file.eTag ?? '').isNotEmpty) &&
+          state.own[file.name] == _identity(file);
+      final part = file.isDir == false && state.parts.contains(file.name);
+      if (!backup && !part) continue;
       try {
-        await client.remove('$directory${file.name}');
+        final tag = file.eTag ?? '';
+        final response = await client.c
+            .req(client, 'DELETE', '$directory${file.name}',
+                optionsHandler: (options) {
+          // Not when it was replaced since the list was read.
+          if (tag.startsWith('"')) options.headers?['if-match'] = tag;
+        });
+        final status = response.statusCode ?? 0;
+        if (status != 404 && (status < 200 || status >= 300)) {
+          throw HttpException('$status');
+        }
+        state.own.remove(file.name);
+        state.parts.remove(file.name);
       } catch (_) {
         Log.warning('Sync', 'Could not remove an older backup');
       }
     }
-    return version;
-  }
-
-  /// Import the newest complete backup.
-  ///
-  /// [current] is the local version for an automatic sync, which has nothing to
-  /// do when there is no newer backup. It is null when the user asks for one.
-  Future<bool> download(String? current, Future<bool> Function(String) import,
-      [String? local]) async {
-    final path = local ?? '${App.cachePath}/picadata';
-    for (final file in candidates(await client.readDir(directory))) {
-      final version = _version(file);
-      if (current != null &&
-          version != null &&
-          version <= (int.tryParse(current) ?? 0)) {
-        return true;
-      }
-      await client.read2File('$directory${file.name}', path);
-      final archive = File(path);
-      if ((file.size ?? 0) > 0 && file.size != archive.lengthSync()) {
-        throw const FormatException('Interrupted download');
-      }
-      if (_isComplete(archive)) return import(path);
-      // Left by an interrupted upload of an older app version.
-      Log.warning('Sync', 'Skipped an incomplete backup');
-    }
-    return current != null;
+    final names = {for (final file in files) file.name};
+    state.own.removeWhere((name, _) => !names.contains(name));
+    state.parts.removeWhere((name) => !names.contains(name));
+    state.save();
   }
 }
 
@@ -128,19 +309,36 @@ class Webdav {
   static Future<bool>? _queuedUpload;
   static bool _syncing = false;
   static bool _reportedFailure = false;
+  static bool _onlyDamaged = false;
+  static SyncState? _state;
 
-  /// An automatic upload replaces the newest backup, which may come from
-  /// another device. It must be merged once before that is allowed.
-  static bool _merged = false;
+  static SyncState get state =>
+      _state ??= SyncState(File('${App.dataPath}/webdav_sync.json'));
+
+  /// What went wrong or needs attention in the last operation.
+  static String? problem;
+
+  /// Replaces the import in tests.
+  @visibleForTesting
+  static Future<bool> Function(String)? importer;
+  @visibleForTesting
+  static Future<String> Function(int) exporter = (version) => exportDataToFile(
+      false, '${App.cachePath}/sync.picadata',
+      version: version, merged: {...state.seen, ...state.own});
 
   @visibleForTesting
-  static Future<bool> Function(String) importer = importData;
-  @visibleForTesting
-  static Future<String> Function(int) exporter = (version) =>
-      exportDataToFile(false, '${App.cachePath}/sync.picadata',
-          version: version);
-  @visibleForTesting
-  static void reset() => _merged = _syncing = _reportedFailure = false;
+  static void reset() {
+    _syncing = _reportedFailure = _onlyDamaged = false;
+    _state = problem = null;
+  }
+
+  /// All app data was cleared.
+  static void forget() {
+    state
+      ..select('')
+      ..pending = false
+      ..save();
+  }
 
   static List<String>? _parse(String config) {
     final configs = config.split(';');
@@ -149,19 +347,29 @@ class Webdav {
 
   /// Persisted, so that changes made offline are uploaded by a later sync.
   static void _setPending(bool value) {
-    final flag = value ? '1' : '0';
-    if (appdata.implicitData[4] == flag) return;
-    appdata.implicitData[4] = flag;
-    appdata.writeImplicitData();
+    if (state.pending == value) return;
+    state.pending = value;
+    state.save();
+  }
+
+  static Future<Map<String, dynamic>> _import(String path,
+      {bool restore = false, bool keepSettings = false}) async {
+    if (importer == null) {
+      return importBackup(path, restore: restore, keepSettings: keepSettings);
+    }
+    if (!await importer!(path)) throw StateError('Import failed');
+    return {};
   }
 
   static Future<bool> _run(String? config, bool upload) async {
     final configs = _parse(config ?? appdata.settings[45]);
     if (configs == null) return true;
+    String? issue;
     try {
       if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
         configs[3] += '/';
       }
+      state.select('${configs[0]};${configs[1]};${configs[3]}');
       // The send and receive timeouts limit the whole transfer.
       final client =
           dav.newClient(configs[0], user: configs[1], password: configs[2])
@@ -169,24 +377,50 @@ class Webdav {
             ..setSendTimeout(300000)
             ..setReceiveTimeout(300000);
       if (upload) client.setHeaders({'content-type': 'text/plain'});
-      final backups = WebdavBackups(client, configs[3]);
-      if (!upload || (config == null && !_merged)) {
-        final current = config == null ? appdata.settings[46] : null;
-        if (!await backups.download(current, importer)) return false;
-        _merged = true;
-        if (!upload) return true;
+      final backups = WebdavBackups(client, configs[3], state);
+      if (!upload || config == null) {
+        final restore = config != null;
+        // Local settings are newer than those in the cloud when uploading.
+        final result = await backups.pull(
+            (path) => _import(path, restore: restore, keepSettings: upload),
+            restore: restore);
+        _onlyDamaged = result == PullResult.damaged;
+        if (!restore && backups.lostUpload) _setPending(true);
+        issue = switch (result) {
+          PullResult.ok when backups.usedOlder => "最新的云端备份不可用, 已使用较早的一份".tl,
+          PullResult.ok => null,
+          PullResult.empty => restore ? "云端没有备份".tl : null,
+          PullResult.damaged => "云端备份已损坏, 文件已保留".tl,
+          PullResult.failed => "云端备份合并失败, 文件已保留, 稍后会重试".tl,
+        };
+        if (!upload) {
+          return result == PullResult.ok ||
+              (result == PullResult.empty && !restore);
+        }
+        if (result == PullResult.failed) return false;
       }
-      final version = await backups.publish(
+      final (version, foreign) = await backups.publish(
           DateTime.now().millisecondsSinceEpoch ~/ 1000, exporter);
-      _merged = true;
       if (_queuedUpload == null) _setPending(false);
       appdata.settings[46] = version.toString();
       await appdata.updateSettings(false);
+      // Another device uploaded at the same time, merge its backup too.
+      if (foreign && config == null) uploadData();
       return true;
     } catch (e) {
+      final code = e is DioException ? e.response?.statusCode : null;
+      issue = code == 401 || code == 403
+          ? "云端拒绝访问, 请检查账号和密码".tl
+          : code != null
+              ? "${"云端返回错误, 原有备份已保留".tl} ($code)"
+              : e is DioException || e is HttpException || e is SocketException
+                  ? "无法连接云端, 请检查网络".tl
+                  : "同步出错, 原有备份已保留".tl;
       Log.error('Sync',
           'WebDAV ${upload ? "upload" : "download"} failed (${_describe(e)})');
       return false;
+    } finally {
+      problem = issue;
     }
   }
 
@@ -197,33 +431,41 @@ class Webdav {
           ? e.message
           : '${e.runtimeType}';
 
-  // Serialize imports and exports. Coalesce automatic uploads while one runs.
-  static Future<bool> _enqueue(Future<bool> Function() run) {
+  /// Run after all imports and exports that were started before.
+  static Future<T> exclusive<T>(Future<T> Function() run) {
     final task = (_last ?? Future.value(true)).then((_) => run());
-    _last = task;
-    return task.whenComplete(() {
-      if (_last == task) _last = null;
+    final last = task.then((_) => true, onError: (_) => false);
+    _last = last;
+    last.whenComplete(() {
+      if (_last == last) _last = null;
     });
+    return task;
   }
 
   /// Sync current data to webdav server. Return true if success.
+  ///
+  /// With [config], the user wants to upload the local data as it is. Without
+  /// it, new backups of other devices are merged first.
   static Future<bool> uploadData([String? config]) {
-    if (config != null) return _enqueue(() => _run(config, true));
+    if (config != null) return exclusive(() => _run(config, true));
     if (_parse(appdata.settings[45]) == null) return Future.value(true);
     _setPending(true);
-    return _queuedUpload ??= _enqueue(() {
+    // Coalesce automatic uploads while one runs.
+    return _queuedUpload ??= exclusive(() {
       _queuedUpload = null;
       return _run(null, true);
     });
   }
 
+  /// With [config], the user wants to restore the newest backup. Without it,
+  /// new backups are merged. Never uploads anything.
   static Future<bool> downloadData([String? config]) =>
-      _enqueue(() => _run(config, false));
+      exclusive(() => _run(config, false));
 
   static void syncData({bool manual = false}) async {
     if (_syncing || _parse(appdata.settings[45]) == null) return;
     _syncing = true;
-    // Report an outage once, later attempts stay silent until one succeeds.
+    // Report a problem once, later attempts stay silent until one succeeds.
     final show = manual || !_reportedFailure;
     final controller = show
         ? showLoadingDialog(
@@ -235,19 +477,20 @@ class Webdav {
           )
         : null;
     var res = await downloadData();
-    for (int i = 1; !res && i < 3; i++) {
+    for (int i = 1; !res && !_onlyDamaged && i < 3; i++) {
       await Future.delayed(Duration(seconds: i));
       res = await downloadData();
     }
+    final reason = problem;
     await Future.delayed(const Duration(milliseconds: 50));
     controller?.close();
     _syncing = false;
     _reportedFailure = !res;
-    if (res) {
-      if (appdata.implicitData[4] == '1') uploadData();
-    } else if (show) {
+    // A damaged backup is kept, uploading a good one is safe.
+    if ((res || _onlyDamaged) && state.pending) uploadData();
+    if (show && reason != null) {
       showToast(
-        message: "同步失败，稍后可重试".tl,
+        message: res ? reason : "${"同步失败，稍后可重试".tl}\n$reason",
         trailing: Button.icon(
           onPressed: () => syncData(manual: true),
           icon: const Icon(Icons.refresh),

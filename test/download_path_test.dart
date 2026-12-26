@@ -15,12 +15,15 @@ void main() {
 
   setUpAll(() async => root = await initTestApp());
   setUp(() async {
-    source = root.createTempSync('from-');
-    target = root.createTempSync('to-');
+    source = createLibrary();
+    target = createLibrary();
     appdata.settings[22] = source.path;
     await manager.init();
   });
-  tearDown(() => manager.dispose());
+  tearDown(() {
+    manager.dispose();
+    deleteLibraries();
+  });
   tearDownAll(() => root.deleteSync(recursive: true));
 
   File page(Directory dir, String name, [String data = 'original']) =>
@@ -71,7 +74,7 @@ void main() {
     final child = Directory('${source.path}/child')..createSync();
     expect(await manager.updatePath('${source.path}/.'), 'ok');
     expect(await manager.updatePath(child.path), isNot('ok'));
-    expect(await manager.updatePath(root.path), isNot('ok'));
+    expect(await manager.updatePath(source.parent.path), isNot('ok'));
     expect(child.listSync(), isEmpty);
     expectUnchanged(original);
   });
@@ -98,15 +101,119 @@ void main() {
     expect(await manager.updatePath(target.path), 'ok');
   });
 
-  test('an interrupted cleanup restores the pages it removed', () async {
-    final folder = root.createTempSync('cleanup-');
-    final original = page(folder, 'book/page');
-    final Future<dynamic> copying = copyDirectory(folder, target);
-    final copy = await copying;
-    final added = page(folder, 'book/new', 'new');
-    expect(copy.removeOriginals, throwsA(isA<FileSystemException>()));
+  group('pages that change after they were copied', () {
+    // Not the library of the manager, its open database can not be removed.
+    setUp(() {
+      source = createLibrary();
+      target = createLibrary();
+    });
+
+    /// [change] happens after the copy was compared and before the originals
+    /// are removed.
+    Future<void> transfer(void Function() change) async {
+      final copy = await copyDirectory(source, target);
+      change();
+      try {
+        await Future.sync(() => (copy as dynamic).removeOriginals());
+      } catch (_) {
+        await Future.sync(() => (copy as dynamic).discard());
+      }
+    }
+
+    String read(String name) => [source, target]
+        .map((dir) => File('${dir.path}/$name'))
+        .firstWhere((file) => file.existsSync())
+        .readAsStringSync();
+
+    test('a changed original is kept', () async {
+      page(source, 'a/0.png');
+      final original = page(source, 'b/0.png');
+      await transfer(() => original.writeAsStringSync('modified'));
+      expect(original.readAsStringSync(), 'modified');
+      expect(read('a/0.png'), 'original');
+    });
+
+    test('a page whose copy disappeared is kept', () async {
+      page(source, 'a/0.png');
+      final original = page(source, 'b/0.png');
+      await transfer(() => File('${target.path}/b/0.png').deleteSync());
+      expect(original.readAsStringSync(), 'original');
+      expect(read('a/0.png'), 'original');
+    });
+
+    test('a page whose copy was damaged is kept', () async {
+      final original = page(source, 'b/0.png');
+      await transfer(
+          () => File('${target.path}/b/0.png').writeAsStringSync('damaged!'));
+      expect(original.readAsStringSync(), 'original');
+    });
+
+    test('a page that only exists as a copy is not removed with it', () async {
+      page(source, 'a/0.png');
+      page(source, 'b/0.png');
+      await transfer(() => File('${source.path}/a/0.png').deleteSync());
+      expect(read('a/0.png'), 'original');
+      expect(read('b/0.png'), 'original');
+    });
+
+    test('a page that was added is kept', () async {
+      page(source, 'a/0.png');
+      await transfer(() => page(source, 'a/new', 'new'));
+      expect(read('a/0.png'), 'original');
+      expect(File('${source.path}/a/new').readAsStringSync(), 'new');
+    });
+  });
+
+  test('a page that disappears from the new library is not lost', () async {
+    page(source, 'a/0.png');
+    page(source, 'b/0.png');
+    // Many pages, so that this happens while the originals are removed.
+    for (int i = 0; i < 300; i++) {
+      page(source, 'c/$i.png', '$i' * 5000);
+    }
+    final moving = manager.updatePath(target.path);
+    while (manager.path != target.path) {
+      await Future.delayed(const Duration(milliseconds: 1));
+    }
+    final copy = File('${target.path}/a/0.png');
+    if (copy.existsSync()) copy.deleteSync();
+    await moving;
+    for (int i = 0; i < 300; i++) {
+      expect(File('${manager.path}/c/$i.png').existsSync(), isTrue);
+    }
+    expect([source, target].any((d) => File('${d.path}/a/0.png').existsSync()),
+        isTrue);
+  });
+
+  test('directories that the app uses are refused', () async {
+    final original = page(source, 'book/0.png');
+    final history = page(root, 'history.db', 'history');
+    final inside = Directory('${root.path}/comic_source')..createSync();
+    for (final path in [root.path, inside.path, root.parent.path]) {
+      for (final transform in [true, false]) {
+        expect(
+            await manager.updatePath(path, transform: transform), isNot('ok'));
+        expectUnchanged(original);
+      }
+    }
+    expect(history.readAsStringSync(), 'history');
+    expect(inside.listSync(), isEmpty);
+
+    // The default directory is inside, but reserved for the library.
+    expect(await manager.updatePath(''), 'ok');
+    expect(File('${root.path}/download/book/0.png').existsSync(), isTrue);
+    expect(await manager.updatePath(source.path), 'ok');
     expect(original.readAsStringSync(), 'original');
-    expect(added.readAsStringSync(), 'new');
+  });
+
+  test('a library that contains the app data is not moved', () async {
+    manager.dispose();
+    appdata.settings[22] = root.path;
+    await manager.init();
+    final history = page(root, 'history.db', 'history');
+    expect(await manager.updatePath(target.path), isNot('ok'));
+    expect(history.readAsStringSync(), 'history');
+    expect(target.listSync(), isEmpty);
   });
 
   test('originals that are in use roll the whole transfer back', () async {

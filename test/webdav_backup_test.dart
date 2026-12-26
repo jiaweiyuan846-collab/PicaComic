@@ -1,12 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/webdav.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webdav_client/webdav_client.dart' as dav;
 
 import 'fake_webdav.dart';
@@ -15,10 +15,12 @@ void main() {
   late Directory root;
   late FakeWebdav server;
   late WebdavBackups backups;
+  late SyncState state;
   const now = 1700000000;
   const old = '/$now.picadata';
   const next = '/1700000001.picadata';
   final zip = emptyZip;
+  late PullResult result;
 
   setUpAll(() async {
     root = await initTestApp();
@@ -28,10 +30,14 @@ void main() {
     server = FakeWebdav();
     await server.start();
     server.files[old] = zip;
-    backups = WebdavBackups(dav.newClient(server.url), '/');
+    resetSync();
+    state = SyncState(File('${root.path}/state.json'))..select('test');
+    backups = WebdavBackups(dav.newClient(server.url), '/', state);
   });
   tearDown(() async {
     appdata.settings[45] = '';
+    final file = File('${root.path}/state.json');
+    if (file.existsSync()) file.deleteSync();
     await server.stop();
   });
   tearDownAll(() => root.deleteSync(recursive: true));
@@ -40,11 +46,18 @@ void main() {
     return (File('${root.path}/export')..writeAsBytesSync(zip)).path;
   }
 
-  Future<bool> download([String? current]) => backups.download(current,
-          (path) async {
-        expect(File(path).readAsBytesSync(), zip);
-        return true;
-      }, '${root.path}/download');
+  /// The names of the backups that were imported.
+  Future<List<String>> download({bool restore = false}) async {
+    final imported = <String>[];
+    result = await backups.pull((path) async {
+      if (!listEquals(File(path).readAsBytesSync(), zip)) {
+        throw const FormatException('Damaged');
+      }
+      imported.add(server.requests.last);
+      return {};
+    }, restore: restore, local: '${root.path}/download');
+    return imported;
+  }
 
   group('publish', () {
     for (final mode in ['put', 'short', 'move', 'conflict', 'verify']) {
@@ -56,8 +69,11 @@ void main() {
         if (mode != 'verify') {
           expect(server.files.containsKey(next), isFalse);
           expect(server.files.keys.any((k) => k.endsWith('.part')), isTrue);
-          expect(await download(), isTrue);
-          expect(server.requests.last, 'GET $old');
+          expect(await download(), ['GET $old']);
+          // The own unfinished upload is removed once a complete one exists.
+          server.failure = '';
+          await backups.publish(now, export);
+          expect(server.files, {old: zip, next: zip});
         }
       });
     }
@@ -73,45 +89,87 @@ void main() {
       expect(server.writes, isEmpty);
     });
 
-    test('verifies before pruning only backups of the same day', () async {
-      const part = '/upload-${now - 86401}-1.part';
-      const running = '/upload-${now - 60}-1.part';
-      final kept = {
+    test('only replaces what this device uploaded on the same day', () async {
+      final foreign = {
+        old: zip,
         '/${now - 100000}.picadata': zip,
         '/1700000005.jpg': [1],
         '/1700000006.picadata.part': [2],
-        running: [3],
+        '/upload-${now - 90000}-1.part': [3],
+        '/upload-${now - 60}-1.part': [4],
       };
-      server.files.addAll({...kept, part: [4]});
-      expect(await backups.publish(now, export), now + 1);
-      expect([for (final w in server.writes) w.split('-').first], [
-        'PUT /upload', 'MOVE /upload', 'DELETE $old', 'DELETE /upload', //
-      ]);
-      expect(server.files, {...kept, next: zip});
-      expect(await download(), isTrue);
-      expect(server.requests.last, 'GET $next');
+      server.files.addAll(foreign);
+      server.directories.add('/upload-1-1.part');
+      state.parts.add('upload-1-1.part');
+      expect(await backups.publish(now, export), (now + 1, true));
+      expect(server.files, {...foreign, next: zip});
+      server.requests.clear();
+      expect(await backups.publish(now, export), (now + 2, true));
+      expect([for (final w in server.writes) w.split('-').first],
+          ['PUT /upload', 'MOVE /upload', 'DELETE $next']);
+      expect(server.files, {...foreign, '/1700000002.picadata': zip});
+      expect(server.directories, ['/upload-1-1.part']);
+      expect(await download(), contains('GET $old'));
+      expect((await backups.publish(now, export)).$2, isFalse);
+    });
+
+    test('an own backup that was replaced since is kept', () async {
+      server.files.clear();
+      await backups.publish(now, export);
+      final name = server.files.keys.single;
+      server.files[name] = [...zip, 1];
+      await backups.publish(now, export);
+      expect(server.files[name], [...zip, 1]);
+      // Also when it happens right before it would be deleted.
+      final last = server.files.keys.last;
+      server.onRequest = (request) {
+        if (request == 'DELETE $last') server.files[last] = [2];
+      };
+      await backups.publish(now, export);
+      expect(server.files[last], [2]);
+    });
+
+    test('content that the server damaged does not replace anything', () async {
+      server.files.clear();
+      await backups.publish(now, export);
+      final good = server.files.keys.single;
+      server.failure = 'corrupt';
+      await expectLater(backups.publish(now, export), throwsFormatException);
+      expect(server.files[good], zip);
+    });
+
+    test('losing the local state only keeps more files', () async {
+      server.files.clear();
+      await backups.publish(now, export);
+      File('${root.path}/state.json').writeAsStringSync('{"own": 1');
+      final fresh = SyncState(File('${root.path}/state.json'))..select('test');
+      await WebdavBackups(dav.newClient(server.url), '/', fresh)
+          .publish(now, export);
+      expect(server.files, hasLength(2));
     });
 
     test('cleanup failure keeps both complete versions', () async {
+      await backups.publish(now, export);
       server.failure = 'delete';
-      expect(await backups.publish(now, export), now + 1);
-      expect(server.files[old], zip);
-      expect(server.files[next], zip);
+      await backups.publish(now, export);
+      expect(server.files, hasLength(3));
     });
   });
 
   group('download', () {
-    test('a truncated backup is skipped for the previous complete one',
-        () async {
+    test('a damaged backup is skipped for the previous complete one', () async {
       server.files[next] = zip.sublist(0, zip.length - 1);
       server.files['/1700000002.picadata'] = [];
-      expect(await download(), isTrue);
-      expect(server.requests.last, 'GET $old');
-      // Nothing complete is newer than the local data.
-      expect(await download('$now'), isTrue);
-      expect(server.requests.last, 'GET $next');
-      // The next upload is newer than the broken ones.
-      expect(await backups.publish(now, export), 1700000003);
+      expect(await download(), ['GET $old']);
+      expect(result, PullResult.ok);
+      expect(backups.usedOlder, isTrue);
+      expect(await download(restore: true), ['GET $old']);
+      // The next upload is newer than the damaged ones, which are kept.
+      expect((await backups.publish(now, export)).$1, 1700000003);
+      expect(server.files, hasLength(4));
+      // They do not matter anymore.
+      expect(await download(), isEmpty);
+      expect(result, PullResult.ok);
     });
 
     test('a dropped connection is a failure, not an older backup', () async {
@@ -119,6 +177,8 @@ void main() {
       server.failure = 'get';
       await expectLater(download(), throwsA(anything));
       expect(server.requests.last, 'GET $next');
+      server.failure = '';
+      expect(await download(), contains('GET $next'));
     });
 
     test('the name without a version works, other files do not', () async {
@@ -126,14 +186,34 @@ void main() {
         ..clear()
         ..['/picadata'] = zip
         ..['/123.partial'] = [1];
-      expect(await download(), isTrue);
-      expect(server.requests.last, 'GET /picadata');
+      expect(await download(), ['GET /picadata']);
     });
 
-    test('an empty directory only fails when the user asks for data', () async {
+    test('nothing usable is not the same as nothing', () async {
+      server.files[old] = [1];
+      expect(await download(), isEmpty);
+      expect(result, PullResult.damaged);
       server.files.clear();
-      expect(await download('$now'), isTrue);
-      expect(await download(), isFalse);
+      expect(await download(), isEmpty);
+      expect(result, PullResult.empty);
+    });
+
+    test('merges everything that is new, once', () async {
+      expect(await download(), ['GET $old']);
+      expect(await download(), isEmpty);
+      server.files['/1600000000.picadata'] = zip;
+      server.files[next] = zip;
+      expect(await download(), ['GET $next', 'GET /1600000000.picadata']);
+      expect(await download(), isEmpty);
+      expect(await download(restore: true), ['GET $next']);
+    });
+
+    test('the first sync does not bring back years of history', () async {
+      server.files['/1600000000.picadata'] = zip;
+      server.files['/${now - 60}.picadata'] = zip;
+      expect(await download(), ['GET $old', 'GET /${now - 60}.picadata']);
+      expect(await download(), isEmpty);
+      expect(server.files, hasLength(3));
     });
   });
 
@@ -142,7 +222,6 @@ void main() {
 
     setUp(() {
       imported = [];
-      Webdav.reset();
       Webdav.exporter = export;
       Webdav.importer = (path) async {
         // What the settings in the newest backup would do.
@@ -152,7 +231,6 @@ void main() {
       };
       appdata.settings[45] = server.config;
       appdata.settings[46] = '$now';
-      appdata.implicitData[4] = '0';
     });
 
     test('works again after an outage with the same config', () async {
@@ -161,7 +239,7 @@ void main() {
       server.failure = '';
       expect(await Webdav.downloadData(), isTrue);
       expect(appdata.settings[45] == server.config, isTrue);
-      expect(imported, isEmpty);
+      expect(imported, ['GET $old']);
     });
 
     test('merges a newer backup before replacing it', () async {
@@ -171,7 +249,7 @@ void main() {
       expect(await Webdav.uploadData(), isFalse);
       server.failure = '';
       expect(await Webdav.uploadData(), isTrue);
-      expect(imported, ['GET $next']);
+      expect(imported, ['GET $next', 'GET $old']);
       expect(server.requests.indexOf('GET $next'),
           lessThan(server.requests.indexWhere((r) => r.startsWith('PUT'))));
       expect(int.parse(appdata.settings[46]), greaterThan(now + 1));
@@ -179,7 +257,7 @@ void main() {
 
       // Merged once, later changes are uploaded directly.
       expect(await Webdav.uploadData(), isTrue);
-      expect(imported, hasLength(1));
+      expect(imported, hasLength(2));
     });
 
     test('never replaces a backup that could not be merged', () async {
@@ -189,7 +267,7 @@ void main() {
       expect(server.writes, isEmpty);
       // Unless the user chooses to upload.
       expect(await Webdav.uploadData(server.config), isTrue);
-      expect(await Webdav.uploadData(), isTrue);
+      expect(server.files.keys, containsAll([old, next]));
     });
 
     test('changes at the same time are uploaded once more, not each', () async {
@@ -210,21 +288,21 @@ void main() {
 
     testWidgets('changes made offline are uploaded by the next sync',
         (tester) async {
-      await tester.pumpWidget(MaterialApp(
-          navigatorKey: App.navigatorKey, home: const Scaffold()));
+      await tester.pumpWidget(
+          MaterialApp(navigatorKey: App.navigatorKey, home: const Scaffold()));
       await tester.runAsync(() async {
         server.failure = 'offline';
         expect(await Webdav.uploadData(), isFalse);
-        final prefs = await SharedPreferences.getInstance();
-        await Future.delayed(const Duration(milliseconds: 50));
-        expect(prefs.getStringList('implicitData')![4], '1');
+        Webdav.reset();
+        expect(Webdav.state.pending, isTrue);
 
         server.failure = '';
         server.requests.clear();
         Webdav.syncData();
         await Future.delayed(const Duration(seconds: 1));
         expect(server.requests.where((r) => r.startsWith('PUT')), hasLength(1));
-        expect(prefs.getStringList('implicitData')![4], '0');
+        Webdav.reset();
+        expect(Webdav.state.pending, isFalse);
 
         server.requests.clear();
         Webdav.syncData();

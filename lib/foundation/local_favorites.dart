@@ -400,6 +400,84 @@ class LocalFavoritesManager {
     Webdav.uploadData();
   }
 
+  /// Read the favorites of a backup, a database or the older json format.
+  /// Throws if it is not usable.
+  static List<FavoriteItemWithFolderInfo> readBackup(File file) {
+    if (file.uri.pathSegments.last == "localFavorite") {
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      return [
+        for (final folder in json.keys)
+          for (final comic in json[folder])
+            FavoriteItemWithFolderInfo(FavoriteItem.fromJson(comic), folder)
+      ];
+    }
+    if (!file.existsSync()) {
+      throw const FormatException("No favorites in the backup");
+    }
+    // An empty file is exported when there was no database.
+    if (file.lengthSync() == 0) return [];
+    final db = sqlite3.open(file.path);
+    try {
+      if (db.select("PRAGMA quick_check(1);").first.columnAt(0) != "ok") {
+        throw const FormatException("Damaged favorites database");
+      }
+      final folders = db
+          .select("SELECT name FROM sqlite_master WHERE type='table';")
+          .map((element) => element["name"] as String)
+          .toList();
+      final order = <String, int>{
+        if (folders.contains('folder_order'))
+          for (final row in db.select("select * from folder_order;"))
+            row["folder_name"]: row["order_value"] ?? 0
+      };
+      folders.remove('folder_sync');
+      folders.remove('folder_order');
+      folders.sort((a, b) => (order[a] ?? 0) - (order[b] ?? 0));
+      return [
+        for (final folder in folders)
+          for (final row
+              in db.select('select * from "${folder.replaceAll('"', '""')}";'))
+            FavoriteItemWithFolderInfo(FavoriteItem.fromRow(row), folder)
+      ];
+    } finally {
+      db.dispose();
+    }
+  }
+
+  /// Add what does not exist yet, either everything or nothing.
+  void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      final existing = folderNames.toSet();
+      for (final FavoriteItemWithFolderInfo(:comic, :folder) in comics) {
+        final table = folder.replaceAll('"', '""');
+        if (existing.add(folder)) _createTable(table);
+        if (comicExists(table, comic.target, comic.type.key)) continue;
+        _db.execute("""
+          insert into "$table" (target, name, author, type, tags, cover_path, time, display_order)
+          values (?, ?, ?, ?, ?, ?, ?, ?);
+        """, [
+          comic.target,
+          comic.name,
+          comic.author,
+          comic.type.key,
+          comic.tags.join(','),
+          comic.coverPath,
+          comic.time,
+          appdata.settings[53] == "0"
+              ? maxValue(table) + 1
+              : minValue(table) - 1,
+        ]);
+      }
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
+    } finally {
+      _modifiedAfterLastCache = true;
+    }
+  }
+
   /// read data from json file or temp db.
   ///
   /// This function will delete current database, then create a new one, finally
@@ -640,6 +718,12 @@ class LocalFavoritesManager {
         throw Exception("Folder is existing");
       }
     }
+    _createTable(name);
+    saveData();
+    return name;
+  }
+
+  void _createTable(String name) {
     _db.execute("""
       create table "$name"(
         target text,
@@ -653,8 +737,6 @@ class LocalFavoritesManager {
         primary key (target, type)
       );
     """);
-    saveData();
-    return name;
   }
 
   bool comicExists(String folder, String target, int type) {

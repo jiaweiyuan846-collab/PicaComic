@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -189,54 +188,61 @@ class HistoryManager {
 
   Map<String, bool>? _cachedHistory;
 
-  Future<void> tryUpdateDb() async {
-    var file = File("${App.dataPath}/history_temp.db");
-    if (!file.existsSync()) {
-      LogManager.addLog(
-          LogLevel.info, "HistoryManager.tryUpdateDb", "db file not exist");
-      return;
-    }
-    var db = sqlite3.open(file.path);
-    var newHistory0 = db.select("""
-      select * from history
-      order by time DESC;
-    """);
-    var newHistory =
-        newHistory0.map((element) => History.fromRow(element)).toList();
-    if (file.existsSync()) {
-      var skips = 0;
-      for (var history in newHistory) {
-        if (findSync(history.target) == null) {
-          addHistory(history);
-          LogManager.addLog(LogLevel.info, "HistoryManager",
-              "merge history ${history.target}");
-        } else {
-          skips++;
-        }
-      }
-      LogManager.addLog(LogLevel.info, "HistoryManager",
-          "merge history, skipped $skips, added ${newHistory.length - skips}");
+  static const _columns = [
+    'target', 'title', 'subtitle', 'cover', 'time', 'type', 'ep', 'page', //
+    'readEpisode', 'max_page'
+  ];
 
-      //import favorite images
-      skips = 0;
-      ImageFavoriteManager.init();
-      var newImages0 = db.select("select * from image_favorites;");
-      var newImages = newImages0.map((e) =>
-          ImageFavorite(e["id"], e["cover"], e["title"], e["ep"], e["page"], jsonDecode(e["other"]))).toList();
-      for (var image in newImages) {
-        if (ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
-          skips++;
-        } else {
-          ImageFavoriteManager.add(image);
-          LogManager.addLog(LogLevel.info, "HistoryManager",
-              "merge favorite image ep ${image.ep} page ${image.page} @ ${image.id}");
+  /// Read a history database from a backup. Throws if it is not usable.
+  ///
+  /// The rows are not parsed, a single odd one does not make it unusable.
+  static (List<List<Object?>>, List<ImageFavorite>) readBackup(File file) {
+    // An empty file is exported when there was no database.
+    if (!file.existsSync() || file.lengthSync() == 0) return ([], []);
+    var db = sqlite3.open(file.path);
+    try {
+      if (db.select("PRAGMA quick_check(1);").first.columnAt(0) != "ok") {
+        throw const FormatException("Damaged history database");
+      }
+      var history = db
+          .select("select * from history order by time DESC;")
+          .map((row) => [for (var name in _columns) row[name]])
+          .toList();
+      var hasImages = db
+          .select("SELECT 1 FROM sqlite_master WHERE name = 'image_favorites';")
+          .isNotEmpty;
+      var images = <ImageFavorite>[
+        if (hasImages)
+          for (var e in db.select("select * from image_favorites;"))
+            ImageFavorite(e["id"], e["cover"], e["title"], e["ep"], e["page"],
+                jsonDecode(e["other"]))
+      ];
+      return (history, images);
+    } finally {
+      db.dispose();
+    }
+  }
+
+  /// Add what does not exist yet, either everything or nothing.
+  void mergeBackup(List<List<Object?>> history, List<ImageFavorite> images) {
+    ImageFavoriteManager.init();
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      for (var item in history) {
+        _insert(item);
+      }
+      for (var image in images) {
+        if (!ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
+          ImageFavoriteManager._insert(image);
         }
       }
-      LogManager.addLog(LogLevel.info, "HistoryManager",
-          "merge favorite images, skipped $skips, added ${newImages.length - skips}");
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
+    } finally {
+      _cachedHistory = null;
     }
-    db.dispose();
-    file.deleteSync();
   }
 
   Future<void> init() async {
@@ -294,6 +300,26 @@ class HistoryManager {
     Webdav.uploadData();
   }
 
+  static List<Object?> toRow(History item) => [
+        item.target,
+        item.title,
+        item.subtitle,
+        item.cover,
+        item.time.millisecondsSinceEpoch,
+        item.type.value,
+        item.ep,
+        item.page,
+        item.readEpisode.join(','),
+        item.maxPage
+      ];
+
+  void _insert(List<Object?> row) {
+    _db.execute("""
+      insert or ignore into history (${_columns.join(', ')})
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    """, row);
+  }
+
   /// add history. if exists, update time.
   ///
   /// This function would be called when user start reading.
@@ -303,21 +329,7 @@ class HistoryManager {
       where target == ?;
     """, [newItem.target]);
     if (res.isEmpty) {
-      _db.execute("""
-        insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-      """, [
-        newItem.target,
-        newItem.title,
-        newItem.subtitle,
-        newItem.cover,
-        newItem.time.millisecondsSinceEpoch,
-        newItem.type.value,
-        newItem.ep,
-        newItem.page,
-        newItem.readEpisode.join(','),
-        newItem.maxPage
-      ]);
+      _insert(toRow(newItem));
     } else {
       _db.execute("""
         update history

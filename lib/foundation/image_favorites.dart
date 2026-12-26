@@ -36,12 +36,16 @@ class ImageFavoriteManager{
   }
 
   static void add(ImageFavorite favorite){
+    _insert(favorite);
+    Webdav.uploadData();
+    Future.microtask(() => StateController.findOrNull(tag: "me_page")?.update());
+  }
+
+  static void _insert(ImageFavorite favorite){
     _db.execute("""
       insert into image_favorites(id, title, cover, ep, page, other)
       values(?, ?, ?, ?, ?, ?);
     """, [favorite.id, favorite.title, favorite.imagePath, favorite.ep, favorite.page, jsonEncode(favorite.otherInfo)]);
-    Webdav.uploadData();
-    Future.microtask(() => StateController.findOrNull(tag: "me_page")?.update());
   }
 
   static List<ImageFavorite> getAll(){
