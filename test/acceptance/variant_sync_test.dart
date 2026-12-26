@@ -1094,5 +1094,121 @@ void main() {
         expect(Directory('${libDir.path}/raceBook/1/0.png').existsSync(), isTrue);
       }
     });
+
+    test('baseline: sequential exportDataToFile(true) followed by importBackup both succeed cleanly', () async {
+      // Create a backup containing a different comic "incomingBook".
+      Directory('${libDir.path}/incomingBook/1').createSync(recursive: true);
+      File('${libDir.path}/incomingBook/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'incomingBook',
+        title: 'IncomingBook',
+        directory: 'incomingBook',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+      final incomingZip = '${root.path}/cat4-incoming-seq.picadata';
+      addTearDown(() => File(incomingZip).deleteIgnoreError());
+      await exportDataToFile(true, incomingZip);
+
+      // Reset library to local comic "localBook".
+      await manager.delete(['incomingBook']);
+      Directory('${libDir.path}/localBook/1').createSync(recursive: true);
+      for (int i = 0; i < 40; i++) {
+        File('${libDir.path}/localBook/1/$i.png').writeAsBytesSync(_validPngA);
+      }
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'localBook',
+        title: 'LocalBook',
+        directory: 'localBook',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final outZip = '${root.path}/cat4-export-seq.picadata';
+      addTearDown(() => File(outZip).deleteIgnoreError());
+      await exportDataToFile(true, outZip);
+      await Webdav.exclusive(() => importBackup(incomingZip, manual: true));
+      expect(File(outZip).existsSync(), isTrue);
+      expect(manager.isExists('incomingBook'), isTrue);
+    });
+
+    test('exportDataToFile(true) interleaved with manual importBackup must serialize and preserve a valid exported archive', () async {
+      // Prepare incoming backup with "incomingBook".
+      Directory('${libDir.path}/incomingBook/1').createSync(recursive: true);
+      File('${libDir.path}/incomingBook/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'incomingBook',
+        title: 'IncomingBook',
+        directory: 'incomingBook',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+      final incomingZip = '${root.path}/cat4-incoming-race.picadata';
+      addTearDown(() => File(incomingZip).deleteIgnoreError());
+      await exportDataToFile(true, incomingZip);
+
+      // Populate local library with incompressible-ish valid BMP pages so isolate
+      // zip packing reliably overlaps with the tiny incoming backup import.
+      await manager.delete(['incomingBook']);
+      final bigBmp = Uint8List(54 + 512 * 512 * 3);
+      final bd = ByteData.sublistView(bigBmp);
+      bigBmp[0] = 0x42; // 'B'
+      bigBmp[1] = 0x4d; // 'M'
+      bd.setUint32(2, bigBmp.length, Endian.little);
+      bd.setUint32(10, 54, Endian.little);
+      bd.setUint32(14, 40, Endian.little);
+      bd.setInt32(18, 512, Endian.little);
+      bd.setInt32(22, 512, Endian.little);
+      bd.setUint16(26, 1, Endian.little);
+      bd.setUint16(28, 24, Endian.little);
+      // Fill pixel data with pseudo-random bytes so DEFLATE takes non-trivial time.
+      var seed = 0x12345678;
+      for (int i = 54; i < bigBmp.length; i++) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        bigBmp[i] = (seed >> 16) & 0xff;
+      }
+      for (int b = 0; b < 6; b++) {
+        final dir = Directory('${libDir.path}/localBook$b/1')..createSync(recursive: true);
+        for (int i = 0; i < 4; i++) {
+          File('${dir.path}/$i.bmp').writeAsBytesSync(bigBmp);
+        }
+        _insertPicacgComic(
+          '${libDir.path}/download.db',
+          id: 'localBook$b',
+          title: 'LocalBook$b',
+          directory: 'localBook$b',
+          chapters: ['Ep 1'],
+          downloadedChapters: [0],
+        );
+      }
+
+      final outZip = '${root.path}/cat4-export-race.picadata';
+      addTearDown(() => File(outZip).deleteIgnoreError());
+
+      // Start full export, then immediately start manual import concurrently.
+      final exportFuture = exportDataToFile(true, outZip);
+      final importFuture = Webdav.exclusive(() => importBackup(incomingZip, manual: true));
+
+      final results = await Future.wait<Object?>([
+        exportFuture.then<Object?>((v) => v, onError: (e) => e),
+        importFuture.then<Object?>((v) => v, onError: (e) => e),
+      ]);
+
+      expect(results[0], isA<String>(),
+          reason: 'full export must serialize with manual import instead of failing mid-pack: ${results[0]}');
+      expect(results[1], isA<Map<String, dynamic>>(),
+          reason: 'manual import must succeed cleanly after serialized export: ${results[1]}');
+
+      // Verify the exported backup is actually intact via checkLibrary.
+      final checkDir = root.createTempSync('cat4-check-export-');
+      addTearDown(() {
+        if (checkDir.existsSync()) checkDir.deleteSync(recursive: true);
+      });
+      await unpackZip(outZip, checkDir.path);
+      expect(await DownloadManager.checkLibrary(Directory('${checkDir.path}/download')), isTrue);
+    });
   });
 }
