@@ -557,10 +557,11 @@ class LocalFavoritesManager {
   /// [HistoryManager.mergeBackup].
   ///
   /// With [manual], the user picked the backup to get its favorites back. Then
-  /// all of them are added and nothing is deleted.
+  /// all of them are added and nothing is deleted. With [restore] they are
+  /// added as well, but what the backup itself has as deleted stays deleted.
   void mergeBackup(Database db, List<FavoriteItemWithFolderInfo> comics,
       Map<FavoriteKey, (int tick, bool deleted)> clock,
-      {bool manual = false}) {
+      {bool manual = false, bool restore = false}) {
     _modifiedAfterLastCache = true;
     // "Art" and "art" are the same folder, the name on this device is kept.
     final existing = {
@@ -593,7 +594,7 @@ class LocalFavoritesManager {
       var (tick, deleted) = clock[key] ?? (0, false);
       // It was deleted while the backup was exported.
       if (deleted && !manual) continue;
-      if (manual) {
+      if (manual || restore) {
         // Later than every deletion, also those that only other devices know.
         tick = max(tick, now);
       } else if (local[key] case (final deletedAt, true) when tick < deletedAt) {

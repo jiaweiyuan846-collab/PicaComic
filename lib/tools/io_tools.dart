@@ -852,7 +852,8 @@ Future<bool> importData(
 /// backup is only saved after everything else, so an interrupted import is
 /// repeated. Never starts an upload.
 ///
-/// * [restore]: apply the settings even if they are not newer.
+/// * [restore]: apply the settings even if they are not newer, and bring back
+///   the favorites that were deleted on this device.
 /// * [keepSettings]: only merge favorites, history and tags.
 /// * [manual]: replace all settings and, if there are any, the downloads.
 ///   Throws an [UnusableLibrary] if those are not complete.
@@ -992,7 +993,8 @@ Future<Map<String, dynamic>> importBackup(String file,
               reader.data.resolve(seen.order).$1.id
         },
         mergeFavorites: (db) => LocalFavoritesManager()
-            .mergeBackup(db, favorites, favoriteClock, manual: manual));
+            .mergeBackup(db, favorites, favoriteClock,
+                manual: manual, restore: restore));
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {

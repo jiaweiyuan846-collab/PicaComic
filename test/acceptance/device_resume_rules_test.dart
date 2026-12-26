@@ -554,6 +554,27 @@ void main() {
       });
     });
 
+    test('restoring from the cloud keeps what is deleted there', () async {
+      await onA(() async {
+        addFavorites('Shelf', ['a', 'b']);
+        await upload();
+      });
+      await onB(() async {
+        await download();
+        delete('Shelf', 'b');
+        await upload();
+      });
+      await onA(() async {
+        server.failure = 'offline';
+        delete('Shelf', 'a');
+        await Webdav.idle;
+        server.failure = '';
+        expect(inFolder('Shelf'), {'b'});
+        expect(await Webdav.downloadData(server.config), isTrue);
+        expect(inFolder('Shelf'), {'a'});
+      });
+    });
+
     test('a deletion during the export does not damage the backup', () async {
       late String file;
       await onA(() async {
