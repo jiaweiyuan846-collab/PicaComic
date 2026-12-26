@@ -127,6 +127,7 @@ class Appdata {
     "0", // 双页模式下第一页显示单页
     "0", // 点击关闭按钮时不显示提示
     webUA, // UA
+    "0", // WebDAV有尚未上传的改动
   ];
 
   void writeImplicitData() async {
@@ -186,6 +187,11 @@ class Appdata {
     for (int i = 0; i < st.length && i < settings.length; i++) {
       settings[i] = st[i];
     }
+    // 旧版本在同步失败后会追加";0"以停用同步, 恢复用户原来的配置
+    var webdav = settings[45].split(';');
+    if (webdav.length == 5 && webdav.last == "0") {
+      settings[45] = webdav.take(4).join(';');
+    }
     if (settings[26].length < 2) {
       settings[26] += "0";
     }
@@ -197,6 +203,16 @@ class Appdata {
     if (syncData) {
       Webdav.uploadData();
     }
+  }
+
+  // Commit the path before cleaning up a verified transfer. A failed write
+  // must leave both the previous settings file and the in-memory path intact.
+  void saveDownloadPath(String path) {
+    final next = List.of(settings)..[22] = path;
+    final temp = File("${App.dataPath}/settings.move.tmp");
+    temp.writeAsStringSync(jsonEncode(next), flush: true);
+    temp.renameSync("${App.dataPath}/settings");
+    settings[22] = path;
   }
 
   void writeFirstUse() async {

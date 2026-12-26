@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -223,26 +224,104 @@ Future<void> eraseCache() async {
   return CacheManager().clear();
 }
 
-Future<void> copyDirectory(Directory source, Directory destination) async {
-  try {
-    List<FileSystemEntity> contents = source.listSync();
-    for (FileSystemEntity content in contents) {
-      String newPath = destination.path +
-          Platform.pathSeparator +
-          content.path.split(Platform.pathSeparator).last;
+/// Removing the originals failed and they could not be restored either.
+/// The verified copy is complete.
+class OriginalsLostException implements Exception {}
 
-      if (content is File) {
-        content.copySync(newPath);
-      } else if (content is Directory) {
-        Directory newDirectory = Directory(newPath);
-        newDirectory.createSync();
-        copyDirectory(content.absolute, newDirectory.absolute);
+/// Keep a manifest so cleanup can never delete unrelated or newly added files.
+class DirectoryCopy {
+  final _entries = <(FileSystemEntity, FileSystemEntity)>[];
+
+  /// Undo the copy. The originals must still exist.
+  void discard() {
+    for (final (_, copy) in _entries.reversed) {
+      try {
+        copy.deleteSync();
+      } catch (_) {
+        // Something else is using the file or was added to the directory.
       }
     }
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    rethrow;
   }
+
+  void removeOriginals() {
+    final removed = <(FileSystemEntity, FileSystemEntity)>[];
+    try {
+      for (final pair in _entries.reversed) {
+        pair.$1.deleteSync(); // Never recursively delete unverified children.
+        removed.add(pair);
+      }
+    } catch (_) {
+      // A locked file can interrupt cleanup even after successful verification.
+      // Restore removed parents before their children. Keep the verified copy.
+      try {
+        for (final (original, copy) in removed.reversed) {
+          if (copy is Directory) {
+            Directory(original.path).createSync();
+          } else {
+            (copy as File).copySync(original.path);
+          }
+        }
+      } catch (_) {
+        throw OriginalsLostException();
+      }
+      rethrow;
+    }
+  }
+}
+
+bool _containsDirectory(Directory parent, Directory child) {
+  for (var d = child; ; d = d.parent) {
+    if (FileSystemEntity.identicalSync(parent.path, d.path)) return true;
+    if (d.parent.path == d.path) return false;
+  }
+}
+
+Future<DirectoryCopy> copyDirectory(Directory source, Directory destination) {
+  return Isolate.run(() async {
+    final from = Directory(source.resolveSymbolicLinksSync());
+    final to = Directory(destination.resolveSymbolicLinksSync());
+    if (_containsDirectory(from, to) || _containsDirectory(to, from)) {
+      throw const FileSystemException('下载目录不能相同或互相包含');
+    }
+    final copy = DirectoryCopy();
+    void walk(Directory dir, Directory dest) {
+      for (final item in dir.listSync(followLinks: false)) {
+        final next = '${dest.path}/${item.name}';
+        if (FileSystemEntity.typeSync(next, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          throw FileSystemException('目标已有同名文件或目录', next);
+        }
+        if (item is Directory) {
+          final child = Directory(next)..createSync();
+          copy._entries.add((item, child));
+          walk(item, child);
+        } else if (item is File) {
+          final file = File(next)..createSync(exclusive: true);
+          copy._entries.add((item, file));
+          item.copySync(next);
+        } else {
+          throw FileSystemException('不能转移链接', item.path);
+        }
+      }
+    }
+
+    try {
+      walk(from, to);
+      for (final (original, target) in copy._entries) {
+        if (original is File && target is File) {
+          if (original.lengthSync() != target.lengthSync() ||
+              await sha256.bind(original.openRead()).first !=
+                  await sha256.bind(target.openRead()).first) {
+            throw FileSystemException('复制校验失败', original.path);
+          }
+        }
+      }
+      return copy;
+    } catch (_) {
+      copy.discard();
+      rethrow;
+    }
+  });
 }
 
 /// move all files and directories from source to destination
@@ -339,10 +418,15 @@ Future<String?> _exportData(String path, String appdataString,
   }
 }
 
-Future<String> exportDataToFile(bool includeDownload, String outPath) async {
+Future<String> exportDataToFile(bool includeDownload, String outPath,
+    {int? version}) async {
   var path = App.dataPath;
   try {
-    var appdataString = const JsonEncoder().convert(appdata.toJson());
+    final snapshot = appdata.toJson();
+    if (version != null) {
+      snapshot["settings"] = List.of(appdata.settings)..[46] = '$version';
+    }
+    var appdataString = const JsonEncoder().convert(snapshot);
     var downloadPath = includeDownload ? DownloadManager().path : null;
     var res = await compute<List<String?>, String?>(
         (message) =>
@@ -417,11 +501,15 @@ Future<bool> importData([String? filePath]) async {
     }
   }
   SingleInstanceCookieJar.instance?.dispose();
-  DownloadManager().dispose();
+  // WebDAV backups contain settings and metadata only. Keep the local
+  // queue, database and in-flight image writes alive during sync.
+  if (!enableCheck) DownloadManager().dispose();
   String data = '';
   try {
     data = await compute<List<String>, String>((data) async {
       var path = data[0];
+      final temp = Directory("$path/dataTemp");
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
       ZipFile.openAndExtract(data[1], "$path/dataTemp");
       var downloadPath = Directory(data[2]);
       List<FileSystemEntity> contents = Directory("$path/dataTemp").listSync();
@@ -461,7 +549,7 @@ Future<bool> importData([String? filePath]) async {
         cookies.copySync('$path/cookies.db');
       }
       var downloadData = Directory("$path/dataTemp/download");
-      if (downloadData.existsSync()) {
+      if (data[4] != "1" && downloadData.existsSync()) {
         downloadPath.deleteSync(recursive: true);
         downloadPath.createSync();
         await moveDirectory(downloadData, downloadPath);
@@ -478,10 +566,10 @@ Future<bool> importData([String? filePath]) async {
     Log.error("importData", "$e\n$s");
     return false;
   } finally {
-    await ComicSource.reload();
+    if (data.isNotEmpty) await ComicSource.reload();
     SingleInstanceCookieJar.instance?.init();
-    await DownloadManager().init();
-    Directory("$path/dataTemp").deleteSync(recursive: true);
+    if (!enableCheck) await DownloadManager().init();
+    await Directory("$path/dataTemp").deleteIgnoreError(recursive: true);
   }
   var json = const JsonDecoder().convert(data);
   int fileVersion =
@@ -493,6 +581,10 @@ Future<bool> importData([String? filePath]) async {
         "Appdata",
         "The data file version is $fileVersion, while the app data version is "
             "$appVersion\nStop importing data");
+  }
+  // Another device may use a different address, or have sync turned off.
+  if (enableCheck && (json["settings"] as List).length > 45) {
+    json["settings"][45] = appdata.settings[45];
   }
   var dataReadRes = appdata.readDataFromJson(json);
   if (!dataReadRes) {

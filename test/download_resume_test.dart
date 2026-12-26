@@ -1,0 +1,209 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/file_downloader.dart';
+import 'package:pica_comic/tools/io_tools.dart';
+
+import 'fake_webdav.dart';
+
+/// An unfinished download whose saved progress is ahead of its files.
+class _Resume extends DownloadingItem {
+  final requests = <String>[];
+  final Completer<bool> result;
+  final Uint8List Function(String link, int attempt) load;
+
+  _Resume(
+      {Completer<bool>? result,
+      Uint8List Function(String link, int attempt)? load,
+      bool chapters = true})
+      : this._(result ?? Completer(), load ?? ((_, __) => png), chapters);
+
+  _Resume._(this.result, this.load, bool chapters)
+      : super.fromMap({
+          'id': 'test',
+          'type': (chapters ? DownloadType.picacg : DownloadType.hitomi).index,
+          'directory': 'test',
+          '_downloadedNum': chapters ? 3 : 1,
+          '_downloadingEp': chapters ? 1 : 0,
+          'index': 1,
+          'finishedTasks': ['21', '01'],
+          'links': {
+            if (chapters) '1': ['a', 'b'],
+            (chapters ? '2' : '0'): ['c', 'd'],
+          },
+        }, () => result.complete(true), null, null);
+
+  @override
+  Future<void> retry() async => result.complete(false);
+  @override
+  Stream<DownloadProgress> downloadImage(String link) async* {
+    requests.add(link);
+    final attempt = requests.where((r) => r == link).length;
+    yield DownloadProgress(1, 1, link, '', load(link, attempt));
+  }
+
+  @override
+  Future<void> downloadCover() async {}
+  @override
+  String get title => 'test';
+  @override
+  String get cover => '';
+  @override
+  Map<String, dynamic> toMap() => toBaseMap();
+  @override
+  Future<Map<int, List<String>>> getLinks() => throw UnimplementedError();
+  @override
+  DownloadedItem toDownloadedItem() => throw UnimplementedError();
+}
+
+void main() {
+  late Directory root;
+  final manager = DownloadManager();
+
+  setUpAll(() async => root = await initTestApp());
+  setUp(() async {
+    appdata.settings[22] = root.createTempSync('library-').path;
+    await manager.init();
+  });
+  tearDown(() {
+    for (final item in manager.downloading) {
+      item.pause();
+    }
+    manager.downloading.clear();
+    manager.dispose();
+  });
+  tearDownAll(() => root.deleteSync(recursive: true));
+
+  File page(DownloadingItem task, String name, [List<int>? data]) =>
+      File('${task.path}/$name')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(data ?? png);
+
+  test('a sync leaves the live download queue and its pages intact', () async {
+    final task = _Resume();
+    manager.downloading.add(task);
+    final file = page(task, '1/1.png');
+    Directory('${root.path}/dataTemp').createSync();
+    expect(await importData('${root.path}/missing.picadata'), isFalse);
+    // The files were deleted asynchronously.
+    await Future.delayed(const Duration(milliseconds: 200));
+    expect(manager.downloading.single, same(task));
+    expect(file.readAsBytesSync(), png);
+  });
+
+  test('releasing the manager for a manual import keeps unfinished pages',
+      () async {
+    final task = _Resume();
+    manager.downloading.add(task);
+    manager.isDownloading = true;
+    final file = page(task, '1/1.png');
+    manager.dispose();
+    await Future.delayed(const Duration(milliseconds: 200));
+    expect(file.readAsBytesSync(), png);
+    expect(manager.isDownloading, isFalse);
+  });
+
+  test('canceling a download still deletes its pages', () async {
+    final task = _Resume();
+    manager.downloading.add(task);
+    final file = page(task, '1/1.png');
+    manager.cancel('test');
+    await Future.delayed(const Duration(milliseconds: 200));
+    expect(file.existsSync(), isFalse);
+    expect(manager.downloading, isEmpty);
+  });
+
+  test('resuming repairs earlier chapters and pages behind the cursor',
+      () async {
+    final task = _Resume();
+    final kept = page(task, '1/1.png', 'kept'.codeUnits);
+    // Left by writes that were cut off.
+    page(task, '2/0.jpg', []);
+    page(task, '2/.1-123.part');
+    manager.downloading.add(task);
+    task.start();
+    expect(await task.result.future, isTrue);
+    expect(task.requests, unorderedEquals(['a', 'c', 'd']));
+    expect(task.downloadedPages, 4);
+    expect(kept.readAsStringSync(), 'kept');
+    for (final name in ['1/0', '2/0', '2/1']) {
+      expect(File('${task.path}/$name.png').readAsBytesSync(), png);
+    }
+    // The reader counts the files of a chapter.
+    expect(Directory('${task.path}/2').listSync(), hasLength(2));
+  });
+
+  test('a complete download is not requested again', () async {
+    final task = _Resume(chapters: false);
+    page(task, '0.webp');
+    // The type of an image can be unknown.
+    page(task, '1.');
+    manager.downloading.add(task);
+    task.start();
+    expect(await task.result.future, isTrue);
+    expect(task.requests, isEmpty);
+  });
+
+  test('an empty image cannot complete a download', () async {
+    final task = _Resume(chapters: false, load: (_, __) => Uint8List(0));
+    manager.downloading.add(task);
+    task.start();
+    expect(await task.result.future, isFalse);
+  });
+
+  test('a page that disappears while downloading is reported', () async {
+    late _Resume task;
+    task = _Resume(load: (link, _) {
+      if (link == 'd') File('${task.path}/1/0.png').deleteSync();
+      return png;
+    });
+    manager.downloading.add(task);
+    task.start();
+    expect(await task.result.future, isFalse);
+  });
+
+  test('a prefetched page that failed once does not stop the download',
+      () async {
+    final task = _Resume(
+        chapters: false,
+        load: (link, attempt) =>
+            link == 'd' && attempt == 1 ? throw Exception('flaky') : png);
+    manager.downloading.add(task);
+    task.start();
+    expect(await task.result.future, isTrue);
+    expect(task.requests, ['c', 'd', 'd']);
+  });
+
+  test('an archive whose file was lost is downloaded from the start', () async {
+    HttpOverrides.global = null;
+    final data = List.generate(3000, (i) => i % 251);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      final response = request.response;
+      if (request.method == 'HEAD') {
+        response.contentLength = data.length;
+      } else {
+        final range = RegExp(r'bytes=(\d+)-(\d+)')
+            .firstMatch(request.headers.value('range')!)!;
+        response.statusCode = 206;
+        response.add(data.sublist(int.parse(range[1]!), int.parse(range[2]!) + 1));
+      }
+      await response.close();
+    });
+    final file = File('${root.path}/archive/temp.zip');
+    File('${file.path}.download')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('0-3000-2000');
+    await FileDownloader('http://127.0.0.1:${server.port}', file.path, null)
+        .start()
+        .drain();
+    expect(file.readAsBytesSync(), data);
+  });
+}

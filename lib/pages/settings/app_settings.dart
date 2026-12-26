@@ -220,8 +220,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                       if (controller.text == appdata.settings[22]) return;
                       var directory = Directory(controller.text);
                       if (directory.existsSync() || controller.text == "") {
-                        var oldPath = appdata.settings[22];
-                        appdata.settings[22] = controller.text;
                         if (transform) {
                           showToast(message: "正在复制文件".tl);
                           await Future.delayed(
@@ -235,9 +233,8 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                             context.pop();
                           }
                           showToast(message: "更新成功".tl);
-                          appdata.updateSettings();
                         } else {
-                          appdata.settings[22] = oldPath;
+                          hideAllMessages();
                           showToast(message: res);
                         }
                       } else {
@@ -327,8 +324,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                       child: Text("确认".tl),
                       onPressed: () async {
                         if (appdata.settings[22] != current) {
-                          var oldPath = appdata.settings[22];
-                          appdata.settings[22] = current;
                           if (transform) {
                             showToast(message: "正在复制文件".tl);
                             await Future.delayed(
@@ -339,9 +334,8 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                           if (res == "ok") {
                             App.globalBack();
                             showToast(message: "更新成功".tl);
-                            appdata.updateSettings();
                           } else {
-                            appdata.settings[22] = oldPath;
+                            hideAllMessages();
                             showToast(message: res);
                           }
                         } else {

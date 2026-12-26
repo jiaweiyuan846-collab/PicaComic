@@ -147,33 +147,89 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  bool _changingPath = false;
+
   ///更换下载目录
   Future<String> updatePath(String newPath, {bool transform = true}) async {
-    if (transform) {
-      var source = Directory(path!);
-      final appPath = await getApplicationSupportDirectory();
-      var destination = Directory(
-        newPath == "" ? "${appPath.path}${pathSep}download" : newPath,
-      );
-      try {
-        await copyDirectory(source, destination);
-        for (var i in source.listSync()) {
-          await i.delete(recursive: true);
-        }
-      } catch (e) {
-        return e.toString();
-      }
+    if (_changingPath || downloading.isNotEmpty || isDownloading) {
+      return "请在下载任务完成后进行操作".tl;
     }
+    _changingPath = true;
+    final oldSetting = appdata.settings[22];
+    final oldPath = path!;
+    final oldDb = _db!;
+    var closed = false;
+    try {
+      final destination = Directory(newPath.isEmpty
+          ? "${App.dataPath}/download" : newPath);
+      if (!destination.existsSync()) {
+        if (newPath.isNotEmpty) return "目录不存在".tl;
+        destination.createSync();
+      }
+      if (FileSystemEntity.identicalSync(oldPath, destination.path)) return "ok";
+      if (_saveTimer != null) await _saveInfo(flush: true);
+      await _writing;
+      // Every change to the library is recorded in the database.
+      int changes() =>
+          oldDb.select("SELECT total_changes()").first.columnAt(0) as int;
+      final before = changes();
+      final copy = transform
+          ? await copyDirectory(Directory(oldPath), destination)
+          : null;
+      if (downloading.isNotEmpty ||
+          isDownloading ||
+          path != oldPath ||
+          changes() != before) {
+        copy?.discard();
+        return "请在下载任务完成后进行操作".tl;
+      }
 
-    _runInit = false;
-    _saveTimer?.cancel();
-    _saveTimer = null;
-    await _writing;
-    _db!.dispose();
-    downloading.clear();
-    libraryChanged();
-    await init();
-    return "ok";
+      path = destination.path;
+      _db = null;
+      try {
+        if (transform) {
+          if (!File("$path/download.db").existsSync()) {
+            throw const FileSystemException('下载数据库缺失');
+          }
+          _db = sqlite3.open("$path/download.db");
+          _db!.select("SELECT id FROM download LIMIT 1");
+        } else {
+          await _getInfo();
+          await _initDb();
+        }
+        if (App.isAndroid) File("$path/.nomedia").createSync();
+        appdata.saveDownloadPath(newPath);
+        oldDb.dispose();
+        closed = true;
+        copy?.removeOriginals();
+      } on OriginalsLostException {
+        // Only the new directory is complete, so keep using it.
+        libraryChanged();
+        return "已切换到新目录, 但旧目录未能清理".tl;
+      } catch (_) {
+        _saveTimer?.cancel();
+        _saveTimer = null;
+        downloading.clear();
+        _db?.dispose();
+        path = oldPath;
+        _db = closed ? sqlite3.open("$oldPath/download.db") : oldDb;
+        if (appdata.settings[22] != oldSetting) {
+          appdata.saveDownloadPath(oldSetting);
+        }
+        copy?.discard();
+        rethrow;
+      }
+      libraryChanged();
+      return "ok";
+    } catch (e) {
+      Log.error("IO", "Failed to change the download directory\n$e");
+      final reason = e is FileSystemException
+          ? e.osError?.message ?? e.message
+          : e.toString();
+      return "${"转移失败, 原数据和设置未改动".tl}\n$reason";
+    } finally {
+      _changingPath = false;
+    }
   }
 
   ///读取数据, 获取未完成的下载和已下载的漫画ID
@@ -255,8 +311,10 @@ class DownloadManager with _DownloadDb implements Listenable {
     _runInit = false;
     _saveTimer?.cancel();
     _saveTimer = null;
-    downloading.forEach((e) => e.stop());
+    // 仅释放资源, 不能删除未完成的下载
+    downloading.forEach((e) => e.pause());
     downloading.clear();
+    isDownloading = false;
     _db?.dispose();
     _db = null;
   }

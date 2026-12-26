@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -170,8 +171,41 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 
   final _downloading = <String, _ImageDownloadWrapper>{};
+  Set<int> _existingPages = const {};
+
+  /// The saved progress can be ahead of the files, so only trust the files.
+  /// Also clears what an interrupted write left, which would count as a page.
+  Future<Map<int, Set<int>>> _pagesOnDisk() {
+    final root = path;
+    final chapters = haveEps;
+    final episodes = links!.keys.toList();
+    return Isolate.run(() {
+      final pages = <int, Set<int>>{};
+      // The extension can be missing when the image type is unknown.
+      final pattern = RegExp(r'^(0|[1-9]\d*)(\..*)?$');
+      for (final ep in episodes) {
+        final dir = Directory(chapters ? '$root/$ep' : root);
+        final found = pages[ep] = <int>{};
+        if (!dir.existsSync()) continue;
+        for (final file in dir.listSync(followLinks: false).whereType<File>()) {
+          final match = pattern.firstMatch(file.name);
+          if (match != null && file.lengthSync() > 0) {
+            found.add(int.parse(match[1]!));
+          } else if (match != null || file.name.endsWith('.part')) {
+            try {
+              file.deleteSync();
+            } catch (_) {
+              // A canceled task is still writing it, and removes it itself.
+            }
+          }
+        }
+      }
+      return pages;
+    });
+  }
 
   void _addDownloading(String link, int ep, int index) {
+    final key = _runtimeKey;
     var downloadTo = '';
     var basename = '';
     if (haveEps) {
@@ -189,6 +223,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         basename,
         onData,
         () {
+          if (key != _runtimeKey) return;
           updateInfo?.call();
           _scheduleTasks(ep, this.index);
         },
@@ -200,6 +235,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     var urls = links![ep]!;
     int downloading = 0;
     for (int i = index; i < urls.length; i++) {
+      if (_existingPages.contains(i)) continue;
       var task = _downloading["$ep$i"];
       if (task == null || task.error != null) {
         _addDownloading(urls[i], ep, i);
@@ -225,14 +261,31 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
       // get image links and cover
       links ??= await getLinks();
+      if (_runtimeKey != currentKey) return;
       await downloadCover();
+      if (_runtimeKey != currentKey) return;
+      final existing = await _pagesOnDisk();
+      if (_runtimeKey != currentKey) return;
+      _stopAllTasks();
+      _downloading.clear();
+      _downloadingEp = index = _downloadedNum = 0;
+      if (totalPages == 0) {
+        links = null;
+        throw Exception('Missing image links');
+      }
       runRecorder();
 
       // download images
       while (_downloadingEp < links!.length && currentKey == _runtimeKey) {
         int ep = links!.keys.elementAt(_downloadingEp);
         var urls = links![ep]!;
+        _existingPages = existing[ep]!;
         while (index < urls.length && currentKey == _runtimeKey) {
+          if (_existingPages.contains(index)) {
+            index++;
+            _downloadedNum++;
+            continue;
+          }
           notifications.sendProgressNotification(downloadedPages, totalPages,
               "下载中".tl, "${downloadManager.downloading.length} Tasks");
           _scheduleTasks(ep, index);
@@ -242,6 +295,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
             throw Exception("Task not started");
           }
           await task.wait();
+          if (currentKey != _runtimeKey) return;
           if (task.error != null) {
             throw task.error!;
           }
@@ -260,11 +314,26 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       }
 
       // finish downloading
-      if (DownloadManager().downloading.firstOrNull != this) return;
+      if (currentKey != _runtimeKey) return;
+      final saved = await _pagesOnDisk();
+      if (currentKey != _runtimeKey ||
+          !identical(DownloadManager().downloading.firstOrNull, this)) {
+        return;
+      }
+      for (final entry in links!.entries) {
+        for (int i = 0; i < entry.value.length; i++) {
+          if (!saved[entry.key]!.contains(i)) {
+            throw Exception('Missing page ${entry.key}/$i');
+          }
+        }
+      }
+      stopRecorder();
       onFinish?.call();
       _stopAllTasks();
     } catch (e, s) {
       if (currentKey != _runtimeKey) return;
+      _stopAllTasks();
+      stopRecorder();
       LogManager.addLog(LogLevel.error, "Download", "$e\n$s");
       retry();
     }
@@ -332,10 +401,6 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       "index": index,
       "links": convertedData,
       "directory": directory,
-      "finishedTasks": _downloading.entries
-          .where((element) => element.value.isFinished)
-          .map((e) => e.key)
-          .toList(),
     };
   }
 
@@ -357,12 +422,6 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       });
     }
     directory = map["directory"];
-    if(map["finishedTasks"] != null) {
-      var finishedTasks = List<String>.from(map["finishedTasks"]);
-      for (var task in finishedTasks) {
-        _downloading[task] = _ImageDownloadWrapper.finished();
-      }
-    }
   }
 
   /// get all image links
@@ -444,14 +503,6 @@ class _ImageDownloadWrapper {
     listen();
   }
 
-  _ImageDownloadWrapper.finished():
-    stream = const Stream.empty(),
-    path = "",
-    fileBaseName = "",
-    onReceiveData = null,
-    onFinished = null,
-    isFinished = true;
-
   void listen() async {
     try {
       var last = 0;
@@ -466,13 +517,18 @@ class _ImageDownloadWrapper {
         last = progress.currentBytes;
         if (progress.finished) {
           var data = progress.data ?? await progress.getFile().readAsBytes();
-          if (data.isNotEmpty){
-            var type = detectFileType(data);
-            var file = File("$path/$fileBaseName${type.ext}");
-            if (!await file.exists()) {
-              await file.create(recursive: true);
-            }
-            await file.writeAsBytes(data);
+          if (data.isEmpty) throw Exception('Empty image');
+          final type = detectFileType(data);
+          final file = File("$path/$fileBaseName${type.ext}");
+          await file.parent.create(recursive: true);
+          final temp = File('$path/.$fileBaseName-${identityHashCode(this)}.part');
+          if (_canceled) break;
+          try {
+            await temp.writeAsBytes(data, flush: true);
+            if (_canceled) break;
+            temp.renameSync(file.path);
+          } finally {
+            if (temp.existsSync()) temp.deleteSync();
           }
           isFinished = true;
         }
@@ -483,7 +539,7 @@ class _ImageDownloadWrapper {
     if (!isFinished && error == null) {
       error = Exception("Failed to download image");
     }
-    onFinished?.call();
+    if (!_canceled && isFinished) onFinished?.call();
     for (var c in completers) {
       c.complete(this);
     }
@@ -492,7 +548,7 @@ class _ImageDownloadWrapper {
   var completers = <Completer<_ImageDownloadWrapper>>[];
 
   Future<_ImageDownloadWrapper> wait() {
-    if (isFinished) {
+    if (isFinished || error != null) {
       return Future.value(this);
     }
     var completer = Completer<_ImageDownloadWrapper>();

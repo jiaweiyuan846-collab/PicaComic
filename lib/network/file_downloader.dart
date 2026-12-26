@@ -59,6 +59,12 @@ class FileDownloader{
       }
     }
 
+    // The progress of a lost file would leave holes in the new one.
+    var status = File("$savePath.download");
+    if(status.existsSync()){
+      status.deleteSync();
+    }
+
     await file.create(recursive: true);
     _file = await file.open(mode: FileMode.append);
     await _file!.truncate(_fileSize);
