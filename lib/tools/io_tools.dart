@@ -971,11 +971,12 @@ class _ImportRollbackPreserved implements Exception {
 /// Move un-restored originals out of [staging] to a protected folder under
 /// [dataPath] that is never auto-cleaned.
 ({String? path, bool keepStaging}) _preserveFailedRollback(
-    String dataPath, String staging) {
+    String dataPath, String staging,
+    {required bool sources, required bool cookies}) {
   final oldSources = Directory('$staging/old_sources');
   final oldCookies = File('$staging/previous_cookies.db');
-  final hasSources = oldSources.existsSync();
-  final hasCookies = oldCookies.existsSync();
+  final hasSources = sources && oldSources.existsSync();
+  final hasCookies = cookies && oldCookies.existsSync();
   if (!hasSources && !hasCookies) return (path: null, keepStaging: false);
 
   final recoveryRoot = Directory('$dataPath/import_recovery');
@@ -1223,22 +1224,33 @@ Future<Map<String, dynamic>> importBackup(String file,
     return json;
   } catch (err) {
     await undoAppdata?.call();
+    var cookiesUndoFailed = false;
+    var sourcesUndoFailed = false;
     try {
       undoCookies?.call();
     } catch (e) {
+      cookiesUndoFailed = true;
       Log.error("importData", "Could not restore the cookies (${e.runtimeType})");
     }
     try {
       undoSources?.call();
     } catch (e) {
+      sourcesUndoFailed = true;
       Log.error("importData", "Could not restore comic sources ($e)");
     }
-    final preserved = _preserveFailedRollback(path, staging);
-    if (preserved.keepStaging) keepStaging = true;
-    if (preserved.path case final savedPath?) {
-      final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
-      onNotice?.call(notice);
-      throw _ImportRollbackPreserved(notice, err);
+    if (cookiesUndoFailed || sourcesUndoFailed) {
+      final preserved = _preserveFailedRollback(
+        path,
+        staging,
+        sources: sourcesUndoFailed,
+        cookies: cookiesUndoFailed,
+      );
+      if (preserved.keepStaging) keepStaging = true;
+      if (preserved.path case final savedPath?) {
+        final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
+        onNotice?.call(notice);
+        throw _ImportRollbackPreserved(notice, err);
+      }
     }
     rethrow;
   } finally {
