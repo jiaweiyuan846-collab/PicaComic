@@ -1,15 +1,20 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
+import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/tools/save_image.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 
 import 'reader_test_harness.dart';
@@ -107,6 +112,30 @@ void _writeDownloadedPicacgComic(
     db.dispose();
   }
   dm.libraryChanged();
+}
+
+class _CustomCollisionData extends CustomReadingData {
+  _CustomCollisionData(String id, Map<String, String> eps)
+      : super(id, 'Collision Comic', null, eps, 'demo');
+
+  @override
+  bool get downloaded => false;
+
+  @override
+  Future<Res<List<String>>> loadEpNetwork(int ep) async {
+    return Res(List.generate(11, (i) => '$i.png'));
+  }
+
+  @override
+  Stream<DownloadProgress> loadImageNetwork(
+      int ep, int page, String url) async* {
+    final tag = utf8.encode('ep=$ep|page=$page|url=$url');
+    final bytes = Uint8List.fromList([...kTinyPngBytes, ...tag]);
+    final file = File('${App.dataPath}/custom_collision/$id/$ep/$page.png')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(bytes);
+    yield DownloadProgress(bytes.length, bytes.length, url, file.path, bytes);
+  }
 }
 
 void main() {
@@ -271,6 +300,56 @@ void main() {
           autoNext: true,
           id: 'cat2b_mustfix_preloaded',
         );
+      },
+    );
+  });
+
+  // =========================================================================
+  // Category 3-A: CustomReadingData.buildImageKey collision across chapters
+  // =========================================================================
+  group('Category 3-A: CustomReadingData.buildImageKey must not collide across chapters', () {
+    Map<String, String> elevenChapters() => {
+          for (int i = 1; i <= 11; i++) '$i': '第$i话',
+        };
+
+    testWidgets(
+      'baseline: ch1 p0 and ch2 p0 have distinct keys and load distinct image bytes',
+      (tester) async {
+        BaseImageProvider.clearCache();
+        final data = _CustomCollisionData('book', elevenChapters());
+        final key1 = data.buildImageKey(1, 0, '0.png');
+        final key2 = data.buildImageKey(2, 0, '0.png');
+        expect(key1, isNot(key2));
+
+        final p1 = data.createImageProvider(1, 0, '0.png') as StreamImageProvider;
+        final p2 = data.createImageProvider(2, 0, '0.png') as StreamImageProvider;
+        expect(p1, isNot(equals(p2)));
+
+        final b1 = await tester.runAsync(() => p1.load(StreamController()));
+        final b2 = await tester.runAsync(() => p2.load(StreamController()));
+        expect(b1, isNot(equals(b2)));
+      },
+    );
+
+    testWidgets(
+      'must-fix: ch1 url "10.png" and ch11 url "0.png" must not collide on image key',
+      (tester) async {
+        BaseImageProvider.clearCache();
+        final data = _CustomCollisionData('book', elevenChapters());
+        final keyCh1P10 = data.buildImageKey(1, 10, '10.png');
+        final keyCh11P0 = data.buildImageKey(11, 0, '0.png');
+        expect(
+          keyCh1P10,
+          isNot(keyCh11P0),
+          reason:
+              'Unseparated concatenation of sourceKey+id+epId+url makes (ep=1, url=10.png) collide with (ep=11, url=0.png)',
+        );
+
+        final p1 =
+            data.createImageProvider(1, 10, '10.png') as StreamImageProvider;
+        final p2 =
+            data.createImageProvider(11, 0, '0.png') as StreamImageProvider;
+        expect(p1, isNot(equals(p2)));
       },
     );
   });
