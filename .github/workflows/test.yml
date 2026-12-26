@@ -17,8 +17,9 @@ env:
   FLUTTER_VERSION: "3.50.3"
   FLUTTER_COMMIT: "493b58a7f990b9f69491a0116208c713946ece77"
 jobs:
+  # windows-2022 keeps Visual Studio 2022, the compiler of newer images changes.
   Check:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,7 +45,7 @@ jobs:
           path: build/check
           retention-days: 7
   Windows_App:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +56,9 @@ jobs:
       - name: Install the locked packages
         run: ./tool/get_packages.ps1 -InPlace
       - name: Build
+        env:
+          # flutter_inappwebview_windows still uses <experimental/coroutine>.
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
         run: |
           New-Item -ItemType Directory -Force build/check | Out-Null
           flutter build windows --release --no-pub 2>&1 | Tee-Object build/check/build.log
