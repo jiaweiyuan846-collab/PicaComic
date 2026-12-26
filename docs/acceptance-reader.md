@@ -1,0 +1,113 @@
+# 阅读器验收题对照表
+
+只检验「应该是什么样」，聚焦两条核心规则：
+
+1. **规则 1**：没真正显示、下完、合并完的，不能记成「看过」「下完」「已合并」「成功」。
+2. **规则 2**：任何一步失败、中断或冲突，原来的漫画、备份、设置、登录都还在。
+
+测试文件简称：
+- `RC` = `test/reader_chapters_test.dart`（已有，87 条）
+- `PR` = `test/acceptance/reader_probes_test.dart`（13 个试验脚本转正，47 条：47 通过 / 0 失败）
+- `RG` = `test/acceptance/reader_progress_rules_test.dart`（进度与已读规则矩阵，60 条：51 通过 / 9 失败）
+- `IN` = `test/acceptance/reader_inputs_test.dart`（输入入口矩阵，26 条：25 通过 / 1 失败）
+- `MS` = `test/acceptance/reader_media_series_test.dart`（收藏保存分享/合并系列/无章节，18 条：16 通过 / 2 失败）
+- `AS` = `test/next/auto_scroll.dart`（第二批「匀速自动滚动」，9 条：0 通过 / 9 失败，未以 `_test.dart` 结尾）
+
+---
+
+## 1. 入口 × 出错方式 × 六种模式对照表
+
+六种阅读模式：`1` 左到右、`2` 右到左、`3` 上到下翻页、`4` 上到下连续、`5` 双页、`6` 双页反向（含 `implicitData[1]='1'` 首页单张）。每条涉及进度的用例均在退出后直连 SQLite `history.db` 复查 `ep/page/max_page/readEpisode`，并校验同章不重复请求。
+
+| 入口（含代码补查入口） | 正常基线 | 图转圈 / 地址到图未到退出 | 图片加载失败 | 章节地址失败 / 断网恢复 | 极短章 / 末章 / 退出后旧请求 | 当前状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **从详情/历史打开（首开无记录）** | `RG`: `baseline: brand-new comic records read` (1/4/5) | `RG`: `rule1: brand-new comic with held image` (1~6) | `RG`: `rule1: brand-new comic whose first image fails` (1/4/5) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | **FAIL（真问题 #1）** |
+| **从详情/历史打开（已有记录）** | `RC`: `pages, history and images agree` (5/6 含首单); `history_test.dart`（损坏行恢复） | `RC`: `when the comic is opened at another chapter` | `RG`: `rule2: reopening with existing history preserves DB` (1~6) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | PASS |
+| **滚动/翻页进下一章** | `RC`: `scrolling goes on` / `turning pages enters the next chapter` (1~3/5/6); `PR`: `audit2 paged matrix` (1~3/5/6) | `RC`: `until an image is shown after scrolling/turning` (1/4/5/6) | `RC`: `because chapter 1/2 failed are not read` | `RC`: `a failed chapter can be loaded again` / `a page waits`; `PR`: `matrix offline to online` (1~6) | `RC`: `short chapters` / `last chapter ends`; `PR`: `audit1 100 chapters` / `memory 30x15` / `edges preload` (1~6) | PASS |
+| **回到上一章** | `RC`: `scrolling back shows the end`; `PR`: `audit3 single first spread backward` (5/6) | `RG`: `returning to previous chapter keeps current DB while prev images are held` (1~6) | 同左（`FakeImage.broken` 与 `held` 走同一 `_isShown` 门控） | `RG`: `returning to previous chapter with failed URL` (1~6); `PR`: `audit3 prev failure retry anchor` | `PR`: `audit3 late next after turning back` / `scrolling away while prev loads` | PASS |
+| **章节列表里选章 (`EpsView`)** | `PR`: `audit2+timed slider drag/tap and EpsView reverse locate` | `RC`: `until the image of a chosen chapter is shown` (1/4/5) | `RC`: `while the image fails, then changed once` (1/4/5) | `RC`: `until a chosen chapter is shown` (1/4/5); `RG`: `refresh_() and re-selecting current chapter` | `RC`: `although a short chapter cannot reach the top` / `when another chapter is chosen before`; `PR`: `audit2 jump away during preload` | PASS |
+| **上一章/下一章按钮（工具栏 & FAB）** | `RG`: `toolbar prev/next chapter buttons` (1/2/4/6); `PR`: `audit2 continuous autoNext=0 FAB` | `RG`: `toolbar prev/next` (held prev) / `next chapter button on last chapter` (held last) | 同左（走同一 `_openChapter` 门控） | `RG`: `toolbar prev/next` (broken next + retry) / `continuous FAB pull-up trigger` | `PR`: `audit2 continuous autoNext=0 FAB`（首章/末章/无章无 FAB） | PASS |
+| **拖/点进度条 (`CustomSlider`)** | `PR`: `audit2+timed slider` / `negative slider on negative-index ch1`; `RG`: `reversed mode slider` (2/6) | `RG`: `slider jump onto held page` (1~6) | `RG`: `slider jump onto broken page` (1~6) | N/A（进度条只在当前已加载章节页码内跳转） | `RC`: `slider reaches the end of the last chapter`；单页章自动隐藏进度条 | PASS |
+| **点屏幕翻页 (`TapController`)** | `IN`: `tap zones` (1~6) / `disabled`; `IN`: `reversed tap` (1~4) | `IN`: `tap onto held image` (1~6) | 同左（复用 `jumpToNextPage`/`_isShown`） | 走同 `jumpToNextPage` 失败门控（见键盘/翻页） | 工具栏打开时点非工具栏区域先收起工具栏 | **FAIL（真问题 #3：模式 4 忽略反转点按）** |
+| **键盘翻页 (`KeyboardListener`)** | `IN`: `arrow keys turn pages` (1~6); `PR`: `audit4 fast key races` (1/2/3/5/6) | 复用 `jumpToNextPage` / `_isShown` | 复用 `jumpToNextPage` / `_isShown` | `IN`: `arrow keys ... respect failed next chapter` (1~6) | `PR`: `audit4 fast key races`（连按竞态不乱跳） | PASS |
+| **音量键 (`ListenVolumeController`)** | `IN`: `volume controller wires up/down` / `stays null when settings[7]=0` | `IN`: `volume controller ... respects held images` | 同左（回调直连 `jumpToNextPage`/`jumpToLastPage`） | 复用 `jumpToNextPage` 失败门控 | `Platform.isAndroid/isIOS` 通道绑定仅移动端生效（Windows 宿主机不订阅 `EventChannel`） | PASS（通道层受平台限制未实测） |
+| **自动翻页 (`autoPageTurning`)** | `RC`: `pages turn automatically` / `short chapters do not stop turning` | `RG`: `advancing over held images does not record unseen pages` (1/4/5) | 同左（复用 `_isShown`） | `RG`: `stops at failed next chapter without marking it read` (1/4/5) | `RG`: `stops when autoNext=0` / `exiting while auto page turning` | PASS |
+| **中途开关「自动接下一章」** | `RC`: `settings change while reading`; `PR`: `matrix toggle autoNext at short chapter` (1~6) | 复用 `restartView` + `_isShown` | 复用 `restartView` + `_isShown` | `PR`: `matrix offline to online` (1~6) | `RC`: `follow when turned on at beginning / end` | PASS |
+| **合并系列跨本 (`SeriesReadingData`)** | `RC`: `every comic of a series`; `PR`: `timed series resume forward & backward`; `MS`: `multi-chapter books` | `RC`: `but not placeholders` / `not the next one while loading`; `MS`: `rule1: brand-new series with held first book` | `MS`: `next book broken image` (1/4) | `MS`: `next book URL failure` (1/4) | `RC`: `when short ones are passed at once` / `passed one while next loading` | **FAIL（真问题 #1 延伸至首开系列）** |
+| **退出再进** | 以上各格及 `RC`: `scrolling goes on` / `pages, history and images agree` | `RG`: 退出后延迟释放不回写；`RC`: `until image shown` | `RC`: `while image fails` | `RC`: `nothing is loaded after closed` | `PR`: `audit2 jump away during preload`; `RG`: `exiting while auto page turning` | PASS |
+| **【补查】鼠标滚轮 (`PointerScrollEvent`)** | `IN`: `mouse wheel turns pages` (1) / `mouse wheel scrolls` (4) | `IN`: `mouse wheel ... preserves DB on held page` | 同左 | 复用 `jumpToNextPage` | 连续模式跨章落库 | PASS |
+| **【补查】宽屏快捷翻页 & 关闭按钮** | `IN`: `wide-screen corner buttons turn pages and close button saves DB` | 复用 `jumpToNextPage` | 复用 `jumpToNextPage` | 复用 `jumpToNextPage` | 仅 `width > height && settings[4]=='1' && settings[0]=='0'` 生效 | PASS |
+| **【补查】右键菜单 (`handleSecondaryTapUp`)** | `IN`: `right-click context menu opens chapters and exits cleanly` | 复用 `EpsView` / `App.globalBack()` | 复用 `EpsView` | 复用 `EpsView` | 菜单退出落库完整 | PASS |
+| **【补查】阅读中切换阅读模式 & `refresh_()`** | `RC`: `settings change while reading` | `RG`: `switching reading mode when page 1 is held` / `refresh_()` | 同左 | `RG`: `refresh_() and re-selecting current chapter` | 切换模式重置到第 1 页且不覆盖未显示页的旧记录 | PASS |
+| **【补查】错误页操作（重试/切换章节/返回）** | `RG`: `error view switch-chapter and back buttons` | 切换目标章后走 `_isShown` | 同左 | `RG`: `error view`（切正常章不标失败章已读，点返回保留旧进度） | 无章漫画点「切换章节」弹提示，不改进度 | PASS |
+| **【补查】无章节漫画 (`hasEp == false`)** | `RC`: `a comic without chapters ends`; `PR`: `audit2 paged matrix` (1~3/5/6) | `MS`: `no-chapter comic saves seen page, ignores held page` (1~6) | 同左 | `requests == [1]`（不请求第 2 章） | 连续模式末页释放图片后需滚至底再记末页 | PASS |
+| **【每格必查】收藏 / 保存 / 分享** | `RC`: `a collected image keeps its chapter and page`; `MS`: `favorite` (1~4) / `save and share` / `series multi-chapter` | `MS`: `rule1: selectImage must not offer a broken/unloaded image` | 同左 | `RC`: `there is no image to collect at a failed chapter` (1/3/6) | `PR`: `pick500`（超长图只选屏内章，不选屏外章） | **FAIL（真问题 #2）** |
+
+---
+
+## 2. 原 13 个试验脚本迁移对照
+
+原件位置：`pica-probes/reader/`（只读未改动）。
+
+| 原脚本 | 原脚本覆盖内容 | 正式测试位置 |
+| --- | --- | --- |
+| `audit1.dart` | 末位开关、1 页短章、选失败章、加载中退出、重复预加载、双页偶数恢复/长按/首单、100 章翻页 | 前 8 项已在 `RC` 覆盖；100 章翻页 → `PR`: `probe/audit1` |
+| `audit2.dart` | 5 种分页模式 × 开关矩阵、连续关闭 FAB、开头开开关、预加载中跳走、进度条 + 章节列表倒序定位 | 开头开开关已在 `RC`；其余 4 项 → `PR`: `probe/audit2*` |
+| `audit3.dart` | 双页滑块选图、首单倒翻、上一章失败重试锚点、预加载退出、回退后晚到下一章、失败页选图、短章自动翻页、上拉等上一章再下滚 | 滑块/失败选图/自动翻页已在 `RC`；其余 4 项 → `PR`: `probe/audit3*` |
+| `audit4.dart` | 5 种分页模式快按键竞态、分页失败不重复请求、负下标章节滑块 | 失败不重复已在 `RC`；其余 2 项 → `PR`: `probe/audit4` & `probe/negative` |
+| `drawer.dart` | 章节列表选快/慢/失败/中间单页章 | 已在 `RC` (`the position is kept` 组) 完整断言覆盖 |
+| `edges.dart` | 延迟短章、提前滚过未加载章、6 模式 × 预加载 0/2/15、合并系列单屏/滚动 | 6 模式预加载上限 → `PR`: `probe/edges`；其余已在 `RC` |
+| `matrix.dart` | 6 模式短章开关并来回翻、6 模式断网恢复不重试风暴 | 全部转正 → `PR`: `probe/matrix*` |
+| `memory.dart` | 大量章节连续滚动缓存上限与回滚不重拉 | 全部转正（30×15） → `PR`: `probe/memory` |
+| `negative.dart` | 负下标章节连续模式滑块定位 | 全部转正 → `PR`: `probe/negative` |
+| `pending.dart` | 选慢末章、滚过占位符、系列滚进慢书后退出 | 已在 `RC` (`the position is kept` & `series` 组) 完整覆盖 |
+| `pick500.dart` | 超长延迟图加载后点工具栏收藏只收屏内图 | 转正 → `PR`: `probe/pick500` |
+| `repro.dart` | 占位符未加载、超长图仅首图可见、系列跳过短书 B | 已在 `RC` (`images which are not loaded` & `series` 组) 完整覆盖 |
+| `timed.dart` | 错峰加载不抖动不飘锚点、120 章章节列表倒序定位、合并系列正反向续读 | 全部转正 → `PR`: `probe/timed*` & `probe/audit2+timed` |
+
+---
+
+## 3. 第二批「匀速自动滚动」约定与验收题
+
+测试文件：`test/next/auto_scroll.dart`（暂不以 `_test.dart` 结尾，功能开工时改名为 `auto_scroll_test.dart`）。
+
+### 给实现方的界面与设置约定
+
+| 项目 | 约定值 | 说明 |
+| --- | --- | --- |
+| 工具栏按钮 Tooltip | `自动滚动` | 连续模式（`settings[9] == "4"`）底部工具栏的开关按钮，开启/停止匀速自动滚动 |
+| 设置项标题 | `自动滚动速度` | `ReadingSettings`（及全局阅读设置）中连续模式下的 `ListTile` 标题，内含 `Slider` |
+| 设置存储下标 | `appdata.settings[91]` | 接在 `[90]`（自动接续下一章）之后，存逻辑像素/秒字符串，默认 `"120"`（建议范围 `20`~`600`） |
+| 速度显示单位 | `px/s` | `ListTile.trailing` 显示如 `120px/s` 或 `120 px/s` |
+| 连续模式点屏翻页 | 滚动 `75% ~ 98%` 屏高 | 替换写死的 `600px`，推荐 `viewportHeight * 0.85`~`0.90`，保留少量上下文重叠 |
+
+### 用例清单（当前全部因功能未实现而失败：0 通过 / 9 失败）
+
+| 场景 | 用例名 (`test/next/auto_scroll.dart`) | 校验要点 |
+| --- | --- | --- |
+| 点屏滚将近一屏 | `tap screen in continuous mode scrolls nearly one viewport height` | 900px / 600px 两种屏高下，点下区滚动在 `75%~98%` 屏高内，点上区回顶 |
+| 匀速滚动 + 接下一章 | `smooth auto-scroll advances steadily and chains into next chapter` | 帧间平滑推进（非跳步）、按 `px/s` 速度前进、跨进第 2 章、末章末页自动停并落库 `(0,0)` |
+| 图没出来就滚到了 | `stops when scrolling reaches an unloaded image and keeps DB clean` | 遇转圈占位图必须停住不继续下滚，退出后数据库不记第 2 章已读 |
+| 滚到加载失败图 | `stops when scrolling reaches a broken image and keeps DB clean` | 遇 `broken image` 必须停住，退出后数据库不记第 2 章已读 |
+| 下一章加载失败 | `stops when next chapter fails to load and does not mark it read` | 滚到失败章节间隙必须停住，同章不重发，数据库保持第 1 章 |
+| 切到后台 | `stops immediately when app goes to background` | `AppLifecycleState.paused` 后立刻停滚，后台期间零位移、零落库 |
+| 按住暂停再松开 | `press-and-hold pauses auto-scroll and release resumes it` | 手指按住期间位移不变，松开后自动恢复滚动 |
+| 中途改速度 | `changing speed mid-scroll alters scroll rate` | 滚动中在设置把 `自动滚动速度` 从 80 调到 320 `px/s`，新速率立即生效 |
+| 滚动时退出 | `exiting while auto-scrolling leaves no error or late DB write` | 滚动中 `pop` 无异常、无残留 Ticker/Timer，退出后不改数据库且已看进度准确 |
+
+---
+
+## 4. 本次发现的真实问题（未改 `lib/`，测试保持失败）
+
+1. **[严重 · 违背规则 1] 首次打开无历史记录的漫画或合并系列时，图片尚未加载/加载失败就立即记已读并写进度**
+   - 位置：`lib/pages/reader/reading_logic.dart:609-614`（`onChapterLoaded` 中 `if (_isFirstOpen && !_hasRecord)` 跳过图片加载直接 `markRead(order)` 并调用 `updateHistory()`）。
+   - 重现：`RG` 中 `rule1: brand-new comic with held image`（6 种模式）、`rule1: brand-new comic whose first image fails`（模式 1/4/5）、`MS` 中 `rule1: brand-new series with held first book image`（共 10 条失败；同文件正常基线 `baseline: brand-new comic records read after image loads` 全通过）。
+   - 影响：用户从详情页首次打开某章（甚至选第 2 话），章节地址到了但图片一直转圈或报错后退出，数据库却已记成「读到第 2 话第 1 页、第 2 话已读」；1 页短章甚至直接记成已读。
+2. **[高 · 违背规则 1] 收藏/保存/分享的选图弹窗会把屏幕上加载失败/未加载的占位图当成有效图片列出**
+   - 位置：`lib/pages/reader/reading_logic.dart:421-445`（`visibleImages` 未过滤 `ComicImageStatus.loading` / `ComicImageStatus.failed`）。
+   - 重现：`MS` 中 `rule1: selectImage must not offer a broken/unloaded image on screen`（正常已加载图收藏/保存/分享基线均通过）。
+   - 影响：屏幕上明明是报错重试界面或转圈占位，点击收藏/保存/分享仍把它列为「屏幕上的图片」并重新走下载流，可能保存/收藏失败或收藏到用户从未见过的图。
+3. **[中 · 功能缺陷] 连续模式下「反转点按翻页」(`settings[70]=1`) 无效**
+   - 位置：`lib/pages/reader/touch_control.dart:318-324`（`case "4":` 未调用 `updatePageWithSetting`，直接写死 `jumpToNextPage()`/`jumpToLastPage()`）。
+   - 重现：`IN` 中 `reversed tap setting (settings[70]=1) flips zones in paged and continuous modes`（模式 1/2/3 通过，模式 4 失败）。
+   - 影响：用户开启「反转点按翻页」后，在最常用的上下连续模式下点按方向不会反转。
