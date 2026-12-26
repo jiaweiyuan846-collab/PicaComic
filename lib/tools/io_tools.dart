@@ -32,6 +32,48 @@ Future<double> getFolderSize(Directory directory) {
   return Isolate.run(() => Directory(path).getMBSizeSync());
 }
 
+/// A file that could not be read completely while packing it.
+class _UnreadableFile implements Exception {
+  final String name;
+
+  const _UnreadableFile(this.name);
+
+  @override
+  String toString() => "${"有文件读不出来".tl}: $name";
+}
+
+/// zip_flutter packs what it could read of a file and reports no error, so the
+/// sizes are compared after closing.
+class _CheckedZip {
+  _CheckedZip(this.path) : _zip = ZipFile.open(path);
+
+  final String path;
+  final ZipFile _zip;
+
+  /// Name in the zip and size of the original, in the order of the zip.
+  final _added = <(String, int)>[];
+
+  void addFile(String name, String source) {
+    _added.add((name, File(source).lengthSync()));
+    _zip.addFile(name, source);
+  }
+
+  void close() => _zip.close();
+
+  /// Call this after [close].
+  void check() {
+    final entries = zipEntries(path);
+    for (final (i, (name, size)) in _added.indexed) {
+      if (i >= entries.length || entries[i].$1 != size) {
+        throw _UnreadableFile(name);
+      }
+    }
+    if (entries.length != _added.length) {
+      throw const FormatException('Unexpected files in the zip');
+    }
+  }
+}
+
 int _runningComicExports = 0;
 
 String _comicStagingRoot() {
@@ -127,8 +169,8 @@ Future<bool?> _exportComics(
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
     await part?.deleteIgnoreError();
+    if (e is _OldBackupMoved || e is _UnreadableFile) exportMessage = "$e";
     if (e is _OldBackupMoved) {
-      exportMessage = "$e";
       if (e.path == '${staging?.path}/old') staging = null;
     }
     return false;
@@ -236,12 +278,14 @@ bool _isUnfinished(FileSystemEntity entry) => entry is Directory
         .hasMatch(entry.name);
 
 String _uniqueZipSegment(Set<String> usedLower, String raw, String fallback) {
+  // Windows drops these when unpacking, two names could become the same.
   String clean;
   try {
-    clean = sanitizeFileName(raw);
+    clean = sanitizeFileName(raw).replaceFirst(RegExp(r'[. ]+$'), '');
   } catch (_) {
-    clean = fallback;
+    clean = '';
   }
+  if (clean.isEmpty) clean = fallback;
   var name = clean;
   for (var i = 1; usedLower.contains(name.toLowerCase()); i++) {
     name = sanitizeFileName('($i)$clean');
@@ -261,7 +305,7 @@ bool _zipComics(List<ExportComicData> comics, String fileName) {
         FileSystemEntity.identicalSync(entry.path, fileName);
     var totalPages = 0;
     final usedComics = <String>{};
-    final zipFile = ZipFile.open(fileName);
+    final zipFile = _CheckedZip(fileName);
     try {
       for (var c = 0; c < comics.length; c++) {
         final comic = comics[c];
@@ -320,10 +364,12 @@ bool _zipComics(List<ExportComicData> comics, String fileName) {
     } finally {
       zipFile.close();
     }
-    if (totalPages == 0 || zipEntries(fileName).isEmpty) {
-      throw const FormatException('Empty zip');
-    }
+    if (totalPages == 0) throw const FormatException('Empty zip');
+    zipFile.check();
     return true;
+  } on _UnreadableFile {
+    // The caller cleans up and reports it, translations are missing here.
+    rethrow;
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
     final file = File(fileName);
@@ -653,8 +699,7 @@ Future<void> checkDownloadPath() async {
 /// directly: the comics in the folders [finished]. It fails if one of these is
 /// removed meanwhile. The files [own] belong to this export and are left out.
 String? _exportData(String staging, String? library, Set<String> finished,
-    String outPath, List<String> own) {
-  final encode = ZipFile.open(outPath);
+    _CheckedZip encode, List<String> own) {
   final packed = <String>{};
   try {
     final prepared = Directory(staging);
@@ -856,9 +901,10 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
     final to = inPlace ? '${staging.path}/complete' : part.path;
     final own = [part.path, outPath];
     final error = await Isolate.run(() {
-      final error = _exportData(from, library, finished, to, own);
+      final zip = _CheckedZip(to);
+      final error = _exportData(from, library, finished, zip, own);
       // A full disk is not reported when the zip is closed.
-      if (error == null) zipEntries(to);
+      if (error == null) zip.check();
       return error;
     });
     if (error != null) {
@@ -910,7 +956,7 @@ Future<bool?> runExportData(bool includeDownload) async {
     }
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    if (e is _OldBackupMoved) exportMessage = "$e";
+    if (e is _OldBackupMoved || e is _UnreadableFile) exportMessage = "$e";
     return false;
   }
   return true;

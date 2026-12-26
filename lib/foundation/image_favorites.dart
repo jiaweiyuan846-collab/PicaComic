@@ -70,6 +70,16 @@ class ImageFavoriteManager{
     return res.isEmpty ? false : true;
   }
 
+  /// Whether another favorite uses the same file.
+  static bool isImageShared(ImageFavorite favorite) {
+    var res = _db.select("""
+      select 1 from image_favorites
+      where cover = ? collate nocase and not (id = ? and ep = ? and page = ?)
+      limit 1;
+    """, [favorite.imagePath, favorite.id, favorite.ep, favorite.page]);
+    return res.isNotEmpty;
+  }
+
   static int get length {
     var res = _db.select("select count(*) from image_favorites;");
     return res.first.values.first! as int;

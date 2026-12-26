@@ -53,6 +53,10 @@ Future<String> persistentCurrentImage(File file, String owner) async {
   return newFile.path;
 }
 
+/// Whether [name] was made by [persistentCurrentImage] with an owner. Older
+/// names may be shared by favorites of different comics.
+bool hasImageOwner(String name) => RegExp(r'^[0-9a-f]{32}-').hasMatch(name);
+
 void shareImage(File file) {
   Share.shareXFiles([XFile(file.path)]);
 }

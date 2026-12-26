@@ -172,33 +172,37 @@ LoadingDialogController showLoadingDialog(BuildContext context,
       context: context,
       barrierDismissible: barrierDismissible,
       builder: (BuildContext context) {
-        return Dialog(
-          child: Container(
-            width: 100,
-            padding: const EdgeInsets.all(16.0),
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 30,
-                  height: 30,
-                  child: CircularProgressIndicator(),
-                ),
-                const SizedBox(
-                  width: 16,
-                ),
-                Text(
-                  message ?? 'Loading',
-                  style: const TextStyle(fontSize: 16),
-                ),
-                const Spacer(),
-                if (allowCancel)
-                  TextButton(
-                      onPressed: () {
-                        controller.close();
-                        onCancel?.call();
-                      },
-                      child: Text(cancelButtonText.tl))
-              ],
+        return PopScope(
+          // Also for the back button of Android.
+          canPop: allowCancel || barrierDismissible,
+          child: Dialog(
+            child: Container(
+              width: 100,
+              padding: const EdgeInsets.all(16.0),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 30,
+                    height: 30,
+                    child: CircularProgressIndicator(),
+                  ),
+                  const SizedBox(
+                    width: 16,
+                  ),
+                  Text(
+                    message ?? 'Loading',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                  const Spacer(),
+                  if (allowCancel)
+                    TextButton(
+                        onPressed: () {
+                          controller.close();
+                          onCancel?.call();
+                        },
+                        child: Text(cancelButtonText.tl))
+                ],
+              ),
             ),
           ),
         );

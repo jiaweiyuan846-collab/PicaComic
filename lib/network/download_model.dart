@@ -166,6 +166,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       {required this.type});
 
   Future<void> downloadCover() async {
+    if (cover.trim().isEmpty) return;
     var file = File("$path/cover.jpg");
     var run = currentRun;
     if (file.existsSync()) {

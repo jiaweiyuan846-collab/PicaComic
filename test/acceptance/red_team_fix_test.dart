@@ -1,0 +1,194 @@
+// Cases next to those in red_team_review_test.dart.
+@Timeout(Duration(minutes: 3))
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/foundation/js_engine.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
+import 'package:pica_comic/network/htmanga_network/models.dart';
+import 'package:pica_comic/pages/image_favorites.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
+import 'package:pica_comic/tools/io_tools.dart';
+
+import 'sync_harness.dart';
+
+final _png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+
+class _NoCoverItem extends DownloadingHtComic {
+  _NoCoverItem(super.comic, super.whenFinish, super.whenError,
+      super.updateInfo, super.id);
+
+  @override
+  String get cover => '';
+
+  @override
+  Future<Map<int, List<String>>> getLinks() async => {
+        0: ['http://local/0.png'],
+      };
+
+  @override
+  Stream<DownloadProgress> downloadImage(String link) async* {
+    yield DownloadProgress(1, 1, link, '', Uint8List.fromList(_png));
+  }
+}
+
+void main() {
+  late Directory root;
+  late Directory libDir;
+  final manager = DownloadManager();
+
+  setUpAll(() async {
+    root = await initTestApp();
+    HttpOverrides.global = null;
+    SingleInstanceCookieJar('${root.path}/cookies.db');
+    Directory('${root.path}/comic_source').createSync(recursive: true);
+    appdata.settings[82] = '000000000000';
+    try {
+      await JsEngine().init();
+    } catch (_) {}
+    await HistoryManager().init();
+    await LocalFavoritesManager().init();
+  });
+
+  setUp(() async {
+    manager.dispose();
+    await manager.idle;
+    libDir = root.createTempSync('red-fix-');
+    appdata.settings[22] = libDir.path;
+    await manager.init();
+  });
+
+  tearDown(() async {
+    manager.dispose();
+    await manager.idle;
+    libDir.deleteIgnoreError(recursive: true);
+  });
+
+  File saved(String name) => File('${root.path}/images/$name')
+    ..createSync(recursive: true)
+    ..writeAsBytesSync(_png);
+
+  Future<bool> isShown(WidgetTester tester, ImageFavorite favorite) async {
+    await tester.pumpWidget(MaterialApp(
+        home: Center(
+            child: SizedBox(
+                width: 200, height: 300, child: FavoriteImageTile(favorite)))));
+    bool shown() => tester
+        .widgetList<RawImage>(find.byType(RawImage))
+        .any((image) => image.image != null);
+    for (int i = 0; i < 40 && !shown(); i++) {
+      await tester
+          .runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    tester.takeException();
+    final result = shown();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 20));
+    return result;
+  }
+
+  testWidgets('loading an old favorite keeps the file of another one',
+      (tester) async {
+    final file = saved('3.png');
+    // Another picture than the saved one, the bytes after the end are ignored.
+    final online = [..._png, 0];
+    late HttpServer server;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) {
+        request.response
+          ..headers.contentType = ContentType('image', 'png')
+          ..contentLength = online.length
+          ..add(online)
+          ..close();
+      });
+    });
+    final favorite = ImageFavorite('picacg-online', '3.png', 'Online', 1, 1,
+        {'url': 'http://127.0.0.1:${server.port}/3.png'});
+    expect(await isShown(tester, favorite), isTrue);
+    expect(file.readAsBytesSync(), _png);
+    await tester.runAsync(() => server.close(force: true));
+  });
+
+  testWidgets('an old favorite without address only reads a file of its own',
+      (tester) async {
+    saved('4.png');
+    saved('5.png');
+    ImageFavorite add(String id, String name) {
+      final favorite =
+          ImageFavorite('picacg-$id', name, id, 1, 1, const {'url': ''});
+      ImageFavoriteManager.add(favorite);
+      return favorite;
+    }
+
+    final shared = add('shared', '4.png');
+    add('other', '4.png');
+    final single = add('single', '5.png');
+    expect(await isShown(tester, shared), isFalse,
+        reason: 'it could be the page of the other comic');
+    expect(await isShown(tester, single), isTrue);
+  });
+
+  test('a comic without a cover address is downloaded', () async {
+    final done = Completer<bool>();
+    final item = _NoCoverItem(
+        const HtComicInfo('201', '', 'NoCover', 'cat', 1, {}, '', 'u', '', 0,
+            []),
+        () => done.isCompleted ? null : done.complete(true),
+        () => done.isCompleted ? null : done.complete(false),
+        () async {},
+        'Ht201');
+    manager.downloading.addLast(item);
+    item.start();
+    expect(await done.future.timeout(const Duration(seconds: 20)), isTrue);
+    expect(
+        Directory(item.path).listSync().map((e) => e.name), contains('0.png'));
+    expect(File('${item.path}/cover.jpg').existsSync(), isFalse);
+    manager.downloading.clear();
+  });
+
+  test('comics whose names only differ in dots at the end stay apart',
+      () async {
+    final comics = <ExportComicData>[];
+    for (final (i, name) in ['Story', 'Story...', '...'].indexed) {
+      Directory('${libDir.path}/$i').createSync();
+      File('${libDir.path}/$i/0.png').writeAsBytesSync(_png);
+      comics.add(ExportComicData('$i', libDir.path, name, null, '$i'));
+    }
+    expect(await runningExportComics(comics), isTrue);
+    final target = root.createTempSync('stories-');
+    await unpackZip('${libDir.path}/comics.zip', target.path);
+    expect(target.listSync().map((e) => e.name).toSet(),
+        {'Story', '(1)Story', 'Comic 3'});
+  });
+
+  test('a comic is not exported when a page can not be read', () async {
+    Directory('${libDir.path}/locked').createSync();
+    File('${libDir.path}/locked/0.png').writeAsBytesSync(_png);
+    final old = File('${libDir.path}/comics.zip')..writeAsStringSync('old');
+    final page =
+        File('${libDir.path}/locked/0.png').openSync(mode: FileMode.append);
+    page.lockSync(FileLock.exclusive);
+    final ok = await runningExportComics(
+        [ExportComicData('l', libDir.path, 'Locked', null, 'locked')]);
+    page.unlockSync();
+    page.closeSync();
+    expect(ok, isFalse);
+    expect(exportMessage, contains('Locked/0.png'));
+    expect(old.readAsStringSync(), 'old');
+  }, skip: !Platform.isWindows); // Other systems do not enforce locks.
+}
