@@ -51,8 +51,9 @@ class _NextBookViewState extends State<NextBookView> {
     });
   }
 
-  Future<void> _open(NextBook book) async {
+  Future<void> _open(NextBook book, {bool offline = false}) async {
     if (_opening != null || logic.hdClosed) return;
+    final ep = offline || finder.isOffline ? book.offlineEp : null;
     setState(() => _opening = book);
     final res = await book.load();
     // 加载时已翻回去或退出. 翻回去的动画结束前, 这个页面仍然存在
@@ -64,15 +65,16 @@ class _NextBookViewState extends State<NextBookView> {
       _show("${"打开失败".tl}: ${res.errorMessage}", failed: true);
       final others = finder.downloaded..remove(book);
       if (!book.isDownloaded && others.isNotEmpty) {
-        _showBooks(() => others, title: "打开失败, 这些已下载的可以直接看".tl);
+        _showBooks(() => others, offline: true);
       }
       return;
     }
-    widget.page.openNext(logic, res.data);
+    widget.page.openNext(logic, res.data, ep);
   }
 
+  /// [offline]为打开失败后改看已下载的
   Future<void> _showBooks(List<NextBook> Function() books,
-      {String? title}) async {
+      {bool offline = false}) async {
     final book = await showModalBottomSheet<NextBook>(
       context: context,
       isScrollControlled: true,
@@ -87,10 +89,11 @@ class _NextBookViewState extends State<NextBookView> {
             padding: EdgeInsets.fromLTRB(
                 8, 0, 8, 16 + MediaQuery.paddingOf(context).bottom),
             children: [
-              if (title != null)
+              if (offline)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                  child: Text(title, style: const TextStyle(fontSize: 18)),
+                  child: Text("打开失败, 这些已下载的可以直接看".tl,
+                      style: const TextStyle(fontSize: 18)),
                 ),
               for (final book in books())
                 _BookRow(book, onTap: () => Navigator.of(context).pop(book)),
@@ -101,7 +104,7 @@ class _NextBookViewState extends State<NextBookView> {
     );
     if (book != null && mounted) {
       // 弹窗收起后, 阅读器才是当前页面
-      _open(book);
+      _open(book, offline: offline);
     }
   }
 

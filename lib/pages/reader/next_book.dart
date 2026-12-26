@@ -104,6 +104,59 @@ class NextBook {
     return (history, history?.isFinished(chapters) ?? false);
   }
 
+  /// 有网络时从哪一章打开, 与[ComicReadingPage.openNext]相同
+  int get _startEp => max(1, _record.$1?.ep ?? 0);
+
+  /// 不联网就能从[_startEp]打开. 只有缺少章节时才需要查阅读记录
+  bool get isLocal {
+    final download = this.download;
+    if (download == null) return false;
+    final data = download.readingData;
+    if (!data.hasEp) return true;
+    final eps = download.downloadedEps.toSet();
+    final all = Iterable<int>.generate(data.chapterCount!);
+    return eps.length >= all.length && eps.containsAll(all) ||
+        eps.contains(_startEp - 1);
+  }
+
+  /// 没有网络也能打开
+  bool get opensOffline => isLocal || offlineEp != null;
+
+  /// 没有网络时从哪一章打开, 从没看过的可以从第一个已下载的章节开始. 上次停在没有下载
+  /// 的章节时为null, 从别处打开会改掉进度
+  int? get offlineEp {
+    if (isLocal) return _startEp;
+    final eps = download?.downloadedEps ?? const [];
+    final history = _record.$1;
+    if (eps.isEmpty ||
+        history != null &&
+            (history.ep > 0 || history.readEpisode.isNotEmpty)) {
+      return null;
+    }
+    return eps.reduce(min) + 1;
+  }
+
+  /// 能否用来确认网络. 没有登录哔咔或漫画源已被移除时, 不发出请求就会失败
+  bool get _canProbe =>
+      !isLocal &&
+      (sourceKey == ComicType.picacg.name
+          ? PicacgNetwork().token.isNotEmpty
+          : download is! CustomDownloadedItem ||
+              ComicSource.find(sourceKey) != null);
+
+  /// 从服务器加载打开时需要的内容
+  Future<bool> _probe() async {
+    try {
+      final data = download?.readingData;
+      final res =
+          data == null ? await load() : await data.loadEpNetwork(_startEp);
+      return !res.error;
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "NextBook", "$e\n$s");
+      return false;
+    }
+  }
+
   bool get isRead => _record.$2;
 
   String get progress {
@@ -194,7 +247,7 @@ class _FavoriteHistory with HistoryMixin {
 ///
 /// 后找到的只加在[books]末尾, 已经显示的不会移动.
 ///
-/// 最推荐的一本没有下载时先确认能连上网, 连不上则只推荐已下载的
+/// 最推荐的一本需要联网时先确认能连上, 连不上则只推荐本机能打开的
 class NextBookFinder extends ChangeNotifier {
   NextBookFinder(this.data);
 
@@ -221,17 +274,17 @@ class NextBookFinder extends ChangeNotifier {
 
   final _known = <String>{};
 
-  /// 本机能直接打开的
+  /// 没有网络也能打开的, 见[NextBook.opensOffline]
   Map<NextBook, NextBookReason> _downloaded = const {};
 
   /// 因为没有网络而没有显示的
   Map<NextBook, NextBookReason> _hidden = const {};
 
-  bool get isOffline => _hidden.isNotEmpty;
+  bool isOffline = false;
 
   /// 已下载的推荐, 打开失败时改看这些
   List<NextBook> get downloaded =>
-      {...books.where((e) => e.isDownloaded), ..._downloaded.keys}.toList();
+      {...books, ..._downloaded.keys}.where((e) => e.opensOffline).toList();
 
   bool _closed = false;
 
@@ -246,7 +299,10 @@ class NextBookFinder extends ChangeNotifier {
   bool get canSearchAuthor =>
       author.isNotEmpty && _source?.searchPageData?.loadPage != null;
 
-  void close() => _closed = true;
+  void close() {
+    _closed = true;
+    _connecting?.call(false);
+  }
 
   void _notify() {
     if (!_closed) notifyListeners();
@@ -282,14 +338,40 @@ class NextBookFinder extends ChangeNotifier {
     });
   }
 
-  /// 能否连上网. 服务器回应了但打不开, 例如漫画已下架时, 仍然是有网络
-  Future<bool> _canConnect(NextBook book) async {
+  /// 结束[_canConnect]的等待
+  void Function(bool)? _connecting;
+
+  /// 确认网络时用过的漫画源. 其中一个连不上时, 重试换另一个
+  final _probed = <String>{};
+
+  NextBook? _nextProbe(Iterable<NextBook> books) {
+    final usable = books.where((e) => e._canProbe).toList();
+    var book =
+        usable.where((e) => !_probed.contains(e.sourceKey)).firstOrNull;
+    if (book == null) {
+      _probed.clear();
+      book = usable.firstOrNull;
+    }
+    if (book != null) _probed.add(book.sourceKey);
+    return book;
+  }
+
+  /// 能否连上网, 无法确认时视为可以. 服务器回应了但打不开, 例如漫画已下架时, 仍然是有网络
+  Future<bool> _canConnect(Iterable<NextBook> books) async {
+    final book = _nextProbe(books);
+    if (book == null) return true;
     final responses = AppHttpAdapter.responses;
-    final res = await runZoned(book.load,
-            zoneValues: {CachedNetwork.skipCache: true})
-        .timeout(const Duration(seconds: 5),
-            onTimeout: () => const Res.error("timeout"));
-    return !res.error || AppHttpAdapter.responses != responses;
+    final completer = Completer<bool>();
+    final timer =
+        Timer(const Duration(seconds: 5), () => _connecting?.call(false));
+    _connecting = (loaded) {
+      if (completer.isCompleted) return;
+      timer.cancel();
+      completer.complete(loaded || AppHttpAdapter.responses != responses);
+    };
+    runZoned(book._probe, zoneValues: {CachedNetwork.skipCache: true})
+        .then(_connecting!);
+    return completer.future;
   }
 
   Future<void> _loadLocal() async {
@@ -329,20 +411,23 @@ class NextBookFinder extends ChangeNotifier {
     if (_closed) return;
 
     final all = _recommend(pool, folders, current);
-    if (all.isNotEmpty && !all.keys.first.isDownloaded) {
+    if (all.isNotEmpty && !all.keys.first.isLocal) {
       // 重新查找, 排在后面的可能因为数量限制不在其中
       _downloaded = _recommend({
         for (final book in pool.values)
-          if (book.isDownloaded) book.id: book
+          if (book.opensOffline) book.id: book
       }, [
         for (final folder in folders)
-          folder.where((e) => e.isDownloaded).toList()
+          folder.where((e) => e.opensOffline).toList()
       ], current);
       _downloaded.forEach((book, reason) => book.reason = reason);
-      if (_downloaded.isNotEmpty && !await _canConnect(all.keys.first)) {
+      final offline = _downloaded.isNotEmpty && !await _canConnect(all.keys);
+      if (_closed) return;
+      if (offline) {
+        isOffline = true;
         _hidden = {
           for (final MapEntry(key: book, value: reason) in all.entries)
-            if (!book.isDownloaded) book: reason
+            if (!book.opensOffline) book: reason
         };
         _addAll(_downloaded);
         return;
@@ -440,7 +525,8 @@ class NextBookFinder extends ChangeNotifier {
     _notify();
     try {
       if (isOffline) {
-        if (!await _canConnect(_hidden.keys.first) || _closed) return;
+        if (!await _canConnect([..._hidden.keys, ...books]) || _closed) return;
+        isOffline = false;
         _addAll(_hidden);
         _hidden = const {};
         _notify();

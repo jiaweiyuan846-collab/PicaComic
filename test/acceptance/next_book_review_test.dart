@@ -2,16 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/built_in/picacg.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
@@ -42,6 +45,7 @@ void main() {
   Completer<void>? authorGate;
   Completer<void>? loadInfoGate;
   String? loadInfoError;
+  Future<Res<ComicInfoData>> Function(String id)? customLoadComicInfo;
   int loadInfoCalls = 0;
   final comicInfos = <String, ComicInfoData>{};
   final comicPages = <String, List<String>>{};
@@ -67,6 +71,7 @@ void main() {
     authorGate = null;
     loadInfoGate = null;
     loadInfoError = null;
+    customLoadComicInfo = null;
     loadInfoCalls = 0;
     comicInfos.clear();
     comicPages.clear();
@@ -98,6 +103,9 @@ void main() {
         ),
         loadComicInfo: (id) async {
           loadInfoCalls++;
+          if (customLoadComicInfo != null) {
+            return customLoadComicInfo!(id);
+          }
           await loadInfoGate?.future;
           if (loadInfoError != null) return Res.error(loadInfoError!);
           final info = comicInfos[id];
@@ -990,6 +998,347 @@ void main() {
         );
         expect(find.text('接着看'), findsNothing);
         await h.close(tester);
+      },
+    );
+  });
+
+  // =========================================================================
+  // 7. 断网推荐专项复核 (97a6285b)
+  // =========================================================================
+  group('7. offline recommendation pre-review (97a6285b)', () {
+    test(
+      'baseline: HTTP 404/500/401 responses via AppHttpAdapter are not mistaken for offline and leave no history or favorite changes',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        final prevProxy = appdata.settings[8];
+        final prevHostProxy = appdata.settings[58];
+        appdata.settings[8] = '';
+        appdata.settings[58] = '0';
+        HttpOverrides.global = null;
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async {
+          appdata.settings[8] = prevProxy;
+          appdata.settings[58] = prevHostProxy;
+          HttpOverrides.global = prevOverrides;
+          await server.close(force: true);
+        });
+
+        var statusCode = 404;
+        server.listen((req) async {
+          req.response.statusCode = statusCode;
+          req.response.write('error $statusCode');
+          await req.response.close();
+        });
+
+        for (final code in [404, 500, 401]) {
+          statusCode = code;
+          for (final folder in favorites.folderNames.toList()) {
+            favorites.deleteFolder(folder);
+          }
+          final existing = DownloadManager().getAll();
+          if (existing.isNotEmpty) {
+            await DownloadManager().delete(existing.map((e) => e.id).toList());
+          }
+          DownloadManager().libraryChanged();
+
+          final cur = comic('http_cur_$code', '状态码测试当前 $code', [1]);
+          favorites.createFolder('追更');
+          favorites.addComic('追更', fav(cur.id, cur.comicTitle));
+          favorites.addComic('追更', fav('http_on_$code', '在线下架本 $code'));
+          favorites.addComic('追更', fav('http_loc_$code', '本地已下本 $code'));
+          addDownload('http_loc_$code', '本地已下本 $code', pages: 1);
+
+          customLoadComicInfo = (id) async {
+            final dio = logDio(BaseOptions(
+              connectTimeout: const Duration(seconds: 3),
+              receiveTimeout: const Duration(seconds: 3),
+            ));
+            try {
+              await dio.get<String>(
+                'http://${server.address.address}:${server.port}/comic/$id',
+              );
+              return const Res.error('unexpected ok');
+            } catch (e) {
+              return Res.error(e.toString());
+            } finally {
+              dio.close(force: true);
+            }
+          };
+
+          final finder = NextBookFinder(cur);
+          await finder.loadLocal();
+          finder.close();
+
+          expect(
+            finder.isOffline,
+            isFalse,
+            reason: '服务器返回 HTTP $code 是有网响应，不能误判为没有网络',
+          );
+          expect(
+            finder.books.map((e) => e.title).toList(),
+            ['在线下架本 $code', '本地已下本 $code'],
+            reason: 'HTTP $code 时推荐顺序应与以前一致',
+          );
+          expect(h.readDb('http_on_$code'), isNull);
+          expect(
+            favorites.foldersOf('http_on_$code', favType),
+            ['追更'],
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'baseline: flipping back, moving favorite, and deleting download during the 5s wait do not throw or touch wrong book',
+      (tester) async {
+        appdata.settings[9] = '1';
+        final cur = comic('wait_cur', '等待测试当前本', [2]);
+        addDownload(cur.id, cur.comicTitle, pages: 2);
+        addDownload('wait_loc', '等待测试本地本', pages: 2);
+        favorites.createFolder('待看');
+        favorites.createFolder('已归档');
+        favorites.addComic('待看', fav(cur.id, cur.comicTitle));
+        favorites.addComic('待看', fav('wait_on', '等待测试在线本'));
+        favorites.addComic('待看', fav('wait_loc', '等待测试本地本'));
+
+        loadInfoGate = Completer<void>();
+        loadInfoError = 'no connection';
+
+        await h.open(tester, cur, ep: 1, page: 2);
+        await tester.pump(const Duration(milliseconds: 200));
+
+        // Flip into NextBookView while the 5s connectivity check is still waiting
+        await h.flingPage(tester, '1', forward: true);
+        expect(find.text('接着看'), findsOneWidget);
+        expect(h.logic().nextBook.isLoading, isTrue);
+
+        // 1) Flip back to page 2 and return to NextBookView during the wait
+        await h.flingPage(tester, '1', forward: false);
+        expect(h.position(), (1, 2));
+        await h.flingPage(tester, '1', forward: true);
+        expect(find.text('接着看'), findsOneWidget);
+
+        // 2) Move favorite of current book during the wait
+        await tester.tap(find.text('移动收藏'));
+        await h.settle(tester);
+        await tester.tap(find.text('已归档').last);
+        await h.settle(tester);
+        expect(favorites.comicExists('待看', cur.id, favType.key), isFalse);
+        expect(favorites.comicExists('已归档', cur.id, favType.key), isTrue);
+        expect(favorites.comicExists('待看', 'wait_on', favType.key), isTrue);
+        expect(favorites.comicExists('待看', 'wait_loc', favType.key), isTrue);
+
+        // 3) Delete download of current book during the wait
+        await tester.tap(find.text('删除下载'));
+        await h.settle(tester);
+        await tester.tap(find.text('确认'));
+        await h.waitForAsyncIo(tester);
+        expect(DownloadManager().isExists(cur.downloadId), isFalse);
+        expect(DownloadManager().isExists('$_srcKey-wait_loc'), isTrue);
+
+        // Complete the offline check cleanly before closing
+        loadInfoGate!.complete();
+        await h.waitForAsyncIo(tester);
+        expect(find.text('没有网络, 只显示已下载的'), findsOneWidget);
+        expect(
+          h.logic().nextBook.books.map((e) => e.title).toList(),
+          ['等待测试本地本'],
+        );
+        expect(tester.takeException(), isNull);
+        await h.close(tester);
+      },
+    );
+
+    testWidgets(
+      'OFFLINE BUG #1: unlogged-in Picacg favorite must not be mistaken for offline and hide online recommendations',
+      (tester) async {
+        appdata.settings[9] = '1';
+        final prevToken = picacg.data['token'];
+        picacg.data['token'] = '';
+        addTearDown(() => picacg.data['token'] = prevToken);
+
+        final cur = comic('login_cur', '登录检查当前本', [1]);
+        favorites.createFolder('混源夹');
+        favorites.addComic('混源夹', fav(cur.id, cur.comicTitle));
+        // First candidate is a real Picacg favorite while Picacg is logged out
+        favorites.addComic(
+          '混源夹',
+          fav(
+            'pica_need_login',
+            '哔咔未登录本',
+            type: FavoriteType.picacg,
+          ),
+        );
+        // Second candidate is another online source that works fine
+        comic('other_online', '其它在线本', [1], withHistory: false);
+        favorites.addComic('混源夹', fav('other_online', '其它在线本'));
+        // Third candidate is a downloaded comic
+        favorites.addComic('混源夹', fav('local_fallback', '本地兜底本'));
+        addDownload('local_fallback', '本地兜底本', pages: 1);
+
+        await h.open(tester, cur, ep: 1, page: 1);
+        await h.waitForAsyncIo(tester, rounds: 10);
+        await h.flingPage(tester, '1', forward: true);
+        await h.waitForAsyncIo(tester, rounds: 10);
+
+        expect(find.text('接着看'), findsOneWidget);
+        expect(
+          find.text('没有网络, 只显示已下载的'),
+          findsNothing,
+          reason: '哔咔未登录时未发起请求直接返回“未登录”，不能误当成没网而把在线推荐藏掉',
+        );
+        expect(
+          h.logic().nextBook.books.map((e) => e.title).toList(),
+          ['哔咔未登录本', '其它在线本', '本地兜底本'],
+          reason: '有网但需要登录时推荐顺序应保持不变',
+        );
+        await h.close(tester);
+      },
+    );
+
+    testWidgets(
+      'OFFLINE BUG #2: offline primary button must open cleanly when the downloaded book only downloaded later chapters',
+      (tester) async {
+        appdata.settings[9] = '1';
+        final cur = comic('part_cur', '部分下载当前本', [1]);
+        favorites.createFolder('追更');
+        favorites.addComic('追更', fav(cur.id, cur.comicTitle));
+        favorites.addComic('追更', fav('part_online', '未下载在线本'));
+        favorites.addComic('追更', fav('part_dl', '只下了第2话的本'));
+
+        // Multi-chapter comic with 2 chapters where ONLY chapter 2 is downloaded
+        final manager = DownloadManager();
+        const comicId = 'part_dl';
+        const dlId = '$_srcKey-$comicId';
+        const dirName = '${_srcKey}_$comicId';
+        final dir = Directory('${manager.path}/$dirName')
+          ..createSync(recursive: true);
+        File('${dir.path}/cover.jpg').writeAsBytesSync(kTinyPngBytes);
+        final ep2Dir = Directory('${dir.path}/2')..createSync(recursive: true);
+        File('${ep2Dir.path}/0.png').writeAsBytesSync(kTinyPngBytes);
+        final db = sqlite3.open('${manager.path}/download.db');
+        try {
+          db.execute('insert or replace into download values (?,?,?,?,?,?,?)', [
+            dlId,
+            '只下了第2话的本',
+            '',
+            ++dlSeq,
+            dirName,
+            1,
+            jsonEncode({
+              'comicSize': 1.0,
+              'downloadedEps': [1], // 0-based -> only chapter 2 downloaded!
+              'chapters': {'c1': '第1话', 'c2': '第2话'},
+              'id': dlId,
+              'name': '只下了第2话的本',
+              'subTitle': '',
+              'tags': <String>[],
+              'sourceKey': _srcKey,
+              'sourceName': 'ReviewSrc',
+              'cover': '',
+              'comicId': comicId,
+            }),
+          ]);
+        } finally {
+          db.dispose();
+        }
+        manager.libraryChanged();
+
+        loadInfoError = 'no connection';
+
+        await h.open(tester, cur, ep: 1, page: 1);
+        await h.waitForAsyncIo(tester);
+        await h.flingPage(tester, '1', forward: true);
+        await h.waitForAsyncIo(tester);
+
+        expect(find.text('没有网络, 只显示已下载的'), findsOneWidget);
+        expect(find.text('只下了第2话的本'), findsOneWidget);
+
+        // Tap primary button while offline -> must open the downloaded chapter,
+        // NOT fail with a full-screen network error trying to load chapter 1!
+        await tester.tap(find.text('看下一本'));
+        await h.waitForAsyncIo(tester);
+        expect(h.logic().data.id, comicId);
+        expect(
+          h.logic().errorMessage,
+          isNull,
+          reason: '没网时点主按钮应直接打开已下载章节，不能因第1话未下载而落入全屏错误页',
+        );
+        expect(find.byIcon(Icons.error_outline), findsNothing);
+        await h.close(tester);
+      },
+    );
+
+    testWidgets(
+      'OFFLINE BUG #3: exiting reader during the 5s connectivity wait must cancel pending timeout timer',
+      (tester) async {
+        appdata.settings[9] = '1';
+        final cur = comic('exit5_cur', '5秒内退出当前本', [1]);
+        favorites.createFolder('追更');
+        favorites.addComic('追更', fav(cur.id, cur.comicTitle));
+        favorites.addComic('追更', fav('exit5_online', '5秒内退出在线本'));
+        favorites.addComic('追更', fav('exit5_loc', '5秒内退出本地本'));
+        addDownload('exit5_loc', '5秒内退出本地本', pages: 1);
+
+        loadInfoGate = Completer<void>();
+        addTearDown(() {
+          if (!loadInfoGate!.isCompleted) loadInfoGate!.complete();
+        });
+
+        await h.open(tester, cur, ep: 1, page: 1);
+        // Last page is shown -> loadLocal() starts 5s _canConnect timer
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(loadInfoCalls, 1);
+
+        // User exits the reader 0.5s into the 5s wait and unmounts the widget tree
+        App.navigatorKey.currentState!.pop();
+        await h.settle(tester);
+        expect(StateController.findOrNull<ComicReadingPageLogic>(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        // When this test returns, Flutter verifies no pending timers remain.
+        // Because _canConnect's 5s timeout timer is never cancelled by close(),
+        // this fails with "A Timer is still pending even after the widget tree was disposed".
+      },
+    );
+
+    testWidgets(
+      'a comic last read in a chapter which is not downloaded waits for the network',
+      (tester) async {
+        appdata.settings[9] = '1';
+        final cur = comic('seen_cur', '进度测试当前本', [1]);
+        // Stopped in chapter 1, only chapter 2 is downloaded
+        final seen = comic('seen_dl', '停在第1话的本', [3, 1],
+            initialEp: 1, initialPage: 2, initialRead: {1});
+        addDownload(seen.id, seen.comicTitle, chapters: [2]);
+        addDownload('seen_loc', '进度测试本地本', pages: 1);
+        favorites.createFolder('追更');
+        favorites.addComic('追更', fav(cur.id, cur.comicTitle));
+        favorites.addComic('追更', fav(seen.id, seen.comicTitle));
+        favorites.addComic('追更', fav('seen_loc', '进度测试本地本'));
+        final pages = Map.of(comicPages);
+        comicPages.clear();
+
+        await h.open(tester, cur, ep: 1, page: 1);
+        await h.waitForAsyncIo(tester);
+        await h.flingPage(tester, '1', forward: true);
+        await h.waitForAsyncIo(tester);
+        final finder = h.logic().nextBook;
+        List<String> titles(List<NextBook> books) =>
+            [for (final book in books) book.title];
+
+        expect(find.text('没有网络, 只显示已下载的'), findsOneWidget);
+        expect(titles(finder.books), ['进度测试本地本']);
+        expect(titles(finder.downloaded), ['进度测试本地本']);
+
+        comicPages.addAll(pages);
+        await tester.tap(find.text('重试'));
+        await h.waitForAsyncIo(tester);
+        expect(titles(finder.books), ['进度测试本地本', '停在第1话的本']);
+        expect(titles(finder.downloaded), ['进度测试本地本']);
+        await h.close(tester);
+        final row = h.readDb(seen.id)!;
+        expect((row.ep, row.page), (1, 2));
       },
     );
   });
