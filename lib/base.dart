@@ -266,32 +266,39 @@ class Appdata {
   /// 合并备份中的数据, 不会保存. [useSettings]为false时只合并标签和屏蔽词
   bool readDataFromJson(Map<String, dynamic> json, [bool useSettings = true]) {
     try {
-      var newSettings = useSettings
+      final nextSettings = List.of(settings);
+      final newSettings = useSettings
           ? List<String>.from(json["settings"])
           : List.of(settings);
-      var downloadPath = settings[22];
-      var authRequired = settings[13];
-      for (var i = 0; i < settings.length && i < newSettings.length; i++) {
-        settings[i] = newSettings[i];
+      final downloadPath = settings[22];
+      final authRequired = settings[13];
+      for (var i = 0; i < nextSettings.length && i < newSettings.length; i++) {
+        nextSettings[i] = newSettings[i];
       }
-      settings[22] = downloadPath;
-      settings[13] = authRequired;
-      var newFirstUse =
+      nextSettings[22] = downloadPath;
+      nextSettings[13] = authRequired;
+
+      final nextFirstUse = List.of(firstUse);
+      final newFirstUse =
           useSettings ? List<String>.from(json["firstUse"]) : firstUse;
-      for (var i = 0; i < firstUse.length && i < newFirstUse.length; i++) {
-        firstUse[i] = newFirstUse[i];
+      for (var i = 0; i < nextFirstUse.length && i < newFirstUse.length; i++) {
+        nextFirstUse[i] = newFirstUse[i];
       }
       // merge data
-      blockingKeyword = Set<String>.from(
+      final nextBlocking = Set<String>.from(
               ((json["blockingKeywords"] ?? []) + blockingKeyword) as List)
           .toList();
-      favoriteTags =
-          Set.from((json["favoriteTags"] ?? []) + List.from(favoriteTags));
+      final nextTags = Set<String>.from(
+          (json["favoriteTags"] ?? []) + List.from(favoriteTags));
+
+      settings = nextSettings;
+      firstUse = nextFirstUse;
+      blockingKeyword = nextBlocking;
+      favoriteTags = nextTags;
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Appdata.readDataFromJson",
           "error reading appdata$e\n$s");
-      readData();
       return false;
     }
   }

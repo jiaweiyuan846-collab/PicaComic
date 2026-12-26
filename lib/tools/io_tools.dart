@@ -21,6 +21,7 @@ import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/zip_check.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 import '../foundation/app.dart';
@@ -724,8 +725,21 @@ Future<Map<String, dynamic>> importBackup(String file,
   parent.createSync(recursive: true);
   final staging = parent.createTempSync().path;
   final settings = List.of(appdata.settings);
+  final firstUse = List.of(appdata.firstUse);
+  final blockingKeyword = List.of(appdata.blockingKeyword);
+  final favoriteTags = Set.of(appdata.favoriteTags);
+  final searchHistory = List.of(appdata.searchHistory);
+  final settingsFile = File('$path/settings');
+  final hadSettingsFile =
+      FileSystemEntity.typeSync(settingsFile.path) == FileSystemEntityType.file;
+  final oldSettingsBytes =
+      hadSettingsFile ? settingsFile.readAsBytesSync() : null;
+  var wroteAppdata = false;
+  ({void Function() commit, void Function() rollback})? historyTx;
+  ({void Function() commit, void Function() rollback})? favoritesTx;
   Future<void> Function(bool success)? finishLibrary;
   void Function()? undoCookies;
+  void Function()? undoSources;
   try {
     // Read everything before changing anything.
     final Map<String, dynamic> json;
@@ -787,13 +801,14 @@ Future<Map<String, dynamic>> importBackup(String file,
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
-    HistoryManager().mergeBackup(history, images);
-    LocalFavoritesManager().mergeBackup(favorites);
+    historyTx = HistoryManager().beginMergeBackup(history, images);
+    favoritesTx = LocalFavoritesManager().beginMergeBackup(favorites);
     if (useLibrary) {
       finishLibrary = await DownloadManager().replaceLibrary(library);
     }
-    final sourcesChanged = _importSources(
+    final (sourcesChanged, revertSources) = _importSources(
         Directory('$staging/comic_source'), staging, useSettings);
+    undoSources = revertSources;
     if (useSettings && cookies.existsSync() && cookies.lengthSync() > 0) {
       undoCookies = _replaceCookies(cookies, staging);
     }
@@ -804,8 +819,13 @@ Future<Map<String, dynamic>> importBackup(String file,
     if (!appdata.readDataFromJson(json, useSettings)) {
       throw Exception('Failed to read app data');
     }
+    wroteAppdata = true;
     await appdata.writeData(false);
     await appdata.writeHistory();
+    historyTx.commit();
+    historyTx = null;
+    favoritesTx.commit();
+    favoritesTx = null;
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {
@@ -818,18 +838,55 @@ Future<Map<String, dynamic>> importBackup(String file,
     LocalFavoritesManager().updateUI();
     return json;
   } catch (_) {
-    // Including the version, so that this backup is tried again.
+    try {
+      historyTx?.rollback();
+    } catch (e) {
+      Log.error("importData", "Could not roll back history ($e)");
+    }
+    try {
+      favoritesTx?.rollback();
+    } catch (e) {
+      Log.error("importData", "Could not roll back favorites ($e)");
+    }
+    // Restore all in-memory fields, including the version so the backup is retried.
     appdata.settings = settings;
+    appdata.firstUse = firstUse;
+    appdata.blockingKeyword = blockingKeyword;
+    appdata.favoriteTags = favoriteTags;
+    appdata.searchHistory = searchHistory;
+    if (wroteAppdata) {
+      try {
+        if (hadSettingsFile && oldSettingsBytes != null) {
+          if (FileSystemEntity.typeSync(settingsFile.path) !=
+              FileSystemEntityType.directory) {
+            await settingsFile.writeAsBytes(oldSettingsBytes, flush: true);
+          }
+        } else if (FileSystemEntity.typeSync(settingsFile.path) ==
+            FileSystemEntityType.file) {
+          await settingsFile.delete();
+        }
+      } catch (e) {
+        Log.error("importData", "Could not restore settings file ($e)");
+      }
+      try {
+        final s = await SharedPreferences.getInstance();
+        await s.setStringList("blockingKeyword", blockingKeyword);
+        await s.setStringList("firstUse", firstUse);
+        await s.setStringList("search", searchHistory);
+        await s.setStringList("favoriteTags", favoriteTags.toList());
+      } catch (e) {
+        Log.error("importData", "Could not restore preferences ($e)");
+      }
+    }
     try {
       undoCookies?.call();
     } catch (e) {
       Log.error("importData", "Could not restore the cookies (${e.runtimeType})");
     }
-    final sources = Directory('$staging/old_sources');
-    if (sources.existsSync()) {
-      final current = Directory('$path/comic_source');
-      await current.deleteIgnoreError(recursive: true); // from the backup
-      sources.renameSync(current.path);
+    try {
+      undoSources?.call();
+    } catch (e) {
+      Log.error("importData", "Could not restore comic sources ($e)");
     }
     rethrow;
   } finally {
@@ -871,28 +928,65 @@ void Function() _replaceCookies(File checked, String staging) {
 }
 
 /// Replace the comic sources, or only add missing ones.
-bool _importSources(Directory from, String staging, bool replace) {
-  if (!from.existsSync()) return false;
+/// Returns whether sources changed and a rollback callback.
+(bool, void Function()) _importSources(
+    Directory from, String staging, bool replace) {
+  if (!from.existsSync()) return (false, () {});
   final current = Directory('${App.dataPath}/comic_source');
   if (replace) {
     final old = Directory('$staging/old_sources');
-    if (current.existsSync()) current.renameSync(old.path);
+    final hadCurrent = current.existsSync();
+    if (hadCurrent) current.renameSync(old.path);
     try {
       from.renameSync(current.path);
     } catch (_) {
-      if (old.existsSync()) old.renameSync(current.path);
+      if (hadCurrent && old.existsSync()) old.renameSync(current.path);
       rethrow;
     }
-    return true;
+    return (
+      true,
+      () {
+        if (current.existsSync()) {
+          current.deleteSync(recursive: true);
+        }
+        if (hadCurrent && old.existsSync()) {
+          old.renameSync(current.path);
+        }
+      }
+    );
   }
-  var changed = false;
-  current.createSync();
-  for (final file in from.listSync().whereType<File>()) {
-    if (_exists(File('${current.path}/${file.name}'))) continue;
-    file.copySync('${current.path}/${file.name}');
-    changed = true;
+  final createdDir = !current.existsSync();
+  if (createdDir) current.createSync();
+  final added = <File>[];
+  try {
+    for (final file in from.listSync().whereType<File>()) {
+      final dst = File('${current.path}/${file.name}');
+      if (_exists(dst)) continue;
+      file.copySync(dst.path);
+      added.add(dst);
+    }
+  } catch (_) {
+    for (final f in added) {
+      if (f.existsSync()) f.deleteSync();
+    }
+    if (createdDir && current.existsSync()) {
+      current.deleteSync(recursive: true);
+    }
+    rethrow;
   }
-  return changed;
+  return (
+    added.isNotEmpty,
+    () {
+      for (final f in added) {
+        if (f.existsSync()) f.deleteSync();
+      }
+      if (createdDir && current.existsSync()) {
+        try {
+          current.deleteSync();
+        } catch (_) {}
+      }
+    }
+  );
 }
 
 void saveLog(String log) async {

@@ -1276,8 +1276,12 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                       TextButton(
                         onPressed: () async {
                           Navigator.of(context).pop();
-                          await downloadManager.delete([downloadedId]);
-                          showToast(message: "已删除".tl);
+                          try {
+                            await downloadManager.delete([downloadedId]);
+                            showToast(message: "已删除".tl);
+                          } catch (e) {
+                            showToast(message: e.toString());
+                          }
                           logic.update();
                         },
                         child: Text("删除".tl),

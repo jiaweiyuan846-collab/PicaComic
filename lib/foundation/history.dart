@@ -269,8 +269,10 @@ class HistoryManager {
     return res;
   }
 
-  /// Add what does not exist yet, either everything or nothing.
-  void mergeBackup(List<List<Object?>> history, List<ImageFavorite> images) {
+  /// Stage backup entries inside a transaction so callers can commit only
+  /// after every other persistence step succeeds, or roll back cleanly.
+  ({void Function() commit, void Function() rollback}) beginMergeBackup(
+      List<List<Object?>> history, List<ImageFavorite> images) {
     ImageFavoriteManager.init();
     _db.execute("BEGIN IMMEDIATE;");
     try {
@@ -282,13 +284,42 @@ class HistoryManager {
           ImageFavoriteManager._insert(image);
         }
       }
-      _db.execute("COMMIT;");
     } catch (_) {
       _db.execute("ROLLBACK;");
-      rethrow;
-    } finally {
       _cachedHistory = null;
+      rethrow;
     }
+    var settled = false;
+    return (
+      commit: () {
+        if (settled) return;
+        settled = true;
+        try {
+          _db.execute("COMMIT;");
+        } catch (_) {
+          try {
+            _db.execute("ROLLBACK;");
+          } catch (_) {}
+          rethrow;
+        } finally {
+          _cachedHistory = null;
+        }
+      },
+      rollback: () {
+        if (settled) return;
+        settled = true;
+        try {
+          _db.execute("ROLLBACK;");
+        } finally {
+          _cachedHistory = null;
+        }
+      },
+    );
+  }
+
+  /// Add what does not exist yet, either everything or nothing.
+  void mergeBackup(List<List<Object?>> history, List<ImageFavorite> images) {
+    beginMergeBackup(history, images).commit();
   }
 
   Future<void> init() async {

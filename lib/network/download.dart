@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/widgets.dart' hide Row;
 import 'package:path_provider/path_provider.dart';
@@ -29,6 +30,7 @@ import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
+import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/page_files.dart';
@@ -305,7 +307,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
         }
       }
-      final watch = Stopwatch()..start();
+      final specs = <(String, String, List<int>?, int)>[];
       for (final row in rows) {
         DownloadedItem? comic;
         var folder = "";
@@ -319,10 +321,27 @@ class DownloadManager with _DownloadDb implements Listenable {
           throw UnusableLibrary(
               "${"备份中有无法识别的下载记录".tl}: ${row["title"] ?? row["id"]}");
         }
-        final missing = _findMissing(comic, "${staged.path}/$folder");
-        if (missing != null) {
+        final chapters = switch (comic) {
+          DownloadedComic() || DownloadedJmComic() =>
+            List<int>.from(comic.downloadedEps),
+          CustomDownloadedItem(chapters: != null) =>
+            List<int>.from(comic.downloadedEps),
+          _ => null,
+        };
+        specs.add(
+            (comic.name, "${staged.path}/$folder", chapters, comic.eps.length));
+      }
+      final (missing, unclear) =
+          await Isolate.run(() => _findMissingInLibrary(specs));
+      if (missing != null) {
+        throw UnusableLibrary(
+            "${"备份中的漫画缺少图片".tl}: ${missing.$1} (${missing.$2})");
+      }
+      final watch = Stopwatch()..start();
+      for (final (comicName, label, filePath) in unclear) {
+        if (!await canDecode(await File(filePath).readAsBytes())) {
           throw UnusableLibrary(
-              "${"备份中的漫画缺少图片".tl}: ${comic.name} ($missing)");
+              "${"备份中的漫画缺少图片".tl}: $comicName ($label)");
         }
         if (watch.elapsedMilliseconds > 6) {
           await Future.delayed(Duration.zero);
@@ -335,31 +354,47 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
-  /// The first folder or page that [comic] should have in [path], but has not.
-  static String? _findMissing(DownloadedItem comic, String path) {
-    if (!Directory(path).existsSync()) return path.split("/").last;
-    final chapters = switch (comic) {
-      DownloadedComic() || DownloadedJmComic() => comic.downloadedEps,
-      CustomDownloadedItem(chapters: != null) => comic.downloadedEps,
-      _ => null,
-    };
-    var checked = 0;
-    for (final chapter in chapters ?? const [-1]) {
-      final name = chapters == null ? "" : "${chapter + 1}/";
-      final directory = Directory("$path/$name");
-      if (!directory.existsSync()) {
-        // Old versions also counted blank names as chapters.
-        if (chapter >= comic.eps.length) continue;
-        return name;
+  /// Checks every comic's folders and page images in one isolate pass.
+  /// Returns the first missing or truncated page, or any images whose
+  /// completeness can only be confirmed by [canDecode] on the main isolate.
+  static ((String, String)?, List<(String, String, String)>)
+      _findMissingInLibrary(List<(String, String, List<int>?, int)> specs) {
+    final unclear = <(String, String, String)>[];
+    for (final (comicName, comicPath, chapters, epCount) in specs) {
+      if (!Directory(comicPath).existsSync()) {
+        return ((comicName, comicPath.split("/").last), const []);
       }
-      // Numbered without gaps, starting with 0.
-      final pages = pageFiles(directory);
-      for (int i = 0; i == 0 || i < pages.length; i++) {
-        if ((pages[i]?.lengthSync() ?? 0) == 0) return "$name${i + 1}";
+      var checked = 0;
+      for (final chapter in chapters ?? const [-1]) {
+        final name = chapters == null ? "" : "${chapter + 1}/";
+        final directory = Directory("$comicPath/$name");
+        if (!directory.existsSync()) {
+          // Old versions also counted blank names as chapters.
+          if (chapter >= epCount) continue;
+          return ((comicName, name), const []);
+        }
+        // Numbered without gaps, starting with 0.
+        final pages = pageFiles(directory);
+        for (int i = 0; i == 0 || i < pages.length; i++) {
+          final file = pages[i];
+          if (file == null || file.lengthSync() == 0) {
+            return ((comicName, "$name${i + 1}"), const []);
+          }
+          final whole = isWholeImage(file.readAsBytesSync());
+          if (whole == false) {
+            return ((comicName, "$name${i + 1}"), const []);
+          }
+          if (whole == null) {
+            unclear.add((comicName, "$name${i + 1}", file.path));
+          }
+        }
+        checked++;
       }
-      checked++;
+      if (checked == 0) {
+        return ((comicName, comicPath.split("/").last), const []);
+      }
     }
-    return checked == 0 ? path.split("/").last : null;
+    return (null, unclear);
   }
 
   /// Replace the library with a checked backup in [staged].
@@ -700,39 +735,76 @@ class DownloadManager with _DownloadDb implements Listenable {
     return _getComicWithDb(id);
   }
 
+  /// Delete [directory] without leaving it half-removed if a file inside is locked.
+  /// On Windows, renaming a directory fails atomically while any file in it is open.
+  Future<void> _deleteDirectorySafely(Directory directory) async {
+    if (!directory.existsSync()) return;
+    final parent = directory.parent.path;
+    final token =
+        '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(directory)}';
+    final staged = Directory('$parent/.pica-del-$token');
+    try {
+      directory.renameSync(staged.path);
+    } on PathNotFoundException {
+      return;
+    }
+    try {
+      await staged.delete(recursive: true);
+    } on PathNotFoundException {
+      return;
+    } catch (_) {
+      if (staged.existsSync() && !directory.existsSync()) {
+        try {
+          staged.renameSync(directory.path);
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
   ///删除已下载的漫画
   Future<void> delete(List<String> ids) async {
+    final failed = <String, Object>{};
     for (var id in ids) {
-      // 必须在删除记录前获取目录, 否则文件会残留
-      var comic = Directory("$path/${getDirectory(id)}");
-      _deleteFromDb(id);
-      _DownloadDb._cache.remove(id);
+      if (!isExists(id)) continue;
       try {
-        await comic.delete(recursive: true);
-      } on PathNotFoundException {
-        //忽略
+        // 先安全删除磁盘目录, 成功后再移除数据库记录, 避免文件占用时留下孤儿目录
+        final comic = Directory("$path/${getDirectory(id)}");
+        await _deleteDirectorySafely(comic);
+        _deleteFromDb(id);
+        _DownloadDb._cache.remove(id);
+      } catch (e, s) {
+        LogManager.addLog(
+            LogLevel.error, "IO", "Failed to delete comic $id\n$e\n$s");
+        failed[id] = e;
       }
     }
     _downloadedFileName.clear();
+    if (failed.isNotEmpty) {
+      if (failed.length == 1) {
+        throw failed.values.first;
+      }
+      throw FileSystemException(
+          "Failed to delete ${failed.length} comics: ${failed.values.first}");
+    }
   }
 
   /// return error message when error, or null if success.
   Future<String?> deleteEpisode(DownloadedItem comic, int ep) async {
     try {
-      if (comic.downloadedEps.length == 1) {
+      if (comic.downloadedEps.length <= 1) {
         return "Delete Error: only one downloaded episode";
       }
-      if (Directory("$path/${getDirectory(comic.id)}/${ep + 1}").existsSync()) {
-        Directory("$path/${getDirectory(comic.id)}/${ep + 1}")
-            .deleteSync(recursive: true);
-      }
+      final epDir = Directory("$path/${getDirectory(comic.id)}/${ep + 1}");
+      await _deleteDirectorySafely(epDir);
       var size = Directory("$path/${getDirectory(comic.id)}").getMBSizeSync();
       comic.downloadedEps.remove(ep);
       comic.comicSize = size;
       _addToDb(comic, comic.directory ?? getDirectory(comic.id), comic.time);
+      _downloadedFileName.clear();
       return null;
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "IO", "$e/n$s");
+      LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
       return e.toString();
     }
   }
