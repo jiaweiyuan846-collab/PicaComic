@@ -267,10 +267,11 @@ void main() {
         );
         StateController.put(reader);
 
-        // 1. Sync while reader is open: active reader settings must stay untouched.
+        // 1. Only what would disturb the open reader is kept, see the tests of
+        // both features together. Everything else is applied.
         expect(await Webdav.downloadData(), isTrue, reason: '${Webdav.problem}');
-        expect(appdata.settings[91], '120');
-        expect(appdata.settings[32], '0');
+        expect(appdata.settings[91], '240');
+        expect(appdata.settings[32], '2');
 
         // 2. Close reader and sync again: the newer remote settings from v2
         // must not have been permanently marked seen and skipped forever.
