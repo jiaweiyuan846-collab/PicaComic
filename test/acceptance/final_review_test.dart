@@ -174,16 +174,25 @@ void main() {
     late Uint8List archive;
     late Completer<bool> result;
     late EhDownloadingItem item;
+    var downloads = 0; // each one starts with a HEAD request
     var delay = Duration.zero;
 
     setUp(() async {
+      downloads = 0;
       delay = const Duration(milliseconds: 50);
       archive = Uint8List(24 * 1024 * 1024)..fillRange(0, 24 * 1024 * 1024, 7);
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
         final response = request.response;
         try {
+          if (request.uri.path == '/cover.jpg') {
+            await Future.delayed(const Duration(milliseconds: 500));
+            response.add(png);
+            await response.close();
+            return;
+          }
           if (request.method == 'HEAD') {
+            downloads++;
             response.contentLength = archive.length;
             await response.close();
             return;
@@ -195,7 +204,8 @@ void main() {
           response.contentLength = end - start;
           response.bufferOutput = false;
           for (int i = start; i < end; i += 65536) {
-            response.add(Uint8List.sublistView(archive, i, min(i + 65536, end)));
+            response
+                .add(Uint8List.sublistView(archive, i, min(i + 65536, end)));
             await response.flush();
             await Future.delayed(delay);
           }
@@ -207,43 +217,44 @@ void main() {
     });
     tearDown(() => server.close(force: true));
 
+    EhDownloadingItem createItem(String id, {void Function(bool)? onEnd}) =>
+        EhDownloadingItem.fromMap({
+          'gallery': {
+            'title': 'book',
+            'type': '',
+            'time': '',
+            'uploader': '',
+            'subTitle': '',
+            'stars': 1.0,
+            'rating': '',
+            'coverPath': 'http://127.0.0.1:${server.port}/cover.jpg',
+            'favorite': false,
+            'link': 'https://e-hentai.org/g/1/2/',
+            'maxPage': '5',
+            'auth': {'archiveDownload': 'unused'},
+            'tags': <String, dynamic>{},
+          },
+          'downloadType': 1,
+          '_currentBytes': 0,
+          '_totalBytes': 0,
+          '_downloadLink': 'http://127.0.0.1:${server.port}/archive.zip',
+          'id': id,
+          'type': 1,
+          'directory': 'book$id',
+          '_downloadedNum': 0,
+          '_downloadingEp': 0,
+          'index': 0,
+          'links': null,
+        }, () => onEnd?.call(true), () => onEnd?.call(false), () async {}, id);
+
     /// Until some of it has arrived.
     Future<Directory> startArchive() async {
-      final folder = Directory('${manager.path}/book')..createSync();
+      final folder = Directory('${manager.path}/book1')..createSync();
       File('${folder.path}/cover.jpg').writeAsBytesSync(png);
       result = Completer<bool>();
-      void complete(bool value) {
+      item = createItem('1', onEnd: (value) {
         if (!result.isCompleted) result.complete(value);
-      }
-
-      item = EhDownloadingItem.fromMap({
-        'gallery': {
-          'title': 'book',
-          'type': '',
-          'time': '',
-          'uploader': '',
-          'subTitle': '',
-          'stars': 1.0,
-          'rating': '',
-          'coverPath': '',
-          'favorite': false,
-          'link': 'https://e-hentai.org/g/1/2/',
-          'maxPage': '5',
-          'auth': {'archiveDownload': 'unused'},
-          'tags': <String, dynamic>{},
-        },
-        'downloadType': 1,
-        '_currentBytes': 0,
-        '_totalBytes': 0,
-        '_downloadLink': 'http://127.0.0.1:${server.port}/archive.zip',
-        'id': '1',
-        'type': 1,
-        'directory': 'book',
-        '_downloadedNum': 0,
-        '_downloadingEp': 0,
-        'index': 0,
-        'links': null,
-      }, () => complete(true), () => complete(false), () async {}, '1');
+      });
       manager.downloading.add(item);
       manager.start();
       final watch = Stopwatch()..start();
@@ -254,16 +265,22 @@ void main() {
       return folder;
     }
 
+    /// Waits up to 5 seconds, the test then finds out what is wrong.
+    Future<void> until(bool Function() done) async {
+      for (int i = 0; i < 100 && !done(); i++) {
+        await Future.delayed(const Duration(milliseconds: 50));
+      }
+    }
+
     /// The error of removing the files, and whether they are still there.
-    Future<(Object?, bool)> cancel(Directory folder) async {
+    Future<(Object?, bool)> cancel(Directory folder, [String id = '1']) async {
       Object? error;
-      runZonedGuarded(() => manager.cancel('1'), (e, _) => error ??= e);
-      await Future.delayed(const Duration(seconds: 3));
+      runZonedGuarded(() => manager.cancel(id), (e, _) => error ??= e);
+      await until(() => error != null || !folder.existsSync());
       return (error, folder.existsSync());
     }
 
-    test('nothing is left when one is cancelled after it has failed',
-        () async {
+    test('nothing is left when one is cancelled after it has failed', () async {
       final folder = await startArchive();
       await server.close(force: true); // fails, which closes everything
       expect(await result.future.timeout(const Duration(seconds: 20)), isFalse);
@@ -283,6 +300,47 @@ void main() {
       final folder = await startArchive();
       expect(await cancel(folder), (null, false),
           reason: 'The whole space of the archive stays used');
+    });
+
+    test('one that is paused and continued while it starts is loaded once',
+        () async {
+      final folder = Directory('${manager.path}/book1')..createSync();
+      item = createItem('1');
+      manager.downloading.add(item);
+      manager.start(); // now waits for the cover
+      await Future.delayed(const Duration(milliseconds: 100));
+      manager.pause();
+      manager.start();
+      await Future.delayed(const Duration(seconds: 2));
+      expect(item.downloadedPages, greaterThan(0));
+      expect(downloads, 1);
+      expect(await cancel(folder), (null, false));
+    });
+
+    test('a paused queue stays paused when its first one is cancelled',
+        () async {
+      final folder = await startArchive();
+      manager.downloading.add(createItem('2'));
+      manager.pause();
+      expect(await cancel(folder), (null, false));
+      await Future.delayed(const Duration(seconds: 1));
+      expect((manager.isDownloading, downloads), (false, 1));
+      // Continuing starts the next one, and only once.
+      manager.start();
+      await Future.delayed(const Duration(seconds: 2));
+      expect((manager.isDownloading, downloads), (true, 2));
+      expect(
+          await cancel(Directory('${manager.path}/book2'), '2'), (null, false));
+    });
+
+    test('the next one starts when the running one is cancelled', () async {
+      final folder = await startArchive();
+      manager.downloading.add(createItem('2'));
+      expect(await cancel(folder), (null, false));
+      await until(() => downloads == 2);
+      expect((manager.isDownloading, downloads), (true, 2));
+      expect(
+          await cancel(Directory('${manager.path}/book2'), '2'), (null, false));
     });
 
     group('with pages', skip: zipMissing, () {
@@ -315,12 +373,24 @@ void main() {
             await Future.delayed(const Duration(milliseconds: 500));
             manager.start();
           }
-          expect(await result.future.timeout(const Duration(seconds: 60)),
-              isTrue);
+          expect(
+              await result.future.timeout(const Duration(seconds: 60)), isTrue);
           expect(File('${folder.path}/4.png').existsSync(), isTrue);
           expect(File('${folder.path}/temp.zip').existsSync(), isFalse);
         });
       }
+
+      test('one is finished although a later one is cancelled', () async {
+        final folder = await startArchive();
+        manager.downloading.add(createItem('2'));
+        await Future.delayed(const Duration(milliseconds: 1000));
+        expect(result.isCompleted, isFalse);
+        manager.cancel('2');
+        expect(
+            await result.future.timeout(const Duration(seconds: 60)), isTrue);
+        expect(downloads, 1);
+        expect(File('${folder.path}/4.png').existsSync(), isTrue);
+      });
     });
   });
 }

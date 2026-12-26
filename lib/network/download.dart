@@ -667,8 +667,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     await _saveInfo(flush: true);
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
-      //清除已完成的任务, 开始下一个任务
-      downloading.first.start();
+      //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停
+      if (isDownloading) downloading.first.start();
     } else {
       //标记状态为未在下载
       isDownloading = false;
@@ -698,15 +698,11 @@ class DownloadManager with _DownloadDb implements Listenable {
     isDownloading = true;
   }
 
-  ///取消指定的下载
+  ///取消指定的下载. 取消第一个时开始下一个, 已暂停的队列保持暂停
   void cancel(String id) {
-    var index = 0;
-    for (var i in downloading) {
-      if (i.id == id) break;
-      index++;
-    }
-
-    if (index == 0) {
+    var startNext = false;
+    if (downloading.firstOrNull?.id == id) {
+      startNext = isDownloading || _error;
       _error = false;
       downloading.first.stop();
       downloading.removeFirst();
@@ -719,7 +715,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (downloading.isEmpty) {
       isDownloading = false;
       notifications.endProgress();
-    } else {
+    } else if (startNext) {
+      isDownloading = true;
       downloading.first.start();
     }
     _saveInfo(flush: true);
