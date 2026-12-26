@@ -763,6 +763,62 @@ void main() {
       });
     });
 
+    test('does not merge what an older version uploaded again', () async {
+      final older = '${now - 60}.picadata';
+      await cluster.on(cluster.deviceA, () async {
+        addFavorites('Shelf', ['gone', 'kept']);
+        await read('removed', 5);
+        ImageFavoriteManager.add(
+            const ImageFavorite('image', '', 'image', 1, 1, {}));
+        forgetClocks();
+        server.files['/$older'] =
+            File(await export('older')).readAsBytesSync();
+        delete('Shelf', 'gone');
+        HistoryManager().remove('removed');
+        ImageFavoriteManager.delete(
+            const ImageFavorite('image', '', 'image', 1, 1, {}));
+        await read('book', 9);
+        server.files['/$recent'] =
+            File(await export('recent')).readAsBytesSync();
+      });
+      await cluster.on(cluster.deviceB, () async {
+        await HistoryManager().addHistory(makeHistory('book', page: 2));
+        addFavorites('Shelf', ['kept']);
+        forgetClocks();
+      });
+      await onB(() async {
+        Webdav.importer = (_) async => true;
+        await download();
+        Webdav.importer = null;
+        expect(Webdav.state.seen.keys, {older, recent});
+        final file = File('${root.path}/webdav_sync.json');
+        final json = jsonDecode(file.readAsStringSync()) as Map;
+        file.writeAsStringSync(jsonEncode(json..remove('clock')));
+        Webdav.reset();
+
+        server.requests.clear();
+        await download();
+        expect(server.requests, contains('GET /$older'));
+        expect(page('book'), 9);
+        expect(inFolder('Shelf'), {'kept'});
+        expect(page('removed'), isNull);
+        expect(ImageFavoriteManager.exist('image', 1, 1), isFalse);
+
+        // It is noted as merged.
+        Webdav.reset();
+        server.requests.clear();
+        await download();
+        expect(server.requests.where((r) => r.startsWith('GET')), isEmpty);
+
+        // One that this device does not know is merged as always.
+        server.files['/${now - 30}.picadata'] = server.files['/$older']!;
+        await download();
+        expect(inFolder('Shelf'), {'gone', 'kept'});
+        expect(page('removed'), 5);
+        expect(ImageFavoriteManager.exist('image', 1, 1), isTrue);
+      });
+    });
+
     test('an upload before that does not hide backups from others', () async {
       await prepare();
       await cluster.on(cluster.deviceB, () async {

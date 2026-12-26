@@ -154,6 +154,10 @@ class WebdavBackups {
   /// How many older backups the last [pull] found and did not merge.
   int newlyDeferred = 0;
 
+  /// An older version merged the backup that [pull] is importing, see
+  /// [_recheck]. If it has no clock either, there is nothing new in it.
+  bool again = false;
+
   static int? _version(dav.File file) {
     if (file.isDir != false) return null;
     final match = RegExp(r'^(\d+)\.picadata$').firstMatch(file.name ?? '');
@@ -173,6 +177,8 @@ class WebdavBackups {
 
   static String _identity(dav.File file) => '${file.size}|${file.eTag ?? ''}|'
       '${file.mTime?.toUtc().toIso8601String() ?? ''}';
+
+  static String _againIdentity(dav.File file) => 'again ${_identity(file)}';
 
   bool _isKnown(dav.File file) =>
       state.seen[file.name] == _identity(file) ||
@@ -195,7 +201,9 @@ class WebdavBackups {
       final version = _version(file);
       if (version == null || version < newest - 86400) continue;
       // No file has this identity. The name stays, this is not a first sync.
-      if (state.seen.containsKey(file.name)) state.seen[file.name!] = '';
+      if (state.seen[file.name] == _identity(file)) {
+        state.seen[file.name!] = _againIdentity(file);
+      }
     }
     state.outdated = false;
     state.save();
@@ -265,6 +273,7 @@ class WebdavBackups {
         if (size != null && size != File(path).lengthSync()) {
           throw const HttpException('Interrupted download');
         }
+        again = !restore && state.seen[file.name] == _againIdentity(file);
         try {
           final data = await import(path);
           _damaged.remove(_key(file));
@@ -463,10 +472,15 @@ class Webdav {
   }
 
   static Future<Map<String, dynamic>> _import(String path,
-      {bool restore = false, bool keepSettings = false}) async {
+      {bool restore = false,
+      bool keepSettings = false,
+      bool again = false}) async {
     if (importer == null) {
       return importBackup(path,
-          restore: restore, keepSettings: keepSettings, onNotice: _notices.add);
+          restore: restore,
+          keepSettings: keepSettings,
+          again: again,
+          onNotice: _notices.add);
     }
     if (!await importer!(path)) throw StateError('Import failed');
     return {};
@@ -499,7 +513,8 @@ class Webdav {
         final restore = config != null;
         // Local settings are newer than those in the cloud when uploading.
         final result = await backups.pull(
-            (path) => _import(path, restore: restore, keepSettings: upload),
+            (path) => _import(path,
+                restore: restore, keepSettings: upload, again: backups.again),
             restore: restore,
             older: older);
         _onlyDamaged = result == PullResult.damaged;
