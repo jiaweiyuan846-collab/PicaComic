@@ -670,4 +670,113 @@ void main() {
       );
     });
   });
+
+  group('Re-review of 9c4540fe..09f0de83 fixes', skip: zipMissing, () {
+    test(
+        'rereview baseline: fresh device joining via normal downloadData preserves offline deletion from another device',
+        () async {
+      final deviceC = createDevice('deviceC');
+
+      // A adds fav-1 and fav-2 and uploads v1; B syncs v1.
+      await onA(() async {
+        addFavorites('Shelf', ['fav-1', 'fav-2']);
+        await upload();
+      });
+      await onB(download);
+
+      // B goes offline and deletes fav-1 at T1.
+      await Future.delayed(const Duration(milliseconds: 25));
+      server.failure = 'offline';
+      await onB(() async {
+        deleteFav('Shelf', 'fav-1');
+        expect(inFolder('Shelf'), {'fav-2'});
+      });
+      server.failure = '';
+
+      // Fresh device C joins via normal downloadData (restore: false) at T2 > T1,
+      // then reads a comic and uploads v2.
+      await Future.delayed(const Duration(milliseconds: 25));
+      await cluster.on(deviceC, () async {
+        appdata.settings[45] = server.config;
+        await download();
+        await read('c-book', 3);
+        await upload();
+      });
+
+      // B comes back online and syncs; A and C pull.
+      await onB(() async {
+        await download();
+        await upload();
+      });
+      await onA(download);
+      await cluster.on(deviceC, () async {
+        appdata.settings[45] = server.config;
+        await download();
+      });
+
+      for (final slot in [cluster.deviceA, cluster.deviceB, deviceC]) {
+        expect(slot.hasFavoriteInDb('Shelf', 'fav-1'), isFalse,
+            reason: '${slot.name} should keep fav-1 deleted');
+        expect(slot.hasFavoriteInDb('Shelf', 'fav-2'), isTrue,
+            reason: '${slot.name} should keep fav-2');
+      }
+    });
+
+    test(
+        'rereview: fresh device joining via Webdav.downloadData(config) must not re-stamp untouched favorites and resurrect another device offline deletion',
+        () async {
+      final deviceC = createDevice('deviceC');
+
+      // A adds fav-1 and fav-2 at T0 and uploads v1; B syncs v1.
+      await onA(() async {
+        addFavorites('Shelf', ['fav-1', 'fav-2']);
+        await upload();
+      });
+      await onB(download);
+
+      // B goes offline and deletes fav-1 at T1 > T0.
+      await Future.delayed(const Duration(milliseconds: 25));
+      server.failure = 'offline';
+      await onB(() async {
+        deleteFav('Shelf', 'fav-1');
+        expect(inFolder('Shelf'), {'fav-2'});
+      });
+      server.failure = '';
+
+      // Fresh device C configures WebDAV via settings "下载数据"
+      // (Webdav.downloadData(config), restore: true) at T2 > T1, then reads a
+      // comic and uploads v2 without ever touching fav-1.
+      await Future.delayed(const Duration(milliseconds: 25));
+      await cluster.on(deviceC, () async {
+        expect(await Webdav.downloadData(server.config), isTrue);
+        appdata.settings[45] = server.config;
+        await read('c-book', 3);
+        await upload();
+      });
+
+      // B comes back online and syncs; A and C pull.
+      await onB(() async {
+        await download();
+        await upload();
+      });
+      await onA(download);
+      await cluster.on(deviceC, () async {
+        appdata.settings[45] = server.config;
+        await download();
+      });
+
+      // B's offline deletion of fav-1 must NOT be resurrected just because C
+      // joined WebDAV via "下载数据".
+      for (final slot in [cluster.deviceA, cluster.deviceB, deviceC]) {
+        expect(
+          slot.hasFavoriteInDb('Shelf', 'fav-1'),
+          isFalse,
+          reason:
+              '${slot.name}: Webdav.downloadData(config) on C stamped fav-1 with now and resurrected B offline deletion',
+        );
+        expect(slot.hasFavoriteInDb('Shelf', 'fav-2'), isTrue,
+            reason: slot.name);
+      }
+    });
+  });
 }
