@@ -371,14 +371,16 @@ class HistoryManager {
     }.join(',');
     final ep = row[6] as int, page = row[7] as int;
     final moved = ep != local.ep || page != local.page;
+    final clearUnfinished = row[10] == 0 ? 0 : null;
     if (tick == null && stamp == null && !read) {
       // There is nothing to compare, any position is better than none.
       if (ep == 0 && readEpisode.isEmpty) return;
       _db.execute("""
         UPDATE history
-        SET time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+        SET time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?,
+            finished = COALESCE(finished, ?)
         WHERE target = ?;
-      """, [row[4], ep, page, readEpisode, row[9], target]);
+      """, [row[4], ep, page, readEpisode, row[9], clearUnfinished, target]);
       return;
     }
     // Both devices have to choose the same one if the ticks are equal.
@@ -399,9 +401,10 @@ class HistoryManager {
     } else {
       _db.execute("""
         UPDATE history
-        SET time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+        SET time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?,
+            finished = COALESCE(finished, ?)
         WHERE target = ?;
-      """, [tick, ep, page, readEpisode, row[9], target]);
+      """, [tick, ep, page, readEpisode, row[9], clearUnfinished, target]);
       _stamp(target, tick);
     }
   }
