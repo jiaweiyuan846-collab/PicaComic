@@ -533,7 +533,11 @@ void clearUserData(BuildContext context) {
 
 void exportDataSetting(BuildContext context) {
   void export(bool includeDownloads) async {
-    var dialog = showLoadingDialog(context, allowCancel: false);
+    var dialog = showLoadingDialog(
+      context,
+      allowCancel: false,
+      barrierDismissible: false,
+    );
     var res = await runExportData(includeDownloads);
     if (context.mounted) {
       dialog.close();
@@ -605,7 +609,11 @@ void importDataSetting(BuildContext context) {
               TextButton(
                   onPressed: () {
                     App.globalBack();
-                    var dialog = showLoadingDialog(context, allowCancel: false);
+                    var dialog = showLoadingDialog(
+                      context,
+                      allowCancel: false,
+                      barrierDismissible: false,
+                    );
                     importData(null, false, _askToSkipComics).then((v) {
                       dialog.close();
                       final title = v ? "成功导入".tl : "导入失败".tl;
