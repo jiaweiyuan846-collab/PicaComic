@@ -94,10 +94,10 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       final lib = await HdLibrary.local;
       job.check();
       Uint8List? bytes;
-      if (data.downloaded && data.checkEpDownloaded(ep)) {
-        final file = await DownloadManager().getImageAsync(book, data.hasEp ? ep : 0, page);
-        if (await file.length() > 24 * mib) throw const HdError('图片过大');
-        bytes = await file.readAsBytes();
+      final local = await data._findLocalImage(ep, page);
+      if (local != null) {
+        if (await local.length() > 24 * mib) throw const HdError('图片过大');
+        bytes = await local.readAsBytes();
       } else {
         await for (final result in data.loadImage(ep, page, chapter.urls[page]).timeout(const Duration(seconds: 15))) {
           job.check();

@@ -49,11 +49,16 @@ abstract class ReadingData {
   /// Chapters that were opened from local downloads in this session.
   final _localEps = <int>{};
 
+  final _onlineEpUrls = <int, List<String>>{};
+  final _onlineEpRequests = <int, Future<List<String>>>{};
+
   bool checkEpDownloaded(int ep) {
     return !hasEp || downloadedEps.contains(ep-1);
   }
 
   Future<Res<List<String>>> loadEp(int ep) async {
+    _onlineEpUrls.remove(ep);
+    _onlineEpRequests.remove(ep);
     var isLocal = false;
     try {
       if (downloaded) {
@@ -83,6 +88,43 @@ abstract class ReadingData {
     }
   }
 
+  Future<String> _resolveOnlineUrl(int ep, int page) async {
+    final urls = _onlineEpUrls[ep] ??
+        await (_onlineEpRequests[ep] ??= () async {
+          try {
+            final res = await loadEpNetwork(ep);
+            if (res.error) {
+              throw res.errorMessage ?? "Error";
+            }
+            _onlineEpUrls[ep] = res.data;
+            return res.data;
+          } finally {
+            _onlineEpRequests.remove(ep);
+          }
+        }());
+    if (page < 0 || page >= urls.length) {
+      throw Exception("File not found");
+    }
+    return urls[page];
+  }
+
+  Future<Uint8List> _loadOnlineFallbackBytes(int ep, int page) async {
+    final url = await _resolveOnlineUrl(ep, page);
+    DownloadProgress? finished;
+    await for (final progress in loadImageNetwork(ep, page, url)) {
+      if (progress.finished) {
+        finished = progress;
+      }
+    }
+    if (finished == null) {
+      throw Exception("Image load failed");
+    }
+    if (finished.data != null) {
+      return finished.data!;
+    }
+    return await finished.getFile().readAsBytes();
+  }
+
   Future<File?> _findLocalImage(int ep, int page) async {
     try {
       if (!downloaded) return null;
@@ -108,13 +150,22 @@ abstract class ReadingData {
     if (local != null) {
       yield DownloadProgress(1, 1, "", local.path);
     } else {
-      yield* loadImageNetwork(ep, page, url);
+      var targetUrl = url;
+      if (targetUrl.isEmpty && _localEps.contains(ep)) {
+        targetUrl = await _resolveOnlineUrl(ep, page);
+      }
+      yield* loadImageNetwork(ep, page, targetUrl);
     }
   }
 
   ImageProvider createImageProvider(int ep, int page, String url){
     if (_localEps.contains(ep)){
-      return FileImageProvider(downloadId, hasEp ? ep : 0, page);
+      return FileImageProvider(
+        downloadId,
+        hasEp ? ep : 0,
+        page,
+        fallback: () => _loadOnlineFallbackBytes(ep, page),
+      );
     } else {
       return StreamImageProvider(() => loadImage(ep, page, url), buildImageKey(ep, page, url));
     }

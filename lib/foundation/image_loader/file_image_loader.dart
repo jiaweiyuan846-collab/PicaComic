@@ -7,13 +7,15 @@ import 'package:pica_comic/network/download.dart';
 class FileImageProvider extends ImageProvider<FileImageProvider> {
 
   /// Image provider for downloaded comic
-  const FileImageProvider(this.id, this.ep, this.index);
+  const FileImageProvider(this.id, this.ep, this.index, {this.fallback});
 
   final String id;
 
   final int ep;
 
   final int index;
+
+  final Future<Uint8List> Function()? fallback;
 
   @override
   Future<FileImageProvider> obtainKey(ImageConfiguration configuration) {
@@ -33,14 +35,35 @@ class FileImageProvider extends ImageProvider<FileImageProvider> {
       FileImageProvider key, {
         required ImageDecoderCallback decode,
       }) async {
-    var file = await DownloadManager().getImageAsync(id, ep, index);
-    final int lengthInBytes = await file.length();
-    if (lengthInBytes == 0) {
-      // The file may become available later.
-      PaintingBinding.instance.imageCache.evict(key);
-      throw StateError('$file is empty and cannot be loaded as an image.');
+    Object? localError;
+    StackTrace? localStack;
+    try {
+      final candidate = await DownloadManager().getImageAsync(id, ep, index);
+      final int lengthInBytes = await candidate.length();
+      if (lengthInBytes > 0) {
+        final buffer = await ImmutableBuffer.fromFilePath(candidate.path);
+        return await decode(buffer);
+      }
+      localError =
+          StateError('$candidate is empty and cannot be loaded as an image.');
+    } catch (e, s) {
+      localError = e;
+      localStack = s;
     }
-    return decode(await ImmutableBuffer.fromFilePath(file.path));
+    if (fallback != null) {
+      try {
+        final bytes = await fallback!();
+        return await decode(await ImmutableBuffer.fromUint8List(bytes));
+      } catch (_) {
+        PaintingBinding.instance.imageCache.evict(key);
+        rethrow;
+      }
+    }
+    PaintingBinding.instance.imageCache.evict(key);
+    if (localStack != null) {
+      Error.throwWithStackTrace(localError, localStack);
+    }
+    throw localError;
   }
 
   @override
