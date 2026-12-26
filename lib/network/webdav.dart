@@ -231,6 +231,7 @@ class WebdavBackups {
         } catch (e) {
           Log.error('Sync', 'Could not merge a backup (${e.runtimeType})');
           failed = true;
+          if (restore) break;
           if (newest == null) usedOlder = true;
           continue;
         }
@@ -241,7 +242,7 @@ class WebdavBackups {
     state.seen.removeWhere((name, _) => !names.contains(name));
     state.deferred.removeWhere((name, _) => !names.contains(name));
     state.save();
-    if (failed && !(restore && newest != null)) return PullResult.failed;
+    if (failed) return PullResult.failed;
     return damaged && newest == null ? PullResult.damaged : PullResult.ok;
   }
 
