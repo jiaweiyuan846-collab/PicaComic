@@ -1050,6 +1050,167 @@ void main() {
       await h.close(tester);
     });
   });
+
+  // =========================================================================
+  // 5. NextBookView list respects synced favorite deletions & finished state
+  // =========================================================================
+  group('5. NextBookView reflects synced deletions and finished books',
+      skip: zipMissing, () {
+    testWidgets(
+        'deleted favorite on device B is excluded from NextBookView folder recommendations on device A',
+        (tester) async {
+      registerSource();
+
+      // Both devices initially have Shelf = [b5_cur, b5_deleted, b5_kept].
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        addFav('Shelf', 'b5_cur', title: 'Book Current');
+        addFav('Shelf', 'b5_deleted', title: 'Book Deleted On B');
+        addFav('Shelf', 'b5_kept', title: 'Book Kept');
+        await upload();
+      });
+
+      // Device B pulls, deletes b5_deleted from Shelf, and uploads.
+      await runOnB(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        await download();
+        LocalFavoritesManager().deleteComicWithTarget(
+          'Shelf',
+          'b5_deleted',
+          FavoriteType(_kSourceKey.hashCode),
+        );
+        await upload();
+      });
+
+      // Device A pulls deletion, finishes b5_cur, and opens NextBookView.
+      await runOnA(tester, () async {
+        await download();
+      });
+      registerSource();
+
+      final cur = makeComic('b5_cur', [2], title: 'Book Current');
+      await h.open(tester, cur);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('Book Deleted On B'), findsNothing,
+          reason: 'favorite deleted on device B must not appear in NextBookView');
+      expect(find.text('Book Kept'), findsOneWidget);
+      await h.close(tester);
+    });
+
+    testWidgets(
+        'book finished on device B is marked read and not recommended as unread in folder or earlier series',
+        (tester) async {
+      registerSource();
+
+      // Device B finishes b5_fav_done (in Shelf right after b5_cur2) and
+      // b5_s1 (Volume 1 of a series, before Volume 2).
+      await runOnB(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+
+        final favDone = History(
+          HistoryType(_kSourceKey.hashCode),
+          DateTime.now(),
+          'Fav Already Done',
+          '',
+          '',
+          0,
+          0,
+          'b5_fav_done',
+          {1, 2},
+          4,
+        )..finished = true;
+        await HistoryManager().addHistory(favDone);
+        await HistoryManager().saveReadHistory(favDone, false);
+
+        final vol1Done = History(
+          HistoryType(_kSourceKey.hashCode),
+          DateTime.now(),
+          'Chronicle 第1卷',
+          '',
+          '',
+          0,
+          0,
+          'b5_s1',
+          {1},
+          4,
+        )..finished = true;
+        await HistoryManager().addHistory(vol1Done);
+        await HistoryManager().saveReadHistory(vol1Done, false);
+        await upload();
+      });
+
+      // Device A has Shelf = [b5_cur2, b5_fav_done, b5_fav_unread] and
+      // downloaded series volumes 1, 2, 3.
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        await download();
+        addFav('Shelf', 'b5_cur2', title: 'Shelf Start');
+        addFav('Shelf', 'b5_fav_done', title: 'Fav Already Done');
+        addFav('Shelf', 'b5_fav_unread', title: 'Fav Unread Next');
+        addFav('SeriesBox', 'b5_s1', title: 'Chronicle 第1卷');
+        addFav('SeriesBox', 'b5_s2', title: 'Chronicle 第2卷');
+        addFav('SeriesBox', 'b5_s3', title: 'Chronicle 第3卷');
+      });
+      registerSource();
+
+      // 5a) Folder order: b5_fav_unread must come BEFORE b5_fav_done, and
+      //     b5_fav_done must show "看过".
+      final cur2 = makeComic('b5_cur2', [2], title: 'Shelf Start');
+      await h.open(tester, cur2);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+
+      expect(h.logic().isAtNextBook, isTrue);
+      final folderBooks = h.logic().nextBook.books;
+      expect(folderBooks.first.title, 'Fav Unread Next',
+          reason: 'unread favorite must outrank comic already finished on B');
+      final doneBook =
+          folderBooks.firstWhere((b) => b.title == 'Fav Already Done');
+      expect(doneBook.isRead, isTrue);
+      expect(doneBook.progress, '看过');
+      await h.close(tester);
+
+      // 5b) Series order: finishing Vol 2 recommends Vol 3, and Vol 1 (already
+      //     finished on B) must NOT be included as an unread earlier volume
+      //     with reason == NextBookReason.series.
+      final vol2 = makeComic('b5_s2', [2], title: 'Chronicle 第2卷');
+      await h.open(tester, vol2);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+
+      expect(h.logic().isAtNextBook, isTrue);
+      final seriesRecs = h.logic()
+          .nextBook
+          .books
+          .where((b) => b.reason == NextBookReason.series)
+          .toList();
+      expect(seriesRecs.map((b) => b.title), ['Chronicle 第3卷'],
+          reason:
+              'earlier Vol 1 already finished on device B must not be recommended as unread series volume');
+      await h.close(tester);
+    });
+  });
 }
 
 class _RealHttpOverrides extends HttpOverrides {}
