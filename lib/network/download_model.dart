@@ -167,17 +167,36 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   Future<void> downloadCover() async {
     var file = File("$path/cover.jpg");
-    if (file.existsSync()) {
-      return;
-    }
     var run = currentRun;
-    var dio = logDio();
-    var res = await dio.get<Uint8List>(cover,
-        options: Options(responseType: ResponseType.bytes, headers: headers));
-    // The folder of a canceled download must not be created again.
-    if (run != currentRun) return;
-    file.parent.createSync(recursive: true);
-    file.replaceSync(res.data!);
+    if (file.existsSync()) {
+      try {
+        final existing = await file.readAsBytes();
+        if (run != currentRun) return;
+        if (await isUsableImage(existing)) return;
+      } catch (_) {
+        if (run != currentRun) return;
+      }
+      await file.deleteIgnoreError();
+    }
+    try {
+      var dio = logDio();
+      var res = await dio.get<Uint8List>(cover,
+          options: Options(responseType: ResponseType.bytes, headers: headers));
+      // The folder of a canceled download must not be created again.
+      if (run != currentRun) return;
+      final data = res.data;
+      if (data == null || !await isUsableImage(data)) {
+        LogManager.addLog(
+            LogLevel.warning, "Download", "Invalid cover image: $cover");
+        return;
+      }
+      if (run != currentRun) return;
+      file.parent.createSync(recursive: true);
+      file.replaceSync(data);
+    } catch (e, s) {
+      LogManager.addLog(
+          LogLevel.warning, "Download", "Failed to download cover: $e\n$s");
+    }
   }
 
   /// retry when error
