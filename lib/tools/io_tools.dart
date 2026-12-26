@@ -18,6 +18,9 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/pages/comic_page.dart' show ComicPageLogic;
+import 'package:pica_comic/pages/reader/comic_reading_page.dart'
+    show ComicReadingPageLogic;
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/zip_check.dart';
@@ -745,6 +748,8 @@ Future<Map<String, dynamic>> importBackup(String file,
     final Map<String, dynamic> json;
     final int version;
     final List<List<Object?>> history;
+    final Map<String, int> clock;
+    final Map<FavoriteKey, (int, bool)> favoriteClock;
     final List<ImageFavorite> images;
     final List<FavoriteItemWithFolderInfo> favorites;
     var library = Directory('$staging/download');
@@ -764,8 +769,11 @@ Future<Map<String, dynamic>> importBackup(String file,
       List<String>.from(json["firstUse"]);
       version = int.parse(
           List<String>.from(json["settings"]).elementAtOrNull(46) ?? "1");
-      final (rows, favoriteImages, skipped) =
-          HistoryManager.readBackup(File('$staging/history.db'));
+      final historyFile = File('$staging/history.db');
+      final (rows, favoriteImages, ticks, skipped) =
+          HistoryManager.readBackup(historyFile);
+      clock = ticks;
+      favoriteClock = FavoriteClock.readBackup(historyFile);
       unreadable = skipped;
       history = rows;
       for (final h in json.remove("history") as List? ?? []) {
@@ -779,6 +787,9 @@ Future<Map<String, dynamic>> importBackup(String file,
       final old = File('$staging/localFavorite');
       favorites = LocalFavoritesManager.readBackup(
           old.existsSync() ? old : File('$staging/local_favorite.db'));
+      // Older versions merge a backup without the progress and the deletions in
+      // it, so theirs do not contain all of it.
+      if (clock.isEmpty && favoriteClock.isEmpty) json.remove("merged");
       if (cookies.existsSync() && cookies.lengthSync() > 0) {
         CookieJarSql.check(cookies);
       }
@@ -838,7 +849,14 @@ Future<Map<String, dynamic>> importBackup(String file,
     // Commit both databases synchronously after all slow/awaited steps finish
     // so no transaction is held open across awaits.
     HistoryManager().mergeBackup(history, images,
-        beforeCommit: () => LocalFavoritesManager().mergeBackup(favorites));
+        clock: clock,
+        reading: {
+          for (final reader in StateController.findAll<ComicReadingPageLogic>())
+            if (reader.seen case final seen? when !reader.hdClosed)
+              reader.data.resolve(seen.order).$1.id
+        },
+        mergeFavorites: (db) => LocalFavoritesManager()
+            .mergeBackup(db, favorites, favoriteClock, manual: manual));
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {
@@ -849,6 +867,10 @@ Future<Map<String, dynamic>> importBackup(String file,
       }
     }
     LocalFavoritesManager().updateUI();
+    // Otherwise an open page would continue from the previous position.
+    for (final page in StateController.findAll<ComicPageLogic>()) {
+      Future.microtask(page.reloadHistory);
+    }
     return json;
   } catch (_) {
     await undoAppdata?.call();

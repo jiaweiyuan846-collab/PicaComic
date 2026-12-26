@@ -599,9 +599,11 @@ class ComicPageLogic<T extends Object> extends StateController {
   bool showFullEps = false;
   int colorIndex = 0;
   bool? favoriteOnPlatform;
+  String Function()? _getId;
 
   void get(Future<Res<T>> Function() loadData,
       Future<bool> Function(T) loadFavorite, String Function() getId) async {
+    _getId = getId;
     var [res, _] = await Future.wait(
         [loadData(), Future.delayed(const Duration(milliseconds: 300))]);
     if (res.error) {
@@ -624,6 +626,12 @@ class ComicPageLogic<T extends Object> extends StateController {
     message = null;
     loading = true;
     update();
+  }
+
+  /// A sync can bring the progress of another device while the page is open.
+  void reloadHistory() {
+    if (loading || data == null) return;
+    updateHistory(HistoryManager().findSync(_getId!()));
   }
 
   updateHistory(History? newHistory) {

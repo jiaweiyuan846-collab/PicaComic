@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
-import 'package:dio/dio.dart' show DioException;
+import 'package:dio/dio.dart' show DioException, InterceptorsWrapper;
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -41,11 +41,15 @@ class SyncState {
   /// There are local changes that were not uploaded yet.
   bool pending = false;
 
+  /// How many milliseconds the clock of the server is ahead of this device.
+  int clockOffset = 0;
+
   SyncState(this.file) {
     try {
       if (!file.existsSync()) return;
       final json = jsonDecode(file.readAsStringSync());
       pending = json['pending'] == true;
+      if (json['clock'] case final int offset) clockOffset = offset;
       final seen = Map<String, String>.from(json['seen']);
       final own = Map<String, String>.from(json['own']);
       final deferred = Map<String, String>.from(json['deferred'] ?? {});
@@ -69,6 +73,27 @@ class SyncState {
     parts = {};
   }
 
+  /// Learn the time from a response of the server. All devices use the same
+  /// server, so theirs can be compared even if their clocks are hours off.
+  void readClock(String? date) {
+    if (date == null) return;
+    int offset;
+    try {
+      offset =
+          HttpDate.parse(date).difference(DateTime.now()).inMilliseconds;
+    } catch (_) {
+      return;
+    }
+    const minutes = 2 * Duration.millisecondsPerMinute;
+    // Not noticeable. Or so far off that nobody knows which one is wrong.
+    if (offset.abs() < minutes || offset.abs() > Duration.millisecondsPerDay * 2) {
+      offset = 0;
+    }
+    if ((offset - clockOffset).abs() < minutes) return;
+    clockOffset = offset;
+    save();
+  }
+
   void save() {
     try {
       final temp = File('${file.path}.tmp');
@@ -80,6 +105,7 @@ class SyncState {
             'deferred': deferred,
             'parts': parts.toList(),
             'pending': pending,
+            'clock': clockOffset,
           }),
           flush: true);
       temp.renameSync(file.path);
@@ -180,7 +206,9 @@ class WebdavBackups {
     newlyDeferred = 0;
     final backups = candidates(files);
     if (backups.isEmpty) return PullResult.empty;
-    final firstSync = !backups.any(_isKnown);
+    // Other devices can replace every known backup while this one is offline.
+    final firstSync =
+        state.seen.isEmpty && state.own.isEmpty && state.deferred.isEmpty;
     var damaged = false, failed = false;
     dav.File? newest;
     final covered = <String, String>{};
@@ -390,6 +418,15 @@ class Webdav {
     return configs.length != 4 || configs.first.isEmpty ? null : configs;
   }
 
+  static bool get enabled => _parse(appdata.settings[45]) != null;
+
+  /// The time in milliseconds, corrected by the clock of the server.
+  static int now([DateTime? time]) =>
+      (time ?? DateTime.now()).millisecondsSinceEpoch + state.clockOffset;
+
+  /// Whether [tick] is a time, with some space for later ones.
+  static bool isTick(int tick) => tick > 0 && tick < 8000000000000000;
+
   /// Persisted, so that changes made offline are uploaded by a later sync.
   static void _setPending(bool value) {
     if (state.pending == value) return;
@@ -424,6 +461,10 @@ class Webdav {
             ..setConnectTimeout(8000)
             ..setSendTimeout(300000)
             ..setReceiveTimeout(300000);
+      client.c.interceptors.add(InterceptorsWrapper(onResponse: (response, next) {
+        state.readClock(response.headers.value('date'));
+        next.next(response);
+      }));
       if (upload) client.setHeaders({'content-type': 'text/plain'});
       final backups = WebdavBackups(client, configs[3], state);
       if (!upload || config == null) {

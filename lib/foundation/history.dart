@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/webdav.dart';
@@ -212,11 +213,13 @@ class HistoryManager {
 
   /// Read a history database from a backup. Throws if it is not usable.
   ///
-  /// Also returns how many rows were left out because they are not readable,
-  /// a single odd one does not make the backup unusable.
-  static (List<List<Object?>>, List<ImageFavorite>, int) readBackup(File file) {
+  /// Also returns the ticks of the positions that have a valid one, and how
+  /// many rows were left out because they are not readable. A single odd one
+  /// does not make the backup unusable.
+  static (List<List<Object?>>, List<ImageFavorite>, Map<String, int>, int)
+      readBackup(File file) {
     // An empty file is exported when there was no database.
-    if (!file.existsSync() || file.lengthSync() == 0) return ([], [], 0);
+    if (!file.existsSync() || file.lengthSync() == 0) return ([], [], {}, 0);
     var db = sqlite3.open(file.path);
     try {
       if (db.select("PRAGMA quick_check(1);").first.columnAt(0) != "ok") {
@@ -224,16 +227,31 @@ class HistoryManager {
       }
       var rows = db.select("select * from history order by time DESC;");
       var history = rows.map(_normalize).whereType<List<Object?>>().toList();
-      var hasImages = db
-          .select("SELECT 1 FROM sqlite_master WHERE name = 'image_favorites';")
-          .isNotEmpty;
+      bool has(String table) => db.select(
+          "SELECT 1 FROM sqlite_master WHERE name = ?;", [table]).isNotEmpty;
+      final ticks = <String, int>{
+        if (has('read_clock'))
+          for (final row in db.select("SELECT target, tick FROM read_clock;"))
+            if ((row['target'], row['tick'])
+                case (final String target, final int tick))
+              target: tick
+      };
+      final clock = <String, int>{
+        for (final row in history)
+          if (ticks[row[0]] case final tick?
+              when Webdav.isTick(tick) &&
+                  (row[6] as int) >= 0 &&
+                  (row[7] as int) >= 0 &&
+                  row[8] != '')
+            row[0] as String: tick
+      };
       var images = <ImageFavorite>[
-        if (hasImages)
+        if (has('image_favorites'))
           for (var e in db.select("select * from image_favorites;"))
             ImageFavorite(e["id"], e["cover"], e["title"], e["ep"], e["page"],
                 jsonDecode(e["other"]))
       ];
-      return (history, images, rows.length - history.length);
+      return (history, images, clock, rows.length - history.length);
     } finally {
       db.dispose();
     }
@@ -269,28 +287,128 @@ class HistoryManager {
     return res;
   }
 
-  /// Add what does not exist yet, either everything or nothing. Nothing is
-  /// added either when [beforeCommit] throws.
+  /// Which position is the latest is decided by a tick. It is the time, but
+  /// always later than every tick this device knows. So whoever continues after
+  /// a sync is newer, no matter what the clocks of the devices say.
+  ///
+  /// Only pages that were shown get one, it is then also [History.time]. The
+  /// highest one is kept as '', even if the history it belongs to is removed.
+  /// The table history stays the same for older versions.
+  void _ensureClock() {
+    _db.execute("""
+      CREATE TABLE IF NOT EXISTS read_clock (
+        target TEXT PRIMARY KEY,
+        tick INTEGER NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS remove_read_clock AFTER DELETE ON history
+        BEGIN DELETE FROM read_clock WHERE target = old.target; END;
+    """);
+    if (_tickOf('') != null) return;
+    // What was read before the update is older.
+    final last = _db.select("SELECT max(time) FROM history WHERE time < ?;",
+        [Webdav.now() + Duration.millisecondsPerDay]).first.columnAt(0);
+    _db.execute("INSERT INTO read_clock VALUES ('', ?);",
+        [last is int && last > 0 ? last : 0]);
+  }
+
+  int? _tickOf(String target) => _db
+      .select("SELECT tick FROM read_clock WHERE target = ?;", [target])
+      .firstOrNull
+      ?.columnAt(0) as int?;
+
+  void _stamp(String target, int tick) {
+    for (final (name, value) in [(target, tick), ('', max(tick, _tickOf('')!))]) {
+      _db.execute("INSERT OR REPLACE INTO read_clock VALUES (?, ?);",
+          [name, value]);
+    }
+  }
+
+  /// [tick] is null if [row] is of a version without the clock. Nobody knows
+  /// whether its position is newer, so it never replaces one.
+  void _mergeRow(List<Object?> row, int? tick, bool reading) {
+    final target = row[0] as String;
+    final existing = _db.select("SELECT * FROM history WHERE target = ?;", [target]);
+    if (existing.isEmpty) {
+      _insert(row);
+      if (tick != null) _stamp(target, tick);
+      return;
+    }
+    final local = _readRows(existing).firstOrNull;
+    if (local == null || local.type.value != row[5]) return;
+    final stamp = _tickOf(target);
+    if (tick == null && stamp == null) return;
+    // Opening the page of a comic creates an entry, but nothing was read then.
+    final read = local.ep > 0 || local.readEpisode.isNotEmpty;
+    final mine = max(stamp ?? 0, read ? local.time.millisecondsSinceEpoch : 0);
+    final readEpisode = {
+      ...local.readEpisode,
+      ...History._parseEpisodes(row[8])!
+    }.join(',');
+    final ep = row[6] as int, page = row[7] as int;
+    final moved = ep != local.ep || page != local.page;
+    // Both devices have to choose the same one if the ticks are equal.
+    final newer = tick != null &&
+        (tick > mine ||
+            tick == mine &&
+                (ep > local.ep || ep == local.ep && page > local.page));
+    if (!newer) {
+      _db.execute("UPDATE history SET readEpisode = ? WHERE target = ?;",
+          [readEpisode, target]);
+    } else if (reading && read && moved) {
+      // It is on the screen right now, which is later than what was merged.
+      final now = max(Webdav.now(), max(tick, _tickOf('')!) + 1);
+      _db.execute(
+          "UPDATE history SET time = ?, readEpisode = ? WHERE target = ?;",
+          [now, readEpisode, target]);
+      _stamp(target, now);
+    } else {
+      _db.execute("""
+        UPDATE history
+        SET time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+        WHERE target = ?;
+      """, [tick, ep, page, readEpisode, row[9], target]);
+      _stamp(target, tick);
+    }
+  }
+
+  /// Merge a backup, either everything or nothing.
+  ///
+  /// [clock] has the ticks of [history], see [_ensureClock]. The comics in
+  /// [reading] are on the screen and keep their position. [mergeFavorites]
+  /// takes part in the transaction, its database is attached as `favorites`.
   void mergeBackup(List<List<Object?>> history, List<ImageFavorite> images,
-      {void Function()? beforeCommit}) {
+      {Map<String, int> clock = const {},
+      Set<String> reading = const {},
+      void Function(Database db)? mergeFavorites}) {
     ImageFavoriteManager.init();
-    _db.execute("BEGIN IMMEDIATE;");
+    if (mergeFavorites != null) {
+      _db.execute("ATTACH DATABASE ? AS favorites;",
+          ["${App.dataPath}/local_favorite.db"]);
+    }
     try {
-      for (var item in history) {
-        _insert(item);
-      }
-      for (var image in images) {
-        if (!ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
-          ImageFavoriteManager._insert(image);
+      _db.execute("BEGIN IMMEDIATE;");
+      try {
+        _ensureClock();
+        for (final item in history) {
+          final tick = clock[item[0]];
+          // A version without the clock changes the time and not the tick.
+          _mergeRow(item, tick == item[4] ? tick : null,
+              reading.contains(item[0]));
         }
+        for (var image in images) {
+          if (!ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
+            ImageFavoriteManager._insert(image);
+          }
+        }
+        mergeFavorites?.call(_db);
+        _db.execute("COMMIT;");
+      } catch (_) {
+        _db.execute("ROLLBACK;");
+        rethrow;
       }
-      beforeCommit?.call();
-      _db.execute("COMMIT;");
-    } catch (_) {
-      _db.execute("ROLLBACK;");
-      rethrow;
     } finally {
       _cachedHistory = null;
+      if (mergeFavorites != null) _db.execute("DETACH DATABASE favorites;");
     }
   }
 
@@ -406,11 +524,14 @@ class HistoryManager {
         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
       """, toRow(newItem));
     } else {
+      _ensureClock();
+      // The time of a position that was read belongs to its tick.
       _db.execute("""
         update history
-        set time = ${DateTime.now().millisecondsSinceEpoch}
-        where target == ?;
-      """, [newItem.target]);
+        set time = ?
+        where target == ?
+          and time is not (select tick from read_clock where target == ?);
+      """, [Webdav.now(), newItem.target, newItem.target]);
     }
     saveData();
     _cachedHistory?[newItem.target] = true;
@@ -419,21 +540,34 @@ class HistoryManager {
   ///退出阅读器时调用此函数, 修改阅读位置
   Future<void> saveReadHistory(History history,
       [bool updateMePage = true, DateTime? time]) async {
-    final latest = findSync(history.target);
-    if (latest != null) {
-      history.readEpisode = {...latest.readEpisode, ...history.readEpisode};
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      final latest = findSync(history.target);
+      if (latest != null) {
+        _ensureClock();
+        history.readEpisode = {...latest.readEpisode, ...history.readEpisode};
+        // Also later than all other comics, a series continues with the latest.
+        final tick = max(Webdav.now(time), _tickOf('')! + 1);
+        _db.execute("""
+          update history
+          set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+          where target == ?;
+        """, [
+          tick,
+          history.ep,
+          history.page,
+          history.readEpisode.join(','),
+          history.maxPage,
+          history.target
+        ]);
+        // Nothing was shown without a chapter.
+        if (history.readEpisode.isNotEmpty) _stamp(history.target, tick);
+      }
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
     }
-    _db.execute("""
-        update history
-        set time = ${(time ?? DateTime.now()).millisecondsSinceEpoch}, ep = ?, page = ?, readEpisode = ?, max_page = ?
-        where target == ?;
-    """, [
-      history.ep,
-      history.page,
-      history.readEpisode.join(','),
-      history.maxPage,
-      history.target
-    ]);
     if (updateMePage) {
       scheduleMicrotask(() {
         StateController.findOrNull(tag: "me_page")?.update();
@@ -449,8 +583,8 @@ class HistoryManager {
   void remove(String id) async {
     _db.execute("""
       delete from history
-      where target == '$id';
-    """);
+      where target == ?;
+    """, [id]);
     updateCache();
   }
 

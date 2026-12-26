@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:math' show max;
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -286,6 +288,96 @@ extension SQL on String {
   String get toParam => replaceAll('\'', "''").replaceAll('"', "\"\"");
 }
 
+/// Favorites are the same if they are in the same folder, see
+/// [LocalFavoritesManager._foldName].
+typedef FavoriteKey = (String folder, String target, int type);
+
+/// When favorites were added or deleted, the latest wins. A tick is the time,
+/// but later than every tick this device knows, like for the reading history.
+///
+/// Stored in history.db, because older versions show every table of
+/// local_favorite.db as a folder. Without an entry it is not known when a
+/// favorite was added, that is older than any deletion.
+class FavoriteClock {
+  /// The oldest deletions are forgotten when there are more. That is much more
+  /// than what is deleted while a device is offline.
+  @visibleForTesting
+  static int maxDeleted = 20000;
+
+  final Database db;
+  final String schema;
+
+  FavoriteClock(this.db, this.schema) {
+    db.execute("""
+      CREATE TABLE IF NOT EXISTS $schema.favorite_clock (
+        folder TEXT NOT NULL,
+        target TEXT NOT NULL,
+        type INTEGER NOT NULL,
+        tick INTEGER NOT NULL,
+        deleted INTEGER NOT NULL,
+        PRIMARY KEY (folder, target, type)
+      );
+      CREATE INDEX IF NOT EXISTS $schema.favorite_clock_tick
+        ON favorite_clock (tick);
+    """);
+  }
+
+  int next() {
+    final last =
+        db.select("SELECT max(tick) FROM $schema.favorite_clock;").first[0];
+    return max(Webdav.now(), (last as int? ?? 0) + 1);
+  }
+
+  void set(FavoriteKey key, int tick, bool deleted) => db.execute(
+      "INSERT OR REPLACE INTO $schema.favorite_clock VALUES (?, ?, ?, ?, ?);",
+      [key.$1, key.$2, key.$3, tick, deleted ? 1 : 0]);
+
+  /// The user deleted a favorite. When there is no sync that only cleans up
+  /// this device, a backup can still bring it back.
+  void delete(FavoriteKey key, int tick) {
+    if (Webdav.enabled) return set(key, tick, true);
+    db.execute(
+        "DELETE FROM $schema.favorite_clock "
+        "WHERE folder = ? AND target = ? AND type = ?;",
+        [key.$1, key.$2, key.$3]);
+  }
+
+  void prune() => db.execute("""
+      DELETE FROM $schema.favorite_clock WHERE rowid IN (
+        SELECT rowid FROM $schema.favorite_clock WHERE deleted = 1
+        ORDER BY tick DESC, folder, target, type LIMIT -1 OFFSET ?
+      );
+    """, [maxDeleted]);
+
+  /// Entries that are not valid are left out.
+  static Map<FavoriteKey, (int tick, bool deleted)> read(Database db) {
+    if (db
+        .select("SELECT 1 FROM main.sqlite_master WHERE name = 'favorite_clock';")
+        .isEmpty) {
+      return {};
+    }
+    return {
+      for (final row in db.select("SELECT * FROM main.favorite_clock;"))
+        if ((row['folder'], row['target'], row['type'], row['tick'], row['deleted'])
+            case (final String folder, final String target, final int type,
+                final int tick, final int deleted)
+            when Webdav.isTick(tick) && (deleted == 0 || deleted == 1))
+          (folder, target, type): (tick, deleted == 1)
+    };
+  }
+
+  /// Read the history database of a backup.
+  static Map<FavoriteKey, (int tick, bool deleted)> readBackup(File file) {
+    if (!file.existsSync() || file.lengthSync() == 0) return {};
+    final db = sqlite3.open(file.path);
+    try {
+      return read(db);
+    } finally {
+      db.dispose();
+    }
+  }
+}
+
 class LocalFavoritesManager {
   factory LocalFavoritesManager() =>
       cache ?? (cache = LocalFavoritesManager._create());
@@ -458,23 +550,70 @@ class LocalFavoritesManager {
       _isReservedTableName(name) ||
       folderNames.any((folder) => _foldName(folder) == _foldName(name));
 
-  /// Add what does not exist yet, either everything or nothing.
-  void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
-    _db.execute("BEGIN IMMEDIATE;");
-    try {
-      // "Art" and "art" are the same folder, the name on this device is kept.
-      final existing = {
-        for (final folder in folderNames) _foldName(folder): folder
-      };
-      for (final FavoriteItemWithFolderInfo(:comic, :folder) in comics) {
-        final table = existing.putIfAbsent(_foldName(folder), () {
-          _createTable(folder.replaceAll('"', '""'));
-          return folder;
-        }).replaceAll('"', '""');
-        if (comicExists(table, comic.target, comic.type.key)) continue;
-        _db.execute("""
-          insert into "$table" (target, name, author, type, tags, cover_path, time, display_order)
-          values (?, ?, ?, ?, ?, ?, ?, ?);
+  static FavoriteKey _key(String folder, String target, int type) =>
+      (_foldName(folder), target, type);
+
+  /// Merge the favorites of a backup and the [clock] in it, as a part of
+  /// [HistoryManager.mergeBackup].
+  ///
+  /// With [manual], the user picked the backup to get its favorites back. Then
+  /// all of them are added and nothing is deleted.
+  void mergeBackup(Database db, List<FavoriteItemWithFolderInfo> comics,
+      Map<FavoriteKey, (int tick, bool deleted)> clock,
+      {bool manual = false}) {
+    _modifiedAfterLastCache = true;
+    // "Art" and "art" are the same folder, the name on this device is kept.
+    final existing = {
+      for (final folder in folderNames) _foldName(folder): folder
+    };
+    final favorites = FavoriteClock(db, 'main');
+    final local = FavoriteClock.read(db);
+    final now = favorites.next();
+    if (!manual) {
+      clock.forEach((key, value) {
+        final (tick, deleted) = value;
+        final mine = local[key];
+        if (!deleted || mine != null && mine.$1 >= tick) return;
+        favorites.set(key, tick, true);
+        local[key] = value;
+        if (existing[key.$1] case final folder?) {
+          db.execute(
+              'delete from favorites."${folder.replaceAll('"', '""')}" '
+              'where target == ? and type == ?;',
+              [key.$2, key.$3]);
+        }
+      });
+    }
+    for (final FavoriteItemWithFolderInfo(:comic, :folder) in comics) {
+      final key = _key(folder, comic.target, comic.type.key);
+      var (tick, deleted) = clock[key] ?? (0, false);
+      // It was deleted while the backup was exported.
+      if (deleted && !manual) continue;
+      if (local[key] case (final deletedAt, true)) {
+        if (manual) {
+          tick = now;
+        } else if (tick < deletedAt) {
+          continue;
+        }
+      }
+      final table = existing.putIfAbsent(key.$1, () {
+        _createTable(folder.replaceAll('"', '""'), db, 'favorites');
+        return folder;
+      }).replaceAll('"', '""');
+      if (!deleted && tick > (local[key]?.$1 ?? 0) ||
+          local[key]?.$2 == true) {
+        favorites.set(key, tick, false);
+        local[key] = (tick, false);
+      }
+      if (db.select(
+          'select 1 from favorites."$table" where target == ? and type == ?;',
+          [comic.target, comic.type.key]).isNotEmpty) {
+        continue;
+      }
+      db.execute("""
+          insert into favorites."$table" (target, name, author, type, tags, cover_path, time, display_order)
+          values (?, ?, ?, ?, ?, ?, ?,
+            (select ${appdata.settings[53] == "0" ? "ifnull(max(display_order), 0) + 1" : "ifnull(min(display_order), 0) - 1"} from favorites."$table"));
         """, [
           comic.target,
           comic.name,
@@ -483,19 +622,37 @@ class LocalFavoritesManager {
           comic.tags.join(','),
           comic.coverPath,
           comic.time,
-          appdata.settings[53] == "0"
-              ? maxValue(table) + 1
-              : minValue(table) - 1,
         ]);
-      }
-      _db.execute("COMMIT;");
-    } catch (_) {
-      _db.execute("ROLLBACK;");
-      rethrow;
-    } finally {
-      _modifiedAfterLastCache = true;
     }
+    favorites.prune();
   }
+
+  /// Change favorites and their clock, either both or none.
+  void _change(void Function(FavoriteClock clock, int tick) action) {
+    _db.execute("ATTACH DATABASE ? AS history;", ["${App.dataPath}/history.db"]);
+    try {
+      _db.execute("BEGIN IMMEDIATE;");
+      try {
+        final clock = FavoriteClock(_db, 'history');
+        action(clock, clock.next());
+        _db.execute("COMMIT;");
+      } catch (_) {
+        _db.execute("ROLLBACK;");
+        rethrow;
+      }
+    } finally {
+      _db.execute("DETACH DATABASE history;");
+    }
+    _modifiedAfterLastCache = true;
+  }
+
+  List<FavoriteKey> _keysIn(String folder) => [
+        for (final row in _db.select(
+            'select target, type from main."${folder.replaceAll('"', '""')}";'))
+          if ((row['target'], row['type'])
+              case (final String target, final int type))
+            _key(folder, target, type)
+      ];
 
   /// read data from json file or temp db.
   ///
@@ -756,9 +913,9 @@ class LocalFavoritesManager {
     return name;
   }
 
-  void _createTable(String name) {
-    _db.execute("""
-      create table "$name"(
+  void _createTable(String name, [Database? db, String schema = 'main']) {
+    (db ?? _db).execute("""
+      create table $schema."$name"(
         target text,
         name TEXT,
         author TEXT,
@@ -807,25 +964,25 @@ class LocalFavoritesManager {
     if (res.isNotEmpty) {
       return;
     }
-    if (order != null) {
+    order ??= appdata.settings[53] == "0"
+        ? maxValue(folder) + 1
+        : minValue(folder) - 1;
+    _change((clock, tick) {
       _db.execute("""
-        insert into "$folder" (target, name, author, type, tags, cover_path, time, display_order)
-        values ('${comic.target.toParam}', '${comic.name.toParam}', '${comic.author.toParam}', ${comic.type.key}, 
-          '${comic.tags.join(',').toParam}', '${comic.coverPath.toParam}', '${comic.time.toParam}', $order);
-      """);
-    } else if (appdata.settings[53] == "0") {
-      _db.execute("""
-        insert into "$folder" (target, name, author, type, tags, cover_path, time, display_order)
-        values ('${comic.target.toParam}', '${comic.name.toParam}', '${comic.author.toParam}', ${comic.type.key}, 
-          '${comic.tags.join(',').toParam}', '${comic.coverPath.toParam}', '${comic.time.toParam}', ${maxValue(folder) + 1});
-      """);
-    } else {
-      _db.execute("""
-        insert into "$folder" (target, name, author, type, tags, cover_path, time, display_order)
-        values ('${comic.target.toParam}', '${comic.name.toParam}', '${comic.author.toParam}', ${comic.type.key}, 
-          '${comic.tags.join(',').toParam}', '${comic.coverPath.toParam}', '${comic.time.toParam}', ${minValue(folder) - 1});
-      """);
-    }
+        insert into main."$table" (target, name, author, type, tags, cover_path, time, display_order)
+        values (?, ?, ?, ?, ?, ?, ?, ?);
+      """, [
+        comic.target,
+        comic.name,
+        comic.author,
+        comic.type.key,
+        comic.tags.join(','),
+        comic.coverPath,
+        comic.time,
+        order,
+      ]);
+      clock.set(_key(folder, comic.target, comic.type.key), tick, false);
+    });
     updateUI();
     saveData();
     try {
@@ -881,17 +1038,16 @@ class LocalFavoritesManager {
   /// delete a folder
   void deleteFolder(String name) {
     final table = name.replaceAll('"', '""');
-    _db.execute("BEGIN IMMEDIATE;");
-    try {
-      _db.execute('drop table "$table";');
+    _change((clock, tick) {
+      for (final key in _keysIn(name)) {
+        clock.delete(key, tick);
+      }
+      clock.prune();
+      _db.execute('drop table main."$table";');
       _db.execute("delete from folder_sync where folder_name = ?;", [name]);
       _db.execute("delete from folder_order where folder_name = ?;", [name]);
-      _db.execute("COMMIT;");
-    } catch (_) {
-      _db.execute("ROLLBACK;");
-      rethrow;
-    }
-    _modifiedAfterLastCache = true;
+    });
+    saveData();
   }
 
   void checkAndDeleteCover(FavoriteItem item) async {
@@ -907,15 +1063,22 @@ class LocalFavoritesManager {
   }
 
   void deleteComicWithTarget(String folder, String target, FavoriteType type) {
-    _modifiedAfterLastCache = true;
-    _db.execute("""
-      delete from "$folder"
-      where target == ? and type == ?;
-    """, [target, type.key]);
+    final table = folder.replaceAll('"', '""');
+    _change((clock, tick) {
+      _db.execute("""
+        delete from main."$table"
+        where target == ? and type == ?;
+      """, [target, type.key]);
+      if (_db.select("select changes();").first[0] == 0) return;
+      clock.delete(_key(folder, target, type.key), tick);
+      clock.prune();
+    });
     saveData();
   }
 
   Future<void> clearAll() async {
+    // The favorites were not deleted one by one, a backup can restore them.
+    _change((_, __) => _db.execute("delete from history.favorite_clock;"));
     _db.dispose();
     File("${App.dataPath}/local_favorite.db").deleteSync();
     await init();
@@ -972,8 +1135,7 @@ class LocalFavoritesManager {
     }
     final beforeEsc = before.replaceAll('"', '""');
     final afterEsc = after.replaceAll('"', '""');
-    _db.execute("BEGIN IMMEDIATE;");
-    try {
+    _change((clock, tick) {
       if (_foldName(before) == _foldName(after)) {
         // SQLite treats ASCII table names case-insensitively, so rename via a
         // unique temporary name inside the same transaction.
@@ -984,6 +1146,11 @@ class LocalFavoritesManager {
         _db.execute('ALTER TABLE "$beforeEsc" RENAME TO "$temp";');
         _db.execute('ALTER TABLE "$temp" RENAME TO "$afterEsc";');
       } else {
+        for (final key in _keysIn(before)) {
+          clock.delete(key, tick);
+          clock.set(_key(after, key.$2, key.$3), tick, false);
+        }
+        clock.prune();
         _db.execute('ALTER TABLE "$beforeEsc" RENAME TO "$afterEsc";');
       }
       _db.execute(
@@ -994,12 +1161,7 @@ class LocalFavoritesManager {
         "UPDATE folder_order SET folder_name = ? WHERE folder_name = ?;",
         [after, before],
       );
-      _db.execute("COMMIT;");
-    } catch (_) {
-      _db.execute("ROLLBACK;");
-      rethrow;
-    }
-    _modifiedAfterLastCache = true;
+    });
     saveData();
   }
 
