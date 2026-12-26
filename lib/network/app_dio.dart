@@ -99,6 +99,9 @@ class AppHttpAdapter implements HttpClientAdapter{
 
   AppHttpAdapter(this.http2);
 
+  /// 收到过的回应的数量, 包含错误的状态码. 请求失败时不变则没有连上服务器
+  static int responses = 0;
+
   static Future<HttpClientAdapter> createAdapter(bool http2) async{
     return http2 ? Http2Adapter(ConnectionManager(
       idleTimeout: const Duration(seconds: 15),
@@ -134,6 +137,7 @@ class AppHttpAdapter implements HttpClientAdapter{
     while(true){
       try{
         var res = await fetchOnce(o, requestStream, cancelFuture);
+        responses++;
         return res;
       }
       catch(e){

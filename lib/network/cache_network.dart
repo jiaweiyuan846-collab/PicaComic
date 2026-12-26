@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,6 +11,9 @@ import 'app_dio.dart';
 
 ///缓存网络请求, 仅提供get方法, 其它的没有意义
 class CachedNetwork {
+  /// 在[Zone]中设为true时不读取缓存, 用于确认能否连上服务器
+  static const skipCache = #skipCache;
+
   Future<CachedNetworkRes<String>> get(String url, BaseOptions options,
       {CacheExpiredTime expiredTime = CacheExpiredTime.short,
       CookieJarSql? cookieJar,
@@ -21,7 +25,8 @@ class CachedNetwork {
       fileName = fileName.substring(0, 21);
     }
     final key = url;
-    if (expiredTime != CacheExpiredTime.no) {
+    if (expiredTime != CacheExpiredTime.no &&
+        Zone.current[skipCache] != true) {
       var cache = await CacheManager().findCache(key);
       if (cache != null) {
         var file = File(cache);

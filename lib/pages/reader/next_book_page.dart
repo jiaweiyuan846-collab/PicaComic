@@ -62,12 +62,17 @@ class _NextBookViewState extends State<NextBookView> {
     if (ModalRoute.of(context)?.isCurrent == false) return;
     if (res.error) {
       _show("${"打开失败".tl}: ${res.errorMessage}", failed: true);
+      final others = finder.downloaded..remove(book);
+      if (!book.isDownloaded && others.isNotEmpty) {
+        _showBooks(() => others, title: "打开失败, 这些已下载的可以直接看".tl);
+      }
       return;
     }
     widget.page.openNext(logic, res.data);
   }
 
-  Future<void> _showAll() async {
+  Future<void> _showBooks(List<NextBook> Function() books,
+      {String? title}) async {
     final book = await showModalBottomSheet<NextBook>(
       context: context,
       isScrollControlled: true,
@@ -82,7 +87,12 @@ class _NextBookViewState extends State<NextBookView> {
             padding: EdgeInsets.fromLTRB(
                 8, 0, 8, 16 + MediaQuery.paddingOf(context).bottom),
             children: [
-              for (final book in finder.books)
+              if (title != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: Text(title, style: const TextStyle(fontSize: 18)),
+                ),
+              for (final book in books())
                 _BookRow(book, onTap: () => Navigator.of(context).pop(book)),
             ],
           ),
@@ -209,7 +219,8 @@ class _NextBookViewState extends State<NextBookView> {
   NextBook? get _best => finder.books.firstOrNull;
 
   /// 列表中没有其它漫画, 之后也不会有
-  bool get _onlyBest => finder.books.length < 2 && !finder.canSearchAuthor;
+  bool get _onlyBest =>
+      finder.books.length < 2 && !finder.canSearchAuthor && !finder.isOffline;
 
   Widget _buildNarrow(BuildContext context) {
     final best = _best;
@@ -329,7 +340,7 @@ class _NextBookViewState extends State<NextBookView> {
                   alignment: Alignment.centerLeft,
                   child: _NoPageTurning(
                     child: TextButton(
-                      onPressed: _showAll,
+                      onPressed: () => _showBooks(() => finder.books),
                       child: Text("查看全部@count本".tlParams(
                           {"count": finder.books.length.toString()})),
                     ),
@@ -345,7 +356,7 @@ class _NextBookViewState extends State<NextBookView> {
 
   /// 搜索作者的进展. 可以搜索时始终占据位置, 结果出现时其它漫画不会移动
   Widget? _buildAuthorStatus(BuildContext context) {
-    if (!finder.canSearchAuthor) return null;
+    if (!finder.canSearchAuthor && !finder.isOffline) return null;
     final style = TextStyle(
         fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant);
     final Widget child;
@@ -360,11 +371,13 @@ class _NextBookViewState extends State<NextBookView> {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Text("正在找同作者的漫画".tl,
+            child: Text((finder.isOffline ? "正在找下一本" : "正在找同作者的漫画").tl,
                 maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
           ),
         ],
       );
+    } else if (finder.isOffline) {
+      child = _buildRetry(context, "没有网络, 只显示已下载的".tl);
     } else if (finder.authorError != null) {
       child = _buildAuthorError(context);
     } else {
@@ -378,13 +391,16 @@ class _NextBookViewState extends State<NextBookView> {
     );
   }
 
-  Widget _buildAuthorError(BuildContext context) {
+  Widget _buildAuthorError(BuildContext context) =>
+      _buildRetry(context, "${"同作者加载失败".tl}: ${finder.authorError}");
+
+  Widget _buildRetry(BuildContext context, String message) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Flexible(
           child: Text(
-            "${"同作者加载失败".tl}: ${finder.authorError}",
+            message,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
