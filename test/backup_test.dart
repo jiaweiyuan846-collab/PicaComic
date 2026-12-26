@@ -308,9 +308,9 @@ void main() {
       expect(all['empty list']!.readEpisode, isEmpty);
       expect(all['list']!.readEpisode, {1, 2});
       expect(all['list']!.page, 3);
-      // The progress of this device.
+      // The position of this device, and the chapters read on any of them.
       expect(all['own']!.page, 5);
-      expect(all['own']!.readEpisode, {1});
+      expect(all['own']!.readEpisode, {1, 7});
       expect(
           db.select("select readEpisode from history where target = 'list'")
               .first['readEpisode'],
