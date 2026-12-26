@@ -500,7 +500,7 @@ class Webdav {
         if (result == PullResult.failed) return false;
       }
       final (version, foreign) = await backups.publish(
-          DateTime.now().millisecondsSinceEpoch ~/ 1000, exporter);
+          Webdav.now() ~/ 1000, exporter);
       if (_queuedUpload == null) _setPending(false);
       appdata.settings[46] = version.toString();
       await appdata.updateSettings(false);
