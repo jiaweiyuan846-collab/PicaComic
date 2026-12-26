@@ -248,30 +248,44 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey, home: const Scaffold()));
     series.read(2);
-    Future<void> settle() async {
-      for (int i = 0; i < 6; i++) {
+    Future<void> waitUntil(bool Function() done) async {
+      final watch = Stopwatch()..start();
+      while (!done() && watch.elapsed < const Duration(seconds: 10)) {
         await tester
-            .runAsync(() => Future.delayed(const Duration(milliseconds: 40)));
+            .runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
         await tester.pump(const Duration(milliseconds: 100));
       }
     }
 
-    await settle();
+    await waitUntil(() {
+      final l = StateController.findOrNull<ComicReadingPageLogic>();
+      return l != null &&
+          !l.isLoading &&
+          l.urls.length == 2 &&
+          l.pageController.hasClients;
+    });
     final logic = StateController.find<ComicReadingPageLogic>();
     expect((logic.order, logic.urls.length), (2, 2));
     logic.jumpToPage(2);
-    await settle();
+    await waitUntil(() {
+      final h = HistoryManager().findSync('a');
+      return h?.ep == 3 && h?.page == 2;
+    });
     expect(HistoryManager().findSync('a')!.ep, 3);
     expect(HistoryManager().findSync('a')!.page, 2);
     logic.jumpToNextChapter();
-    await settle();
+    await waitUntil(() =>
+        logic.order == 3 &&
+        !logic.isLoading &&
+        logic.urls.length == 2 &&
+        logic.pageController.hasClients);
     expect((logic.order, logic.urls.length), (3, 2));
     logic.jumpToPage(2);
-    await settle();
+    await waitUntil(() => HistoryManager().findSync('b')?.page == 2);
     expect(HistoryManager().findSync('b')!.page, 2);
     expect(HistoryManager().findSync('a')!.page, 2);
     App.navigatorKey.currentState!.pop();
-    await settle();
+    await waitUntil(() => StateController.findOrNull<ComicReadingPageLogic>() == null);
     await tester.pump(const Duration(seconds: 2));
     expect(StateController.findOrNull<ComicReadingPageLogic>(), isNull);
     expect(tester.takeException(), isNull);
@@ -294,10 +308,11 @@ void main() {
       series = (await loaded()).comics.first;
       comic = (await manager.getComicOrNull('src-a'))!;
     });
-    Future<void> settle() async {
-      for (int i = 0; i < 6; i++) {
+    Future<void> waitUntil(bool Function() done) async {
+      final watch = Stopwatch()..start();
+      while (!done() && watch.elapsed < const Duration(seconds: 10)) {
         await tester
-            .runAsync(() => Future.delayed(const Duration(milliseconds: 40)));
+            .runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
         await tester.pump(const Duration(milliseconds: 100));
       }
     }
@@ -305,18 +320,33 @@ void main() {
     Future<void> scrollTo(bool Function() done) async {
       for (int i = 0; i < 30 && !done(); i++) {
         await tester.dragFrom(const Offset(250, 600), const Offset(0, -200));
-        await settle();
+        await tester.pump(const Duration(milliseconds: 100));
+        await waitUntil(() =>
+            done() ||
+            find.byType(CircularProgressIndicator).evaluate().isEmpty);
       }
+      await waitUntil(done);
       expect(done(), isTrue);
     }
 
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey, home: const Scaffold()));
     series.read(2);
-    await settle();
+    await waitUntil(() {
+      final l = StateController.findOrNull<ComicReadingPageLogic>();
+      return l != null &&
+          !l.isLoading &&
+          l.urls.length == 2 &&
+          l.scrollController.hasClients &&
+          l.seen != null &&
+          HistoryManager().findSync('a') != null;
+    });
     final logic = StateController.find<ComicReadingPageLogic>();
     final view = logic.viewId;
-    await scrollTo(() => logic.order == 3 && logic.index == 2);
+    await scrollTo(() =>
+        logic.order == 3 &&
+        logic.index == 2 &&
+        HistoryManager().findSync('b')?.page == 2);
     expect(logic.viewId, view);
     final a = HistoryManager().findSync('a')!;
     expect((a.ep, a.page), (3, 2));
@@ -325,12 +355,18 @@ void main() {
     expect((b.ep, b.page), (1, 2));
     expect(b.readEpisode, {1});
     App.navigatorKey.currentState!.pop();
-    await settle();
+    await waitUntil(() => StateController.findOrNull<ComicReadingPageLogic>() == null);
     await tester.pump(const Duration(seconds: 2));
 
     // Chapter 2 is not downloaded, and its source is not installed.
     comic.read(ep: 1);
-    await settle();
+    await waitUntil(() {
+      final l = StateController.findOrNull<ComicReadingPageLogic>();
+      return l != null &&
+          !l.isLoading &&
+          l.urls.length == 2 &&
+          l.scrollController.hasClients;
+    });
     final single = StateController.find<ComicReadingPageLogic>();
     expect((single.order, single.urls.length), (1, 2));
     await scrollTo(
@@ -338,7 +374,7 @@ void main() {
     expect(single.order, 1);
     expect(find.text('重试'), findsOneWidget);
     App.navigatorKey.currentState!.pop();
-    await settle();
+    await waitUntil(() => StateController.findOrNull<ComicReadingPageLogic>() == null);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 20));

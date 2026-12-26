@@ -675,7 +675,10 @@ void main() {
     expect(h.logic().tools, isTrue);
 
     await tester.tap(find.byIcon(Icons.favorite_outline));
-    await h.waitForAsyncIo(tester);
+    await h.waitUntil(
+      tester,
+      () => ImageFavoriteManager.getAll().any((e) => e.id == 'fake-${d.id}'),
+    );
     // Only 1 image is on screen -> no multi-choice dialog, directly collects (1, 1)
     expect(find.byType(SimpleDialog), findsNothing);
     final favs = ImageFavoriteManager.getAll()

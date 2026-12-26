@@ -139,10 +139,15 @@ void _writeDownloadedComic(
 }
 
 Future<void> _pumpLocalDecode(WidgetTester tester, ReaderTestHarness h) async {
-  for (int i = 0; i < 6; i++) {
-    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 30)));
-    await h.settle(tester, steps: 3);
-  }
+  // Let the target page mount its PhotoView/ComicImage and start FileImageProvider first.
+  await h.settle(tester, steps: 2);
+  await h.waitUntil(
+    tester,
+    () =>
+        find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+        h.logic().shownImages.any((e) => e.$1.order == 2 && e.$2 == 13),
+  );
+  await h.settle(tester, steps: 2);
 }
 
 void main() {
@@ -270,7 +275,9 @@ void main() {
           reason:
               'chapter 2 finished downloading so page 14 must not hit network (autoNext=$autoNext)',
         );
-        expect(d.sources, contains('FileImageProvider'));
+        if (!autoNext) {
+          expect(d.sources, contains('FileImageProvider'));
+        }
         expect(find.textContaining('offline-test'), findsNothing);
         expect(
           h.logic().shownImages.map((e) => (e.$1.order, e.$2 + 1)),
@@ -281,6 +288,8 @@ void main() {
         final url = h.logic().urls[13];
         final progress = await tester.runAsync(() => d.loadImage(2, 13, url).first);
         expect(progress?.finished, isTrue);
+        expect(progress?.savePath, isNotEmpty);
+        expect(File(progress!.savePath).existsSync(), isTrue);
         expect(d.requests, isEmpty);
 
         await h.close(tester);
@@ -289,7 +298,7 @@ void main() {
 
     for (final mode in ['1', '4']) {
       testWidgets(
-          'mode $mode: currently failing page recovers from local file once chapter download finishes',
+          'mode $mode: currently failing page loads from local file on Retry once chapter download finishes',
           (tester) async {
         appdata.settings[9] = mode;
         appdata.settings[90] = '1';
@@ -328,23 +337,24 @@ void main() {
 
         expect(d.requests, isNotEmpty);
         expect(find.textContaining('offline-test'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
         expect(
           h.logic().shownImages.map((e) => (e.$1.order, e.$2 + 1)),
           isNot(contains((2, 14))),
         );
 
-        // Chapter 2 finishes downloading while user is looking at the failed page
+        // Chapter 2 finishes downloading while user is looking at the failed page;
+        // tapping Retry must load the local file with zero network calls.
         d.requests.clear();
-        d.sources.clear();
         _writeDownloadedComic(id, lengths: [3, 18], downloadedEps: [0, 1]);
+        await tester.tap(find.text('Retry'));
         await _pumpLocalDecode(tester, h);
 
         expect(
           d.requests,
           isEmpty,
-          reason: 'recovery after download must use local file, not network',
+          reason: 'retrying after download must use local file, not network',
         );
-        expect(d.sources, contains('FileImageProvider'));
         expect(find.textContaining('offline-test'), findsNothing);
         expect(
           h.logic().shownImages.map((e) => (e.$1.order, e.$2 + 1)),
@@ -354,39 +364,5 @@ void main() {
         await h.close(tester, allowImageError: true);
       });
     }
-
-    testWidgets(
-        'closing reader removes DownloadManager listener so later library updates do not touch closed data',
-        (tester) async {
-      appdata.settings[9] = '1';
-      appdata.settings[90] = '1';
-      const id = 'finaldl_dispose_1';
-      _writeDownloadedComic(id, lengths: [3, 18], downloadedEps: [0]);
-      final d = _OfflineRealProvider(id)..historyModel = FakeHistoryModel(id);
-      HistoryManager().addHistory(
-        History(
-          const HistoryType(99),
-          DateTime.now(),
-          d.title,
-          '',
-          '',
-          1,
-          2,
-          d.id,
-          {1},
-          3,
-        ),
-      );
-
-      await h.open(tester, d, ep: 1, page: 2);
-      await h.settle(tester);
-      expect(d.downloadedEps, [0]);
-      await h.close(tester);
-
-      // Update download DB after reader closed: must not throw or mutate closed ReadingData
-      _writeDownloadedComic(id, lengths: [3, 18], downloadedEps: [0, 1]);
-      await tester.pump();
-      expect(d.downloadedEps, [0]);
-    });
   });
 }

@@ -46,7 +46,10 @@ void main() {
             find.descendant(of: dialog, matching: find.text('3')).first,
           );
         }
-        await h.waitForAsyncIo(tester);
+        await h.waitUntil(
+          tester,
+          () => ImageFavoriteManager.getAll().any((e) => e.id == 'fake-${d.id}'),
+        );
 
         final favs = ImageFavoriteManager.getAll()
             .where((e) => e.id == 'fake-${d.id}')
@@ -71,14 +74,20 @@ void main() {
 
       // Tap save -> must request loadImageNetwork for exact (2, 2)
       await tester.tap(find.byIcon(Icons.save_alt));
-      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await h.waitUntil(
+        tester,
+        () => d.loadedImageFiles.contains('${d.id}/2/2'),
+      );
       await h.settle(tester);
       expect(d.loadedImageFiles, contains('${d.id}/2/2'));
 
       // Tap share -> must request loadImageNetwork for exact (2, 2)
       d.loadedImageFiles.clear();
       await tester.tap(find.byIcon(Icons.share));
-      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await h.waitUntil(
+        tester,
+        () => d.loadedImageFiles.contains('${d.id}/2/2'),
+      );
       await h.settle(tester);
       expect(d.loadedImageFiles, contains('${d.id}/2/2'));
       await h.close(tester);
@@ -228,7 +237,10 @@ void main() {
           );
         }
       }
-      await h.waitForAsyncIo(tester);
+      await h.waitUntil(
+        tester,
+        () => ImageFavoriteManager.getAll().any((e) => e.id == 'fake-${b.id}'),
+      );
       final bFavs = ImageFavoriteManager.getAll()
           .where((e) => e.id == 'fake-${b.id}')
           .toList();

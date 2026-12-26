@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -115,6 +116,23 @@ void main() {
     final first = await scanLibrary(path, books, null).take(1).toList();
     expect(first.single.books, 1);
   });
+  test('no page stays open after a cancellation', () async {
+    // Reading takes most of the time with these.
+    for (int i = 0; i < 1500; i++) {
+      page('a', i).writeAsBytesSync([1, 2, 3]);
+    }
+    final books = List.filled(20, book('a'));
+    for (int round = 0; round < 40; round++) {
+      final updates = StreamIterator(scanLibrary(path, books, null));
+      expect(await updates.moveNext(), isTrue);
+      // At a different moment each time.
+      await Future.delayed(Duration(milliseconds: round % 8));
+      await updates.cancel();
+      // Not possible while a file in it is open.
+      Directory('$path/a').renameSync('$path/moved');
+      Directory('$path/moved').renameSync('$path/a');
+    }
+  }, skip: !Platform.isWindows);
   group('recycle', () {
     late Database db;
     late RecycleBin bin;
