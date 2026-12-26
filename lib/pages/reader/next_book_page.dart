@@ -591,6 +591,7 @@ class _NextBookSheetState extends State<NextBookSheet>
       logic._showNextBook = null;
       logic._hideNextBook = null;
       logic._onNextBookScroll = null;
+      logic._nextBookOpen = false;
     }
     _controller.dispose();
     super.dispose();

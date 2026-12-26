@@ -1189,9 +1189,13 @@ Future<Map<String, dynamic>> importBackup(String file,
       onNotice?.call("${"无法识别的历史记录已跳过".tl}: $unreadable");
     }
 
+    final hasOpenReader = StateController.findAll<ComicReadingPageLogic>()
+        .any((reader) => !reader.hdClosed);
     final useSettings = manual ||
         restore ||
-        (!keepSettings && version > int.parse(appdata.settings[46]));
+        (!keepSettings &&
+            !hasOpenReader &&
+            version > int.parse(appdata.settings[46]));
     if (useLibrary) {
       finishLibrary = await DownloadManager().replaceLibrary(library, keep: skipped);
     }
