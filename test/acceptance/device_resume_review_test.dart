@@ -443,11 +443,7 @@ void main() {
       // Compute the exact identity string that WebdavBackups._identity uses.
       await onB(() async {
         final syncJson = File('${root.path}/webdav_sync.json');
-        final stateMap =
-            jsonDecode(syncJson.readAsStringSync()) as Map<String, dynamic>;
-        // Read server dir identity via a quick check or match server's format:
-        // ExtendedFakeWebdav returns size=bytes.length, eTag="etag-<len>-<hash>", mTime=null or lastModified.
-        // We can let Webdav.downloadData run with a stubbed importer that mimics
+        // Let Webdav.downloadData run with a stubbed importer that mimics
         // old 2945a94b (no-op on existing rows, returns true) so WebdavBackups.pull
         // records the exact server identity in state.seen!
         Webdav.importer = (_) async => true;
@@ -568,6 +564,107 @@ void main() {
         containsAll([1, 2, 3]),
         reason:
             'Upgraded device must union readEpisode from old backup even when local row has no read_clock stamp',
+      );
+    });
+  });
+
+  group('Item 3: skewed device clock', skip: zipMissing, () {
+    test(
+        'item3 baseline: when clocks match server, first sync merges concurrent manual upload and other device backup',
+        () async {
+      final deviceC = createDevice('deviceC');
+      final now = DateTime.now();
+      server.serverDate = now;
+
+      // A connects first (learns clockOffset = 0 while server is empty).
+      await onA(download);
+
+      // B uploads a recent backup (disable auto-upload while seeding B's data
+      // so only the simulated B backup at `now` is placed on the server).
+      await cluster.on(cluster.deviceB, () async {
+        appdata.settings[45] = '';
+        await read('book-b', 6, ep: 1, episodes: {1}, at: now);
+        addFavorites('Shelf', ['fav-b']);
+        final bVersion = now.millisecondsSinceEpoch ~/ 1000;
+        final bPath = await exportDataToFile(
+          false,
+          '${cluster.workspace.path}/b_base.picadata',
+          version: bVersion,
+        );
+        server.files['/$bVersion.picadata'] = File(bPath).readAsBytesSync();
+      });
+
+      // A does a manual upload (config passed) without pulling B first.
+      await cluster.on(cluster.deviceA, () async {
+        appdata.settings[45] = '';
+        await read('book-a', 4, ep: 1, episodes: {1}, at: now);
+        expect(await Webdav.uploadData(server.config), isTrue);
+      });
+
+      // Fresh device C does its first sync: both backups are within 24h so both merge.
+      await cluster.on(deviceC, () async {
+        appdata.settings[45] = server.config;
+        await download();
+      });
+
+      expect(deviceC.readHistoryRow('book-a')?['page'], 4);
+      expect(deviceC.readHistoryRow('book-b')?['page'], 6);
+      expect(deviceC.hasFavoriteInDb('Shelf', 'fav-b'), isTrue);
+      expect(Webdav.state.deferred, isEmpty);
+    });
+
+    test(
+        'item3: calibrated device with +30h clock must publish using server-calibrated time so fresh device does not defer recent backup',
+        () async {
+      final deviceC = createDevice('deviceC');
+      final realNow = DateTime.now().subtract(const Duration(hours: 30));
+
+      // Device A's local clock is 30 hours fast (within readClock's 48h window).
+      // A contacts server first and learns clockOffset ~= -30h.
+      server.serverDate = realNow;
+      await onA(() async {
+        await download();
+        expect(Webdav.state.clockOffset / 3600000, closeTo(-30, 0.2));
+      });
+
+      // Device B has accurate clock (= realNow) and uploads a backup right now.
+      await cluster.on(cluster.deviceB, () async {
+        appdata.settings[45] = '';
+        await read('book-b', 6, ep: 1, episodes: {1}, at: realNow);
+        addFavorites('Shelf', ['fav-b']);
+        final bVersion = realNow.millisecondsSinceEpoch ~/ 1000;
+        final bPath = await exportDataToFile(
+          false,
+          '${cluster.workspace.path}/b_real.picadata',
+          version: bVersion,
+        );
+        server.files['/$bVersion.picadata'] = File(bPath).readAsBytesSync();
+      });
+
+      // A does a manual upload (Webdav.uploadData(config)) without pulling B first.
+      await cluster.on(cluster.deviceA, () async {
+        appdata.settings[45] = '';
+        await read('book-a', 4, ep: 1, episodes: {1});
+        expect(await Webdav.uploadData(server.config), isTrue);
+      });
+
+      // Fresh device C syncs for the first time right after: B's backup was just
+      // uploaded seconds ago, so it must NOT be deferred as >24h old!
+      await cluster.on(deviceC, () async {
+        appdata.settings[45] = server.config;
+        await download();
+      });
+
+      expect(
+        deviceC.readHistoryRow('book-b')?['page'],
+        6,
+        reason:
+            'A published with uncalibrated DateTime.now() (+30h), causing C to defer B recent backup',
+      );
+      expect(
+        deviceC.hasFavoriteInDb('Shelf', 'fav-b'),
+        isTrue,
+        reason: 'C missed B recent favorite because B backup was deferred',
       );
     });
   });
