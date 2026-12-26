@@ -863,6 +863,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// move comic to first
   void moveToFirst(DownloadingItem item) {
+    if (_changingPath) return;
     if (downloading.first == item) {
       return;
     }
@@ -930,6 +931,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///开始或继续下载
   void start() {
+    if (_changingPath) return;
     _error = false;
     if (isDownloading) return;
     downloading.first.start();
@@ -965,6 +967,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// 高清版本已覆盖原图, 重新统计大小并丢弃旧图片的缓存
   Future<void> pagesReplaced(Iterable<String> ids) async {
+    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     for (var id in ids) {
       var comic = _getComicWithDb(id);
       if (comic == null) continue;
@@ -1084,6 +1087,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///删除已下载的漫画
   Future<void> delete(List<String> ids) async {
+    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final targets = ids.toSet();
     final activePaths = <String, Set<String>>{};
     for (final item in downloading) {
@@ -1154,6 +1158,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// return error message when error, or null if success.
   Future<String?> deleteEpisode(DownloadedItem comic, int ep) async {
+    if (_changingPath) return "请在下载任务完成后进行操作".tl;
     String? staged;
     String? target;
     try {
@@ -1283,6 +1288,12 @@ DownloadingItem downloadingItemFromMap(
 }
 
 extension AddDownloadExt on DownloadManager {
+  void _enqueue(DownloadingItem item) {
+    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
+    downloading.addLast(item);
+    _startQueue();
+  }
+
   void _startQueue() {
     _saveInfo(flush: true);
     if (!isDownloading) {
@@ -1294,54 +1305,46 @@ extension AddDownloadExt on DownloadManager {
 
   ///添加哔咔漫画下载
   void addPicDownload(ComicItem comic, List<int> downloadEps) {
-    downloading.addLast(PicDownloadingItem(
+    _enqueue(PicDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, comic.id));
-    _startQueue();
   }
 
   ///添加E-Hentai下载
   void addEhDownload(Gallery gallery, [int type = 0]) {
     final id = getGalleryId(gallery.link);
-    downloading.addLast(
+    _enqueue(
         EhDownloadingItem(gallery, _onFinish, _onError, _saveInfo, id, type));
-    _startQueue();
   }
 
   ///添加禁漫下载
   void addJmDownload(JmComicInfo comic, List<int> downloadEps) {
-    downloading.addLast(JmDownloadingItem(
+    _enqueue(JmDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, "jm${comic.id}"));
-    _startQueue();
   }
 
   ///添加Hitomi下载
   void addHitomiDownload(HitomiComic comic, String cover, String link) {
     final id = "hitomi${comic.id}";
-    downloading.addLast(HitomiDownloadingItem(
+    _enqueue(HitomiDownloadingItem(
         comic, cover, link, _onFinish, _onError, _saveInfo, id));
-    _startQueue();
   }
 
   ///添加绅士漫画下载
   void addHtDownload(HtComicInfo comic) {
     final id = "Ht${comic.id}";
-    downloading
-        .addLast(DownloadingHtComic(comic, _onFinish, _onError, _saveInfo, id));
-    _startQueue();
+    _enqueue(DownloadingHtComic(comic, _onFinish, _onError, _saveInfo, id));
   }
 
   void addNhentaiDownload(NhentaiComic comic) {
     final id = "nhentai${comic.id}";
-    downloading.addLast(
+    _enqueue(
         NhentaiDownloadingItem(comic, _onFinish, _onError, _saveInfo, id));
-    _startQueue();
   }
 
   void addCustomDownload(ComicInfoData comic, List<int> downloadEps) {
     var id = generateId(comic.sourceKey, comic.comicId);
-    downloading.addLast(CustomDownloadingItem(
+    _enqueue(CustomDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, id));
-    _startQueue();
   }
 
   void addFavoriteDownload(FavoriteItem comic) {
@@ -1354,9 +1357,7 @@ extension AddDownloadExt on DownloadManager {
       6 => "nhentai${comic.target}",
       _ => generateId(comic.type.comicSource.key, comic.target)
     };
-    downloading.addLast(
-        FavoriteDownloading(comic, _onFinish, _onError, _saveInfo, id));
-    _startQueue();
+    _enqueue(FavoriteDownloading(comic, _onFinish, _onError, _saveInfo, id));
   }
 }
 
