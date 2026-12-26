@@ -770,6 +770,286 @@ void main() {
       await h.close(tester);
     });
   });
+
+  // =========================================================================
+  // 4. Incoming sync while stopped on NextBookView or while auto-scrolling
+  // =========================================================================
+  group('4. sync during NextBookView and active auto-scroll',
+      skip: zipMissing, () {
+    testWidgets(
+        'baseline: sync while stopped on NextBookView keeps finished and screen intact, then accepts newer progress after exit',
+        (tester) async {
+      registerSource();
+
+      late List<int> duringBackupB;
+      late List<int> afterExitBackupB;
+      final baseVer = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+      await runOnB(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        appdata.settings[45] = '';
+
+        // Backup 1 (arrives while A is on NextBookView): B has unfinished (1, 2)
+        // at +5 min.
+        final t1 = DateTime.now().add(const Duration(minutes: 5));
+        final hist = History(
+          HistoryType(_kSourceKey.hashCode),
+          t1,
+          'Sync NextBook',
+          '',
+          '',
+          1,
+          2,
+          'b4_next',
+          {1},
+          2,
+        )..finished = false;
+        await HistoryManager().addHistory(hist);
+        await HistoryManager().saveReadHistory(hist, false, t1);
+        final p1 = await Webdav.exclusive(() => exportDataToFile(
+              false,
+              '${cluster.workspace.path}/b4-next-during.picadata',
+              version: baseVer + 300,
+            ));
+        duringBackupB = File(p1).readAsBytesSync();
+
+        // Backup 2 (arrives after A exits reader): B has newer position (2, 1)
+        // at +15 min.
+        final t2 = DateTime.now().add(const Duration(minutes: 15));
+        hist
+          ..ep = 2
+          ..page = 1
+          ..readEpisode = {1, 2};
+        await HistoryManager().saveReadHistory(hist, false, t2);
+        final p2 = await Webdav.exclusive(() => exportDataToFile(
+              false,
+              '${cluster.workspace.path}/b4-next-after.picadata',
+              version: baseVer + 900,
+            ));
+        afterExitBackupB = File(p2).readAsBytesSync();
+      });
+
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+      });
+
+      final comic = makeComic('b4_next', [2, 2], title: 'Sync NextBook');
+      await h.open(tester, comic);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('接着看'), findsOneWidget);
+
+      // Pull device B's unfinished backup while stopped on NextBookView.
+      server.files['/${baseVer + 300}.picadata'] = duringBackupB;
+      expect(await syncDownloadLive(tester), isTrue,
+          reason: '${Webdav.problem}');
+      registerSource();
+      await h.settle(tester);
+
+      expect(tester.takeException(), isNull);
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('接着看'), findsOneWidget);
+      final rowDuring = readLiveHistoryRow('b4_next')!;
+      expect(rowDuring['finished'], 1,
+          reason: 'sync must not revert finished back to unfinished');
+      expect((rowDuring['ep'], rowDuring['page']), (0, 0),
+          reason: 'position on NextBookView must stay protected');
+
+      // Exit reader, then pull device B's even newer backup.
+      await h.close(tester);
+      server.files['/${baseVer + 900}.picadata'] = afterExitBackupB;
+      expect(await syncDownloadLive(tester), isTrue,
+          reason: '${Webdav.problem}');
+      registerSource();
+
+      final rowAfter = readLiveHistoryRow('b4_next')!;
+      expect((rowAfter['ep'], rowAfter['page']), (2, 1),
+          reason: 'after exiting reader, newer progress from device B must merge');
+      expect(rowAfter['finished'], 1,
+          reason: 'finished flag must remain 1 even after newer reread position');
+    });
+
+    testWidgets(
+        'baseline: sync during active auto-scroll (same settings) keeps screen and scroll intact, then accepts newer progress after exit',
+        (tester) async {
+      registerSource();
+
+      late List<int> duringBackupB;
+      late List<int> afterExitBackupB;
+      final baseVer = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+      await runOnB(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '200';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        appdata.settings[45] = '';
+
+        final t1 = DateTime.now().add(const Duration(minutes: 5));
+        final hist = History(
+          HistoryType(_kSourceKey.hashCode),
+          t1,
+          'Sync Scrolling',
+          '',
+          '',
+          2,
+          3,
+          'b4_scroll',
+          {1, 2},
+          4,
+        )..finished = false;
+        await HistoryManager().addHistory(hist);
+        await HistoryManager().saveReadHistory(hist, false, t1);
+        final p1 = await Webdav.exclusive(() => exportDataToFile(
+              false,
+              '${cluster.workspace.path}/b4-scroll-during.picadata',
+              version: baseVer + 300,
+            ));
+        duringBackupB = File(p1).readAsBytesSync();
+
+        final t2 = DateTime.now().add(const Duration(minutes: 15));
+        hist.page = 4;
+        await HistoryManager().saveReadHistory(hist, false, t2);
+        final p2 = await Webdav.exclusive(() => exportDataToFile(
+              false,
+              '${cluster.workspace.path}/b4-scroll-after.picadata',
+              version: baseVer + 900,
+            ));
+        afterExitBackupB = File(p2).readAsBytesSync();
+      });
+
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '200';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+      });
+
+      final comic = makeComic('b4_scroll', [4, 4], title: 'Sync Scrolling');
+      await h.open(tester, comic);
+      await startAutoScroll(tester);
+      // Scroll partway into chapter 1 (around page 2).
+      await pumpRun(tester, 4000, step: 50);
+      final posBefore = h.position();
+      final offsetBefore = h.logic().scrollController.offset;
+      expect(posBefore.$1, 1);
+      expect(h.logic().autoScrolling, isTrue);
+
+      // Pull device B's backup while auto-scroll is actively running.
+      server.files['/${baseVer + 300}.picadata'] = duringBackupB;
+      expect(await syncDownloadLive(tester), isTrue,
+          reason: '${Webdav.problem}');
+      registerSource();
+
+      // Must not jump to chapter 2 page 3, must not replace screen or throw.
+      expect(tester.takeException(), isNull);
+      expect(h.logic().autoScrolling, isTrue);
+      expect(h.logic().order, 1);
+      expect(h.logic().scrollController.offset, closeTo(offsetBefore, 5));
+      expect(readLiveHistoryRow('b4_scroll')!['ep'], 1,
+          reason: 'currently reading comic must stay protected in DB');
+
+      // Auto-scroll continues smoothly after sync.
+      await pumpRun(tester, 1000, step: 50);
+      expect(h.logic().scrollController.offset, greaterThan(offsetBefore + 100));
+
+      await h.close(tester);
+
+      // After exiting reader, newer progress from device B can merge in.
+      server.files['/${baseVer + 900}.picadata'] = afterExitBackupB;
+      expect(await syncDownloadLive(tester), isTrue,
+          reason: '${Webdav.problem}');
+      registerSource();
+      final rowAfter = readLiveHistoryRow('b4_scroll')!;
+      expect((rowAfter['ep'], rowAfter['page']), (2, 4));
+    });
+
+    testWidgets(
+        'bug: sync from a device using a different reading mode must not hijack active auto-scroll or replace the continuous screen',
+        (tester) async {
+      registerSource();
+      final baseVer = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      late List<int> pagedDeviceBackup;
+
+      // Device B uses default left-to-right mode ('1') and has a newer version.
+      await runOnB(tester, () async {
+        appdata.settings[9] = '1'; // left-to-right (default)
+        appdata.settings[92] = '0';
+        await appdata.writeData(false);
+        appdata.settings[45] = '';
+
+        final t1 = DateTime.now().add(const Duration(minutes: 5));
+        final hist = History(
+          HistoryType(_kSourceKey.hashCode),
+          t1,
+          'Other Comic',
+          '',
+          '',
+          1,
+          3,
+          'b4_other',
+          {1},
+          10,
+        )..finished = false;
+        await HistoryManager().addHistory(hist);
+        await HistoryManager().saveReadHistory(hist, false, t1);
+        final p = await Webdav.exclusive(() => exportDataToFile(
+              false,
+              '${cluster.workspace.path}/b4-diff-mode.picadata',
+              version: baseVer + 300,
+            ));
+        pagedDeviceBackup = File(p).readAsBytesSync();
+      });
+
+      // Device A uses continuous mode ('4') and is actively auto-scrolling.
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        appdata.settings[46] = baseVer.toString();
+        await appdata.writeData(false);
+      });
+
+      final comic = makeComic('b4_hijack', [3, 3], title: 'Hijack Check');
+      await h.open(tester, comic);
+      await startAutoScroll(tester);
+      await pumpRun(tester, 2000, step: 50);
+      expect(h.logic().autoScrolling, isTrue);
+      expect(h.logic().readingMethod, ReadingMethod.topToBottomContinuously);
+
+      // Sync arrives from device B while auto-scrolling is running.
+      server.files['/${baseVer + 300}.picadata'] = pagedDeviceBackup;
+      expect(await syncDownloadLive(tester), isTrue,
+          reason: '${Webdav.problem}');
+      registerSource();
+
+      // Advance auto-scroll to the end of the comic.
+      await scrollAutoToRest(tester, maxSeconds: 15);
+      await pumpRun(tester, 500, step: 50);
+
+      // The active continuous reading session must not be switched mid-session
+      // into left-to-right mode (which breaks isFinished/visibleImages and
+      // replaces the continuous view / kills AutoScrollBar on rebuild).
+      expect(h.logic().readingMethod, ReadingMethod.topToBottomContinuously,
+          reason:
+              'incoming sync must not mutate readingMethod under an active reader');
+      expect(h.logic().autoScrolling, isFalse,
+          reason:
+              'auto-scroll must still recognize end of comic and stop cleanly');
+      expect(h.logic().hasSeenEnd, isTrue,
+          reason: 'scrolling to bottom must still record hasSeenEnd');
+
+      await h.close(tester);
+    });
+  });
 }
 
 class _RealHttpOverrides extends HttpOverrides {}
