@@ -508,5 +508,35 @@ void main() {
       expect(existing.readAsBytesSync(), originalBytes,
           reason: 'failed comic export must preserve pre-existing zip bytes intact');
     });
+
+    test('baseline: exportDataToFile writes valid backup and leaves unrelated files untouched', () async {
+      final outDir = root.createTempSync('cat2-export-ok-');
+      addTearDown(() {
+        if (outDir.existsSync()) outDir.deleteSync(recursive: true);
+      });
+      final outPath = '${outDir.path}/backup.picadata';
+      final unrelated = File('${outDir.path}/other.part')..writeAsStringSync('KEEP');
+
+      await exportDataToFile(false, outPath);
+      expect(File(outPath).existsSync(), isTrue);
+      expect(unrelated.readAsStringSync(), 'KEEP');
+    });
+
+    test('exportDataToFile must not overwrite or delete a pre-existing <outPath>.part file', () async {
+      final outDir = root.createTempSync('cat2-export-part-');
+      addTearDown(() {
+        if (outDir.existsSync()) outDir.deleteSync(recursive: true);
+      });
+      final outPath = '${outDir.path}/backup.picadata';
+      final preExistingPart = File('$outPath.part')
+        ..writeAsBytesSync(utf8.encode('PRE-EXISTING-PART-DATA'));
+      final originalPartBytes = preExistingPart.readAsBytesSync();
+
+      await exportDataToFile(false, outPath);
+      expect(File(outPath).existsSync(), isTrue);
+      expect(preExistingPart.existsSync(), isTrue,
+          reason: 'exportDataToFile must use a unique staging filename instead of clobbering <outPath>.part');
+      expect(preExistingPart.readAsBytesSync(), originalPartBytes);
+    });
   });
 }
