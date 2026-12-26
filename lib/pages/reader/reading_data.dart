@@ -32,13 +32,13 @@ abstract class ReadingData {
   /// Used to create the reading history if there is none yet.
   HistoryMixin? historyModel;
 
-  late History? _history = HistoryManager().findSync(id);
+  History? _history;
 
-  History? get history => _history;
+  History? get history => _history ??= HistoryManager().findSync(id);
 
   /// Creates the history when [historyModel] is known.
   History? ensureHistory() {
-    if (_history == null && historyModel != null) {
+    if (history == null && historyModel != null) {
       HistoryManager().addHistory(
           History.fromModel(model: historyModel!, ep: 0, page: 0));
       _history = HistoryManager().findSync(id);
@@ -51,8 +51,10 @@ abstract class ReadingData {
   }
 
   Future<Res<List<String>>> loadEp(int ep) async {
-    if(downloaded && downloadedEps.isEmpty){
-      downloadedEps = (await DownloadManager().getComicOrNull(downloadId))!.downloadedEps;
+    if (downloaded && !checkEpDownloaded(ep)) {
+      downloadedEps =
+          (await DownloadManager().getComicOrNull(downloadId))?.downloadedEps ??
+              downloadedEps;
     }
     if (downloaded && checkEpDownloaded(ep)){
       int length;

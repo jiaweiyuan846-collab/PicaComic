@@ -2,11 +2,12 @@ part of pica_reader;
 
 extension PageControllerExtension on PageController{
   void animatedJumpToPage(int page){
-    final current = this.page?.round() ?? 0;
-    if((current - page).abs() > 1){
-      jumpToPage(page > current ? page - 1 : page + 1);
+    if (!hasClients) return;
+    if(((this.page ?? 0) - page).abs() > 1){
+      jumpToPage(page);
+    } else {
+      animateToPage(page, duration: const Duration(milliseconds: 300), curve: Curves.ease);
     }
-    animateToPage(page, duration: const Duration(milliseconds: 300), curve: Curves.ease);
   }
 
   void jumpByDeviceType(int page) {
@@ -21,7 +22,7 @@ extension PageControllerExtension on PageController{
 /// 章节和其中的页码均从1开始, [length]为该章节的页数
 typedef SeenPosition = ({int order, int page, int length, bool isLast});
 
-class ComicReadingPageLogic extends StateController {
+class ComicReadingPageLogic extends StateController with WidgetsBindingObserver {
   final hd = HdWindow();
   bool hdEnabled = false;
   bool hdClosed = false;
@@ -35,10 +36,24 @@ class ComicReadingPageLogic extends StateController {
 
   /// 阅读器已退出, 之后才完成的加载不再有任何作用
   void close() {
+    runningAutoPageTurning = false;
     closeHd();
     viewId++;
+    WidgetsBinding.instance.removeObserver(this);
     itemScrollListener.itemPositions.removeListener(_onPositionsChanged);
     chapters.close();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (runningAutoPageTurning) {
+        runningAutoPageTurning = false;
+        update();
+      }
+    }
   }
 
   void toggleHd() {
@@ -152,6 +167,7 @@ class ComicReadingPageLogic extends StateController {
     _index = firstImageOf(galleryPageOf(initialPage), initialPage);
     pageController = PageController(initialPage: galleryPageOf(_index));
     order <= 0 ? order = 1 : order;
+    WidgetsBinding.instance.addObserver(this);
     itemScrollListener.itemPositions.addListener(_onPositionsChanged);
   }
 
@@ -345,7 +361,7 @@ class ComicReadingPageLogic extends StateController {
 
   /// 整部漫画都在屏幕上, 无法滚动
   bool get _showsEverything =>
-      chapters.first.order == 1 &&
+      (!autoNextChapter || chapters.first.order == 1) &&
       scrollController.position.maxScrollExtent -
               scrollController.position.minScrollExtent <
           1;
@@ -384,16 +400,17 @@ class ComicReadingPageLogic extends StateController {
     } else {
       leaveGoal();
     }
-    if (autoNextChapter &&
-        chapters.last.order == chapters.count &&
+    final end = autoNextChapter ? chapters.last : chapters[order];
+    if (end != null &&
+        (!autoNextChapter || end.order == chapters.count) &&
         _isAtBottom &&
         _isLayoutSettled &&
-        _isImageLoaded(chapters.last, chapters.last.urls.length - 1) &&
+        _isImageLoaded(end, end.urls.length - 1) &&
         (_scrolled ||
             _showsEverything &&
                 images.every((e) => _isImageLoaded(e.$1, e.$2)))) {
       // 最后几页较短时, 最后一页不会到达屏幕顶部. 加载中的图片大小不确定
-      target = (chapters.last, chapters.last.urls.length - 1);
+      target = (end, end.urls.length - 1);
     }
     final (chapter, page) = target;
     final backwards = chapter.order < order ||
@@ -728,6 +745,7 @@ class ComicReadingPageLogic extends StateController {
 
   void jumpByDeviceType(int page){
     Future.microtask(() {
+      if (!pageController.hasClients) return;
       if(mouseScroll){
         pageController.jumpToPage(page);
       } else {
@@ -790,8 +808,19 @@ class ComicReadingPageLogic extends StateController {
   ///当前章节的长度
   int get length => urls.length;
 
+  Timer? _autoTurnTimer;
+  bool _runningAutoPageTurning = false;
+
   /// 是否处于自动翻页状态
-  bool runningAutoPageTurning = false;
+  bool get runningAutoPageTurning => _runningAutoPageTurning;
+
+  set runningAutoPageTurning(bool value) {
+    _runningAutoPageTurning = value;
+    if (!value) {
+      _autoTurnTimer?.cancel();
+      _autoTurnTimer = null;
+    }
+  }
 
   /// 是否没有更多内容
   bool get isFinished {
@@ -813,22 +842,30 @@ class ComicReadingPageLogic extends StateController {
   }
 
   /// 自动翻页
-  void autoPageTurning() async {
-    if (!runningAutoPageTurning) return;
+  void autoPageTurning() {
+    _autoTurnTimer?.cancel();
+    _autoTurnTimer = null;
+    if (!runningAutoPageTurning || hdClosed) return;
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      runningAutoPageTurning = false;
+      update();
+      return;
+    }
     if (isFinished) {
       runningAutoPageTurning = false;
       update();
       return;
     }
     int sec = int.parse(appdata.settings[33]);
-    for (int i = 0; i < sec * 10; i++) {
-      await Future.delayed(const Duration(milliseconds: 100));
-      if (!runningAutoPageTurning) {
-        return;
-      }
-    }
-    jumpToNextPage();
-    autoPageTurning();
+    _autoTurnTimer = Timer(Duration(seconds: sec), () {
+      _autoTurnTimer = null;
+      if (!runningAutoPageTurning || hdClosed) return;
+      jumpToNextPage();
+      autoPageTurning();
+    });
   }
 
   void refresh_() {

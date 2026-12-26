@@ -628,6 +628,50 @@ void main() {
     appdata.settings[33] = '5';
   });
 
+  testWidgets('auto page turning stops when hidden or paused, not inactive',
+      (tester) async {
+    appdata.settings[9] = '1';
+    appdata.settings[33] = '1';
+    final data = comic([4, 3]);
+    await open_(tester, data);
+    addTearDown(() => tester.binding
+        .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+
+    // Losing focus (inactive) keeps turning.
+    logic().runningAutoPageTurning = true;
+    logic().autoPageTurning();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    for (int i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(logic().runningAutoPageTurning, isTrue);
+    expect(position(), (1, 2));
+
+    // Hidden and paused stop turning and stay stopped after resuming.
+    for (final state in [AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      logic().runningAutoPageTurning = true;
+      logic().autoPageTurning();
+      tester.binding.handleAppLifecycleStateChanged(state);
+      expect(logic().runningAutoPageTurning, isFalse, reason: '$state');
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(position(), (1, 2), reason: '$state');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      for (int i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(logic().runningAutoPageTurning, isFalse, reason: 'after $state');
+      expect(position(), (1, 2), reason: 'after $state');
+    }
+
+    await close(tester);
+    expect((saved(data).ep, saved(data).page), (1, 2));
+    expect(saved(data).readEpisode, {1});
+    appdata.settings[33] = '5';
+  });
+
   testWidgets('without the setting the chapter ends with a button',
       (tester) async {
     appdata.settings[90] = '0';
