@@ -209,6 +209,56 @@ void main() {
     );
   }
 
+  void downloadComic(
+    String id, {
+    int pages = 12,
+    String? title,
+    String author = '',
+  }) {
+    final manager = DownloadManager();
+    final dir = Directory('${manager.path}/$id')..createSync(recursive: true);
+    File('${dir.path}/cover.jpg').writeAsBytesSync(kTinyPngBytes);
+    for (int i = 0; i < pages; i++) {
+      File('${dir.path}/$i.png').writeAsBytesSync(kTinyPngBytes);
+    }
+    final db = sqlite3.open('${manager.path}/download.db');
+    db.execute('insert or replace into download values (?,?,?,?,?,?,?)', [
+      '$_kSourceKey-$id',
+      title ?? 'Book $id',
+      author,
+      1,
+      id,
+      1,
+      jsonEncode({
+        'comicSize': 1.0,
+        'downloadedEps': [0],
+        'chapters': null,
+        'id': '$_kSourceKey-$id',
+        'name': title ?? 'Book $id',
+        'subTitle': author,
+        'tags': <String>[],
+        'sourceKey': _kSourceKey,
+        'sourceName': 'TogetherSource',
+        'cover': '',
+        'comicId': id,
+      }),
+    ]);
+    db.dispose();
+    manager.libraryChanged();
+  }
+
+  Future<bool> syncDownloadLive(WidgetTester tester) async {
+    final res = await tester.runAsync(() => HttpOverrides.runWithHttpOverrides(
+          () async {
+            appdata.settings[45] = server.config;
+            return Webdav.downloadData();
+          },
+          _RealHttpOverrides(),
+        ));
+    appdata.settings[45] = '';
+    return res ?? false;
+  }
+
   Future<void> pumpRun(WidgetTester tester, int ms, {int step = 50}) async {
     for (int i = 0; i < ms; i += step) {
       await tester.pump(Duration(milliseconds: step));
@@ -580,6 +630,144 @@ void main() {
           reason: 'device B must not treat an unfinished tall last page as 看过');
       expect(histB.finished, isFalse,
           reason: 'mergeBackup must propagate finished=0 onto a null-finished row');
+    });
+  });
+
+  // =========================================================================
+  // 3. Open next book from NextBookView: resume at synced page 8, keep prev
+  //    finished, and protect the newly opened book (not prev) on incoming sync
+  // =========================================================================
+  group('3. open next book from NextBookView with cross-device sync',
+      skip: zipMissing, () {
+    testWidgets(
+        'opens next book at page 8 from device B, keeps previous finished, and sync protects current book only',
+        (tester) async {
+      registerSource();
+
+      // 1) Device B reads book B to page 8 and uploads backup v1.
+      late List<int> laterBackupB;
+      await runOnB(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+
+        final histB = History(
+          HistoryType(_kSourceKey.hashCode),
+          DateTime.now(),
+          'Book B',
+          '',
+          '',
+          1,
+          8,
+          'b3_bookB',
+          {1},
+          12,
+        )..finished = false;
+        await HistoryManager().addHistory(histB);
+        await HistoryManager().saveReadHistory(histB, false);
+        await upload();
+
+        // Pre-build a later backup from device B (10 min ahead) WITHOUT auto-uploading it.
+        appdata.settings[45] = '';
+        final futureTime = DateTime.now().add(const Duration(minutes: 10));
+        histB.page = 11;
+        await HistoryManager().saveReadHistory(histB, false, futureTime);
+        final histAOnB = History(
+          HistoryType(_kSourceKey.hashCode),
+          futureTime,
+          'Book A',
+          '',
+          '',
+          1,
+          2,
+          'b3_bookA',
+          {1},
+          2,
+        )..finished = false;
+        await HistoryManager().addHistory(histAOnB);
+        await HistoryManager().saveReadHistory(histAOnB, false, futureTime);
+
+        final laterPath = await Webdav.exclusive(() => exportDataToFile(
+              false,
+              '${cluster.workspace.path}/b3-later.picadata',
+              version: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600,
+            ));
+        laterBackupB = File(laterPath).readAsBytesSync();
+      });
+
+      // 2) Device A downloads backup v1 -> learns book B is at page 8.
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        await download();
+        addFav('Shelf', 'b3_bookA', title: 'Book A');
+        addFav('Shelf', 'b3_bookB', title: 'Book B');
+        downloadComic('b3_bookB', pages: 12, title: 'Book B');
+      });
+      registerSource();
+
+      expect(HistoryManager().findSync('b3_bookB')!.page, 8);
+
+      // 3) Device A reads book A to end with auto-scroll -> NextBookView opens.
+      final bookA = makeComic('b3_bookA', [2, 2], title: 'Book A');
+      await h.open(tester, bookA);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('Book B'), findsOneWidget);
+      expect(find.textContaining('看到第8页'), findsWidgets);
+
+      // 4) Tap primary button "看下一本" to open book B from NextBookView.
+      await tester.tap(find.text('看下一本'));
+      await h.waitUntil(
+        tester,
+        () =>
+            StateController.findOrNull<ComicReadingPageLogic>()?.data.id ==
+                'b3_bookB' &&
+            h.logic().seen != null,
+        timeout: const Duration(seconds: 15),
+      );
+      await h.settle(tester);
+
+      expect(h.logic().data.id, 'b3_bookB');
+      expect(h.logic().index, 8, reason: 'next book must resume at page 8');
+      expect(h.logic().seen!.page, 8);
+
+      // Previous book A remains finished at (0, 0).
+      final rowABefore = readLiveHistoryRow('b3_bookA')!;
+      expect((rowABefore['ep'], rowABefore['page'], rowABefore['finished']),
+          (0, 0, 1));
+
+      // 5) While book B is live on screen, device B publishes its newer backup
+      //    and device A pulls sync live.
+      final laterVer = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600;
+      server.files['/$laterVer.picadata'] = laterBackupB;
+      expect(await syncDownloadLive(tester), isTrue,
+          reason: '${Webdav.problem}');
+      registerSource();
+      await h.settle(tester);
+
+      // Book B (currently reading) MUST be protected at page 8, not 11.
+      final rowBAfter = readLiveHistoryRow('b3_bookB')!;
+      expect(rowBAfter['page'], 8,
+          reason: 'currently open book B must stay protected at page 8');
+      expect(h.logic().index, 8);
+
+      // Previous book A is NO LONGER open, so device B's newer position (1, 2)
+      // merges in while keeping finished=1.
+      final rowAAfter = readLiveHistoryRow('b3_bookA')!;
+      expect((rowAAfter['ep'], rowAAfter['page']), (1, 2),
+          reason: 'previous book A should no longer be protected as reading');
+      expect(rowAAfter['finished'], 1,
+          reason: 'previous book A must remain finished');
+
+      await h.close(tester);
     });
   });
 }
