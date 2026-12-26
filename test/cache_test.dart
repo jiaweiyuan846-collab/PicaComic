@@ -77,4 +77,23 @@ void main() {
     expect(await cache.findCache('0'), isNull);
     expect(await cache.findCache('7'), isNotNull);
   });
+
+  test('clearing the cache does not cut off an image that is loading',
+      () async {
+    final cache = CacheManager()..setLimitSize(100);
+    await cache.writeCache('old', Uint8List(10));
+    final caching = await cache.openWrite('loading');
+    // More than what is kept in memory, so the start is already in the file.
+    await caching.writeBytes(Uint8List(1500 * 1024));
+    await cache.clear();
+    expect(await cache.findCache('old'), isNull);
+    // Another image can be saved to the same folder.
+    caching.file.parent.createSync(recursive: true);
+    await caching.writeBytes(Uint8List(100));
+    await caching.close();
+    final path = await cache.findCache('loading');
+    expect(File(path!).lengthSync(), 1500 * 1024 + 100);
+    await cache.clear();
+    expect(File(path).existsSync(), isFalse);
+  });
 }

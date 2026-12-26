@@ -199,7 +199,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       if (cancel) return;
       controller.close();
       await ComicSourceParser().parse(res.data!, source.filePath);
-      await File(source.filePath).writeAsString(res.data!);
+      File(source.filePath).replaceWithStringSync(res.data!);
     } catch (e) {
       if (cancel) return;
       showToast(message: e.toString());

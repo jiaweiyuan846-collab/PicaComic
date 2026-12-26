@@ -29,7 +29,7 @@ class ComicSourceParser {
         i++;
       }
     }
-    await file.writeAsString(js);
+    file.replaceWithStringSync(js);
     try{
       return await parse(js, file.path);
     } catch (e) {
