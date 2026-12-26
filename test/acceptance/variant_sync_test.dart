@@ -118,6 +118,65 @@ class _CoverTestDownloadItem extends DownloadingHtComic {
   }
 }
 
+final class _LockDeleteDirOverrides extends IOOverrides {
+  _LockDeleteDirOverrides(this.lockedDirPath);
+
+  final String lockedDirPath;
+
+  String _norm(String p) => p.replaceAll('\\', '/');
+
+  @override
+  Directory createDirectory(String path) {
+    final dir = super.createDirectory(path);
+    if (_norm(path) == _norm(lockedDirPath)) {
+      return _LockedDeleteDirectory(dir);
+    }
+    return dir;
+  }
+}
+
+class _LockedDeleteDirectory implements Directory {
+  _LockedDeleteDirectory(this._inner);
+
+  final Directory _inner;
+
+  @override
+  String get path => _inner.path;
+
+  @override
+  Uri get uri => _inner.uri;
+
+  @override
+  bool existsSync() => _inner.existsSync();
+
+  @override
+  void deleteSync({bool recursive = false}) {
+    throw FileSystemException('Directory is in use', path);
+  }
+
+  @override
+  void createSync({bool recursive = false}) =>
+      _inner.createSync(recursive: recursive);
+
+  @override
+  Directory renameSync(String newPath) => _inner.renameSync(newPath);
+
+  @override
+  List<FileSystemEntity> listSync(
+          {bool recursive = false, bool followLinks = true}) =>
+      _inner.listSync(recursive: recursive, followLinks: followLinks);
+
+  @override
+  Directory get parent => _inner.parent;
+
+  @override
+  Directory get absolute => _inner.absolute;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName}');
+}
+
 void main() {
   late Directory root;
   final manager = DownloadManager();
@@ -603,6 +662,97 @@ void main() {
       expect(manager.isExists('delFail'), isTrue);
       expect(Directory('${libDir.path}/delFail').existsSync(), isTrue,
           reason: 'failed delete must immediately restore comic directory from .pica-del-*');
+    });
+
+    test('baseline: importBackup restores original comic_source when late DB commit fails', () async {
+      final srcDir = Directory('${App.dataPath}/comic_source');
+      if (srcDir.existsSync()) srcDir.deleteSync(recursive: true);
+      srcDir.createSync(recursive: true);
+
+      // Prepare backup with an imported source and a history row.
+      File('${srcDir.path}/imported.data').writeAsStringSync('{"token":"from-backup"}');
+      HistoryManager().clearHistory();
+      await HistoryManager().addHistory(makeHistory('import-rollback-target'));
+      final backupFile = '${libDir.path}/rollback-src.picadata';
+      await exportDataToFile(false, backupFile);
+
+      // Replace local state with precious original login data and clear history.
+      File('${srcDir.path}/imported.data').deleteSync();
+      File('${srcDir.path}/picacg.data').writeAsStringSync('{"account":["me","secret"]}');
+      HistoryManager().clearHistory();
+
+      // Force history commit to fail during import.
+      final hdb = sqlite3.open('${App.dataPath}/history.db');
+      hdb.execute('''
+        CREATE TRIGGER fail_hist_ins BEFORE INSERT ON history
+        BEGIN SELECT RAISE(ABORT, 'simulated history commit failure'); END;
+      ''');
+      hdb.dispose();
+      addTearDown(() {
+        final db = sqlite3.open('${App.dataPath}/history.db');
+        db.execute('DROP TRIGGER IF EXISTS fail_hist_ins;');
+        db.dispose();
+      });
+
+      await expectLater(
+        importBackup(backupFile, manual: true),
+        throwsA(anything),
+      );
+      expect(File('${srcDir.path}/picacg.data').existsSync(), isTrue);
+      expect(File('${srcDir.path}/picacg.data').readAsStringSync(),
+          '{"account":["me","secret"]}');
+    });
+
+    test('importBackup must not delete staged old_sources backup when undoSources fails', () async {
+      final srcDir = Directory('${App.dataPath}/comic_source');
+      if (srcDir.existsSync()) srcDir.deleteSync(recursive: true);
+      srcDir.createSync(recursive: true);
+
+      // Prepare backup with an imported source and a history row.
+      File('${srcDir.path}/imported.data').writeAsStringSync('{"token":"from-backup"}');
+      HistoryManager().clearHistory();
+      await HistoryManager().addHistory(makeHistory('import-rollback-locked'));
+      final backupFile = '${libDir.path}/rollback-locked.picadata';
+      await exportDataToFile(false, backupFile);
+
+      // Local precious login file before import.
+      File('${srcDir.path}/imported.data').deleteSync();
+      File('${srcDir.path}/picacg.data').writeAsStringSync('{"account":["me","secret"]}');
+      HistoryManager().clearHistory();
+
+      // Force history commit to fail during import.
+      final hdb = sqlite3.open('${App.dataPath}/history.db');
+      hdb.execute('''
+        CREATE TRIGGER fail_hist_ins2 BEFORE INSERT ON history
+        BEGIN SELECT RAISE(ABORT, 'simulated history commit failure'); END;
+      ''');
+      hdb.dispose();
+      addTearDown(() {
+        final db = sqlite3.open('${App.dataPath}/history.db');
+        db.execute('DROP TRIGGER IF EXISTS fail_hist_ins2;');
+        db.dispose();
+      });
+
+      // Simulate comic_source directory being busy when undoSources tries to delete it.
+      await IOOverrides.runWithIOOverrides(
+        () async {
+          await expectLater(
+            importBackup(backupFile, manual: true),
+            throwsA(anything),
+          );
+        },
+        _LockDeleteDirOverrides(srcDir.path),
+      );
+
+      // Original login file must still exist either in live comic_source or
+      // preserved inside staging, never permanently destroyed by finally.
+      final surviving = Directory(App.dataPath)
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('picacg.data'))
+          .toList();
+      expect(surviving, isNotEmpty,
+          reason: 'finally must not delete staging/old_sources when undoSources failed to restore it');
     });
   });
 }
