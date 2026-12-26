@@ -557,6 +557,29 @@ void exportDataSetting(BuildContext context) {
           ));
 }
 
+/// Whether to import a backup without the comics [names], which are not whole.
+Future<bool> _askToSkipComics(List<String> names) async =>
+    await showDialog<bool>(
+        context: App.globalContext!,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+              title: Text("备份里有不完整的漫画".tl),
+              content: SingleChildScrollView(
+                child: Text("${"这些漫画缺页或有坏图".tl}:\n"
+                    "${IncompleteLibrary.list(names, "\n")}\n\n"
+                    "${"要跳过这几本, 导入其余的吗? 本机已有的会保留".tl}"),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text("取消".tl)),
+                TextButton(
+                    onPressed: () => Navigator.of(context).pop(true),
+                    child: Text("跳过并导入".tl)),
+              ],
+            )) ??
+    false;
+
 void importDataSetting(BuildContext context) {
   showDialog(
       context: context,
@@ -571,7 +594,7 @@ void importDataSetting(BuildContext context) {
                   onPressed: () {
                     App.globalBack();
                     var dialog = showLoadingDialog(context, allowCancel: false);
-                    importData().then((v) {
+                    importData(null, false, _askToSkipComics).then((v) {
                       dialog.close();
                       final title = v ? "成功导入".tl : "导入失败".tl;
                       if (importMessage case final message?) {

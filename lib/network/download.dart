@@ -52,6 +52,20 @@ class UnusableLibrary implements Exception {
   String toString() => message;
 }
 
+/// Only some comics of a backup are not complete, the others can be restored.
+class IncompleteLibrary extends UnusableLibrary {
+  /// The names of these comics by their id.
+  final Map<String, String> comics;
+
+  const IncompleteLibrary(super.message, this.comics);
+
+  /// The first few of [names], and how many there are if that is not all.
+  static String list(Iterable<String> names, String separator) => [
+        ...names.take(5),
+        if (names.length > 5) "等 @n 本".tlParams({"n": "${names.length}"})
+      ].join(separator);
+}
+
 class DownloadManager with _DownloadDb implements Listenable {
   static DownloadManager? cache;
 
@@ -269,7 +283,8 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   /// Open the unpacked library in [staged] like [init] does, and check that
-  /// every finished comic can be read. Throws an [UnusableLibrary] if not.
+  /// every finished comic can be read. Throws an [UnusableLibrary] if not, or
+  /// an [IncompleteLibrary] if that is only because some have missing pages.
   ///
   /// Libraries of old versions without a database get one here.
   /// Returns false if there are no finished comics.
@@ -333,20 +348,24 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
       final (missing, unclear) =
           await Isolate.run(() => _findMissingInLibrary(specs));
-      if (missing != null) {
-        throw UnusableLibrary(
-            "${"备份中的漫画缺少图片".tl}: ${missing.$1} (${missing.$2})");
-      }
       final watch = Stopwatch()..start();
-      for (final (comicName, label, filePath) in unclear) {
+      for (final (comic, label, filePath) in unclear) {
+        if (missing.containsKey(comic)) continue;
         if (!await canDecode(await File(filePath).readAsBytes())) {
-          throw UnusableLibrary(
-              "${"备份中的漫画缺少图片".tl}: $comicName ($label)");
+          missing[comic] = label;
         }
         if (watch.elapsedMilliseconds > 6) {
           await Future.delayed(Duration.zero);
           watch.reset();
         }
+      }
+      if (missing.isNotEmpty) {
+        final comics = missing.keys.toList()..sort();
+        throw IncompleteLibrary(
+            "${"备份中的漫画缺少图片".tl}: ${IncompleteLibrary.list([
+              for (final i in comics) "${specs[i].$1} (${missing[i]})"
+            ], ", ")}",
+            {for (final i in comics) rows[i]["id"]: specs[i].$1});
       }
       return rows.isNotEmpty;
     } finally {
@@ -355,15 +374,16 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   /// Checks every comic's folders and page images in one isolate pass.
-  /// Returns the first missing or truncated page, or any images whose
-  /// completeness can only be confirmed by [canDecode] on the main isolate.
-  static ((String, String)?, List<(String, String, String)>)
+  /// Returns the first missing or truncated page of each comic, by its index
+  /// in [specs], and all images whose completeness can only be confirmed by
+  /// [canDecode] on the main isolate.
+  static (Map<int, String>, List<(int, String, String)>)
       _findMissingInLibrary(List<(String, String, List<int>?, int)> specs) {
-    final unclear = <(String, String, String)>[];
-    for (final (comicName, comicPath, chapters, epCount) in specs) {
-      if (!Directory(comicPath).existsSync()) {
-        return ((comicName, comicPath.split("/").last), const []);
-      }
+    final missing = <int, String>{};
+    final unclear = <(int, String, String)>[];
+    String? check(int comic) {
+      final (_, comicPath, chapters, epCount) = specs[comic];
+      if (!Directory(comicPath).existsSync()) return comicPath.split("/").last;
       var checked = 0;
       for (final chapter in chapters ?? const [-1]) {
         final name = chapters == null ? "" : "${chapter + 1}/";
@@ -371,38 +391,68 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (!directory.existsSync()) {
           // Old versions also counted blank names as chapters.
           if (chapter >= epCount) continue;
-          return ((comicName, name), const []);
+          return name;
         }
         // Numbered without gaps, starting with 0.
         final pages = pageFiles(directory);
         for (int i = 0; i == 0 || i < pages.length; i++) {
           final file = pages[i];
-          if (file == null || file.lengthSync() == 0) {
-            return ((comicName, "$name${i + 1}"), const []);
-          }
+          if (file == null || file.lengthSync() == 0) return "$name${i + 1}";
           final whole = isWholeImage(file.readAsBytesSync());
-          if (whole == false) {
-            return ((comicName, "$name${i + 1}"), const []);
-          }
+          if (whole == false) return "$name${i + 1}";
           if (whole == null) {
-            unclear.add((comicName, "$name${i + 1}", file.path));
+            unclear.add((comic, "$name${i + 1}", file.path));
           }
         }
         checked++;
       }
-      if (checked == 0) {
-        return ((comicName, comicPath.split("/").last), const []);
-      }
+      return checked == 0 ? comicPath.split("/").last : null;
     }
-    return (null, unclear);
+
+    for (int i = 0; i < specs.length; i++) {
+      if (check(i) case final label?) missing[i] = label;
+    }
+    return (missing, unclear);
   }
 
-  /// Replace the library with a checked backup in [staged].
+  /// Remove [ids] from the unpacked library in [staged]. Returns whether other
+  /// comics are left.
+  static bool removeFromBackup(Directory staged, Iterable<String> ids) {
+    final db = sqlite3.open("${staged.path}/download.db");
+    try {
+      final folders = <String>{};
+      for (final id in ids) {
+        for (final row
+            in db.select("SELECT directory FROM download WHERE id = ?", [id])) {
+          folders.add(sanitizeFileName(row["directory"]));
+        }
+        db.execute("DELETE FROM download WHERE id = ?", [id]);
+        db.execute("DELETE FROM download_series WHERE id = ?", [id]);
+      }
+      final left = db.select("SELECT directory FROM download");
+      final used = {
+        for (final row in left)
+          sanitizeFileName(row["directory"]).toLowerCase()
+      };
+      for (final folder in folders) {
+        final directory = Directory("${staged.path}/$folder");
+        if (!used.contains(folder.toLowerCase()) && directory.existsSync()) {
+          directory.deleteSync(recursive: true);
+        }
+      }
+      return left.isNotEmpty;
+    } finally {
+      db.dispose();
+    }
+  }
+
+  /// Replace the library with a checked backup in [staged]. The comics [keep]
+  /// stay if they are in the current library, they must not be in the backup.
   ///
   /// Nothing is deleted before the returned function is called with true.
   /// Calling it with false puts everything back.
-  Future<Future<void> Function(bool success)> replaceLibrary(
-      Directory staged) async {
+  Future<Future<void> Function(bool success)> replaceLibrary(Directory staged,
+      {Iterable<String> keep = const []}) async {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final root = path!;
     if (overlapsAppData(root)) {
@@ -415,12 +465,16 @@ class DownloadManager with _DownloadDb implements Listenable {
     final previous = Directory("$root/.pica-old-$id");
     final moved = <String>[];
     final added = <String>[];
+    final kept = <(String, String)>[]; // old and new folder
     final owned = <String>{"download.db", "newDownload.json", ".nomedia"};
     var closed = false;
 
     Future<void> undo() async {
       try {
         if (closed) dispose();
+        for (final (from, to) in kept) {
+          moveItem("$root/$to", "${previous.path}/$from");
+        }
         for (final name in {...added, ...moved}) {
           moveItem("$root/$name", "${incoming.path}/$name");
         }
@@ -462,6 +516,14 @@ class DownloadManager with _DownloadDb implements Listenable {
         }
       }
       final names = [for (final item in incoming.listSync()) item.name];
+      final comics = [
+        for (final id in keep)
+          ..._db!.select("SELECT * FROM download WHERE id = ?", [id])
+      ];
+      final series = seriesNames;
+      final hdPages = comics.isEmpty
+          ? const <Row>[]
+          : _db!.select("SELECT digest FROM hd_page").toList();
       previous.createSync();
       closed = true;
       dispose();
@@ -469,8 +531,47 @@ class DownloadManager with _DownloadDb implements Listenable {
       for (final name in {...owned, ...names}) {
         if (moveItem("$root/$name", "${previous.path}/$name")) moved.add(name);
       }
+      // The backup can use the folder of a comic that is kept for another one.
+      final folders = <String, String>{};
+      for (final row in comics) {
+        final from = sanitizeFileName(row["directory"]);
+        folders[from] ??= findFreeName([root, incoming.path], from);
+      }
+      if (comics.isNotEmpty) {
+        final db = sqlite3.open("${incoming.path}/download.db");
+        try {
+          db.execute("BEGIN");
+          for (final row in comics) {
+            db.execute("INSERT INTO download VALUES (?,?,?,?,?,?,?)", [
+              row["id"],
+              row["title"],
+              row["subtitle"],
+              row["time"],
+              folders[sanitizeFileName(row["directory"])],
+              row["size"],
+              row["json"],
+            ]);
+            if (series[row["id"]] case final name?) {
+              db.execute("INSERT INTO download_series VALUES (?,?)",
+                  [row["id"], name]);
+            }
+          }
+          for (final page in hdPages) {
+            db.execute("INSERT OR IGNORE INTO hd_page VALUES (?)",
+                [page["digest"]]);
+          }
+          db.execute("COMMIT");
+        } finally {
+          db.dispose();
+        }
+      }
       for (final name in names) {
         if (moveItem("${incoming.path}/$name", "$root/$name")) added.add(name);
+      }
+      for (final MapEntry(key: from, value: to) in folders.entries) {
+        if (moveItem("${previous.path}/$from", "$root/$to")) {
+          kept.add((from, to));
+        }
       }
       await init();
       _db!.select("SELECT id FROM download LIMIT 1");
@@ -667,8 +768,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     await _saveInfo(flush: true);
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
-      //清除已完成的任务, 开始下一个任务
-      downloading.first.start();
+      //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停
+      if (isDownloading) downloading.first.start();
     } else {
       //标记状态为未在下载
       isDownloading = false;
@@ -698,15 +799,11 @@ class DownloadManager with _DownloadDb implements Listenable {
     isDownloading = true;
   }
 
-  ///取消指定的下载
+  ///取消指定的下载. 取消第一个时开始下一个, 已暂停的队列保持暂停
   void cancel(String id) {
-    var index = 0;
-    for (var i in downloading) {
-      if (i.id == id) break;
-      index++;
-    }
-
-    if (index == 0) {
+    var startNext = false;
+    if (downloading.firstOrNull?.id == id) {
+      startNext = isDownloading || _error;
       _error = false;
       downloading.first.stop();
       downloading.removeFirst();
@@ -719,7 +816,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (downloading.isEmpty) {
       isDownloading = false;
       notifications.endProgress();
-    } else {
+    } else if (startNext) {
+      isDownloading = true;
       downloading.first.start();
     }
     _saveInfo(flush: true);

@@ -160,7 +160,9 @@ class EhDownloadingItem extends DownloadingItem{
 
   _IsolateDownloader? _downloader;
 
-  bool _stop = false;
+  /// Changes with every start, pause and stop, so that an earlier start which
+  /// still waits for something does not go on.
+  int _run = 0;
 
   String? _downloadLink;
 
@@ -176,26 +178,28 @@ class EhDownloadingItem extends DownloadingItem{
     if(downloadType == 0){
       return super.start();
     } else {
+      final run = ++_run;
+      // Never two at the same time, they would write to the same file.
+      final previous = _downloader?..stop();
       await onStart();
-      _stop = false;
+      await previous?.exited;
       // Paused while the pages were unpacked, wait for that to end.
-      final unpacked = await _downloader?.unpacking ?? false;
-      if (_stop) return;
+      final unpacked = await previous?.unpacking ?? false;
+      if (run != _run) return;
       if (unpacked) {
         finish();
         return;
       }
       try{
         await downloadCover();
+        if (run != _run) return;
         if(gallery.auth?["archiveDownload"] == null){
           throw "No archive download link";
         }
         if(_downloadLink == null) {
           var res = await EhNetwork().getArchiveDownloadLink(
               gallery.auth!["archiveDownload"]!, downloadType);
-          if (_stop) {
-            return;
-          }
+          if (run != _run) return;
           if (res.error) {
             throw res.errorMessage!;
           }
@@ -219,6 +223,7 @@ class EhDownloadingItem extends DownloadingItem{
         _downloader!.start();
       }
       catch(e, s){
+        if (run != _run) return;
         log("$e\n$s", "Download", LogLevel.error);
         onError?.call();
         return;
@@ -235,7 +240,7 @@ class EhDownloadingItem extends DownloadingItem{
     if(downloadType == 0){
       return super.pause();
     } else {
-      _stop = true;
+      _run++;
       _downloader?.pause();
     }
   }
@@ -245,7 +250,7 @@ class EhDownloadingItem extends DownloadingItem{
     if(downloadType == 0){
       return super.stop();
     } else {
-      _stop = true;
+      _run++;
       _downloader?.stop();
       // It still saves its progress and has the archive open.
       await _downloader?.exited;
@@ -395,10 +400,12 @@ class _IsolateDownloader{
 
   void start() async{
     port = ReceivePort();
+    final proxy = await getProxy();
+    if (_stopped) return;
     final exit = ReceivePort();
     exited = exit.first;
     final spawned = await Isolate.spawn<_DownloadData>(run, _DownloadData(
-        port.sendPort, url, savePath, await getProxy()),
+        port.sendPort, url, savePath, proxy),
         onExit: exit.sendPort);
     if (_stopped) {
       spawned.kill(priority: Isolate.immediate);

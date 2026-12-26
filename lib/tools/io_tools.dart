@@ -656,7 +656,11 @@ String? importMessage;
 ///
 /// Without [filePath] everything including the downloads is replaced.
 /// [restore] applies the settings even if they are not newer.
-Future<bool> importData([String? filePath, bool restore = false]) async {
+/// [onIncomplete] see [importBackup].
+Future<bool> importData(
+    [String? filePath,
+    bool restore = false,
+    Future<bool> Function(List<String> names)? onIncomplete]) async {
   importMessage = null;
   final notices = <String>{};
   final manual = filePath == null;
@@ -681,7 +685,10 @@ Future<bool> importData([String? filePath, bool restore = false]) async {
   try {
     if (manual) {
       await Webdav.exclusive(
-          () => importBackup(file, manual: true, onNotice: notices.add));
+          () => importBackup(file,
+              manual: true,
+              onIncomplete: onIncomplete,
+              onNotice: notices.add));
     } else {
       await importBackup(file, restore: restore, onNotice: notices.add);
     }
@@ -710,11 +717,15 @@ Future<bool> importData([String? filePath, bool restore = false]) async {
 /// * [keepSettings]: only merge favorites, history and tags.
 /// * [manual]: replace all settings and, if there are any, the downloads.
 ///   Throws an [UnusableLibrary] if those are not complete.
+/// * [onIncomplete]: gets the names of the comics that are not complete, and
+///   returns whether to import everything else. Those that this device already
+///   has are kept. Without it nothing is imported.
 /// * [onNotice]: gets what the user should know about a successful import.
 Future<Map<String, dynamic>> importBackup(String file,
     {bool restore = false,
     bool keepSettings = false,
     bool manual = false,
+    Future<bool> Function(List<String> names)? onIncomplete,
     void Function(String)? onNotice}) async {
   final path = App.dataPath;
   // Only used here. The library is never allowed inside the data directory.
@@ -778,9 +789,22 @@ Future<Map<String, dynamic>> importBackup(String file,
     }
 
     var useLibrary = manual && library.existsSync();
-    if (useLibrary && !await DownloadManager.checkLibrary(library)) {
-      useLibrary = false;
-      onNotice?.call("备份中没有已下载的漫画, 已保留当前的下载内容".tl);
+    var skipped = const <String>[];
+    if (useLibrary) {
+      try {
+        if (!await DownloadManager.checkLibrary(library)) {
+          useLibrary = false;
+          onNotice?.call("备份中没有已下载的漫画, 已保留当前的下载内容".tl);
+        }
+      } on IncompleteLibrary catch (e) {
+        final names = e.comics.values.toList();
+        if (onIncomplete == null || !await onIncomplete(names)) rethrow;
+        skipped = e.comics.keys.toList();
+        // Nothing to replace the downloads with if there is no other comic.
+        useLibrary = DownloadManager.removeFromBackup(library, skipped);
+        onNotice?.call(
+            "已跳过 @n 本不完整的漫画".tlParams({"n": "${skipped.length}"}));
+      }
     }
     if (unreadable > 0) {
       Log.warning("importData", "Skipped $unreadable history entries");
@@ -791,7 +815,7 @@ Future<Map<String, dynamic>> importBackup(String file,
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
     if (useLibrary) {
-      finishLibrary = await DownloadManager().replaceLibrary(library);
+      finishLibrary = await DownloadManager().replaceLibrary(library, keep: skipped);
     }
     final (sourcesChanged, revertSources) = _importSources(
         Directory('$staging/comic_source'), staging, useSettings);
