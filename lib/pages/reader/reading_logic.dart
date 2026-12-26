@@ -332,11 +332,16 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     final shown = _isShown(chapter, index - 1);
     final SeenPosition position;
     if (shown) {
+      final end = (order: order, page: index, length: length, isLast: true);
       position = (
         order: order,
         page: index,
         length: length,
-        isLast: isLastPage && _isShown(chapter, length - 1)
+        // 看完后在很长的最后一页中往回滑动, 仍然是看完
+        isLast: seen == end ||
+            isLastPage &&
+                _isShown(chapter, length - 1) &&
+                _isEndVisible(chapter)
       );
     } else if (passed.isNotEmpty) {
       final nearest = passed
@@ -532,6 +537,15 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _scrolled = true;
     _onPositionsChanged();
   }
+
+  /// 从上至下(连续)方式中最后一页可以比屏幕高, 只看到它的上半截不算看完
+  bool _isEndVisible(ReaderChapter chapter) =>
+      readingMethod != ReadingMethod.topToBottomContinuously ||
+      _isAtBottom ||
+      itemScrollListener.itemPositions.value.any((e) =>
+          e.index == chapter.end - 1 &&
+          (e.itemTrailingEdge <= 1 ||
+              e.itemTrailingEdge - e.itemLeadingEdge <= 1));
 
   bool get _isAtBottom {
     if (!scrollController.hasClients) return false;
