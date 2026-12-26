@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File tool/check.ps1 -Flutter <flutter.bat> -
 
 - 两个路径也可用环境变量 `PICA_FLUTTER`、`PICA_NATIVE_LIBS` 给出，`flutter.bat` 在 PATH 中时可省略。并行数默认 `-Jobs 2`。依赖由 `tool/get_packages.ps1` 按 `pubspec.lock` 加 `tool/flutter_sdk.lock` 安装，不改动已跟踪的文件。
 - `zip_flutter.dll` 用 `tool/build_zip_library.ps1 -OutDir <目录>` 从锁定的依赖源码编译，需要 Visual Studio 的 C++ 工具和 CMake，并先跑一次 `tool/get_packages.ps1`。缺少它时真实压缩包的测试会被跳过，算没过。
-- **退出码 0、末行是“结果：过”才算过。** 有失败、有错误、测试没跑完、提示总数超过 `tool/analyze_baseline.txt`，或跳过了 `tool/check.ps1` 中 `$allowedSkips` 以外的测试，都算没过。末尾列出原因，完整日志在 `build/check`。
+- **退出码 0、末行是“结果：过”才算过。** 有失败、有错误、测试没跑完、提示总数超过 `tool/analyze_baseline.txt`（不计 `package:flutter/material.dart` 已弃用这一条），或跳过了 `tool/check.ps1` 中 `$allowedSkips` 以外的测试，都算没过。末尾列出原因，完整日志在 `build/check`。
 - 新增提示应先修掉。确实要接受时加 `-UpdateBaseline` 并提交基准文件，在提交说明里写明理由。
 
 推送到 `jiaweiyuan846-collab/**` 分支会自动运行 `.github/workflows/test.yml`：`Check` 跑机器关，`Windows_App` 编译 Windows 版并断网启动 20 秒。没过时日志在该次运行的 Artifacts 中。

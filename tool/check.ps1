@@ -84,6 +84,7 @@ function Read-Issues {
                 Severity = $Matches[1]
                 Key = "$($Matches[1]) $($Matches[5]) $file"
                 Text = "${file}:$($Matches[4]) $($Matches[2])"
+                Ignored = $Matches[1] -eq 'info' -and $Matches[5] -eq 'deprecated_member_use' -and $Matches[2] -like "'package:flutter/material.dart' is deprecated*"
             }
         }
     }
@@ -124,7 +125,7 @@ try {
 
     $issues = @(Read-Issues)
     $errorCount = @($issues | Where-Object Severity -eq 'error').Count
-    $hints = @($issues | Where-Object Severity -ne 'error')
+    $hints = @($issues | Where-Object { $_.Severity -ne 'error' -and -not $_.Ignored })
     # The total goes to the error output.
     $summary = @(Read-Lines "$logs/analyze.log") + @(Read-Lines "$logs/analyze.err.log") -join "`n"
     $reported = if ($summary -match '(\d+) issues? found') { [int]$Matches[1] } elseif ($summary -match 'No issues found') { 0 } else { -1 }

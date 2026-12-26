@@ -447,6 +447,10 @@ class HistoryManager {
   ///退出阅读器时调用此函数, 修改阅读位置
   Future<void> saveReadHistory(History history,
       [bool updateMePage = true, DateTime? time]) async {
+    final latest = findSync(history.target);
+    if (latest != null) {
+      history.readEpisode = {...latest.readEpisode, ...history.readEpisode};
+    }
     _db.execute("""
         update history
         set time = ${(time ?? DateTime.now()).millisecondsSinceEpoch}, ep = ?, page = ?, readEpisode = ?, max_page = ?

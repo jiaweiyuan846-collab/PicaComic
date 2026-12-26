@@ -181,6 +181,7 @@ class ComicReadingPage extends StatelessWidget {
     history.ep = ep;
     history.page = seen.page;
     history.maxPage = seen.length;
+    history.readEpisode.add(ep);
     if (seen.order == readingData.eps!.length && seen.isLast) {
       history.ep = 0;
       history.page = 0;
@@ -226,6 +227,7 @@ class ComicReadingPage extends StatelessWidget {
       }
     }
     history!.maxPage = seen.length;
+    history!.readEpisode.add(seen.order);
     HistoryManager().saveReadHistory(history!, updateMePage);
   }
 
@@ -276,8 +278,11 @@ class ComicReadingPage extends StatelessWidget {
       ComicImage.clear();
       StateController.remove<ComicReadingPageLogic>();
       // 更新本地收藏
-      final (current, _) = readingData.resolve(logic.seen?.order ?? logic.order);
-      LocalFavoritesManager().onReadEnd(current.favoriteId, current.favoriteType);
+      if (logic.seen case final seen?) {
+        final (current, _) = readingData.resolve(seen.order);
+        LocalFavoritesManager()
+            .onReadEnd(current.favoriteId, current.favoriteType);
+      }
       // 保存历史记录
       _updateHistory(logic, true);
       // 退出全屏
