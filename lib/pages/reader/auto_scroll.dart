@@ -103,8 +103,6 @@ class _AutoScrollBarState extends State<AutoScrollBar>
 
   bool _hidden = false;
 
-  bool _collapsed = false;
-
   /// 手指或鼠标在小条上, 此时不收起
   bool _pressed = false, _hovered = false;
 
@@ -155,11 +153,11 @@ class _AutoScrollBarState extends State<AutoScrollBar>
         logic._barIdleTime >= _kAutoScrollBarTimeout;
     if (status != _status ||
         logic.tools != _hidden ||
-        collapsed != _collapsed) {
+        collapsed != logic._barCollapsed) {
       setState(() {
         _status = status;
         _hidden = logic.tools;
-        _collapsed = logic._barCollapsed = collapsed;
+        logic._barCollapsed = collapsed;
       });
     }
   }
@@ -191,6 +189,7 @@ class _AutoScrollBarState extends State<AutoScrollBar>
     // 须始终为[Positioned], 否则阅读器的[Stack]会随它缩小
     if (_hidden) return const Positioned(left: 0, child: SizedBox());
     final colors = Theme.of(context).colorScheme;
+    final collapsed = logic._barCollapsed;
     return Positioned(
       right: 12 + MediaQuery.of(context).padding.right,
       bottom: 12 + MediaQuery.of(context).padding.bottom,
@@ -214,7 +213,7 @@ class _AutoScrollBarState extends State<AutoScrollBar>
               mainAxisSize: MainAxisSize.min,
               children: [
                 _Fold(
-                  open: _status == ComicImageStatus.loaded && !_collapsed,
+                  open: _status == ComicImageStatus.loaded && !collapsed,
                   child: IconButton(
                     tooltip: "调慢".tl,
                     icon: const Icon(Icons.remove),
@@ -224,7 +223,7 @@ class _AutoScrollBarState extends State<AutoScrollBar>
                   ),
                 ),
                 _Fold(
-                  open: !_collapsed,
+                  open: !collapsed,
                   child: AnimatedPadding(
                     duration: _Fold.duration,
                     curve: Curves.easeInOut,
@@ -241,7 +240,7 @@ class _AutoScrollBarState extends State<AutoScrollBar>
                   ),
                 ),
                 _Fold(
-                  open: _status == ComicImageStatus.loaded && !_collapsed,
+                  open: _status == ComicImageStatus.loaded && !collapsed,
                   child: IconButton(
                     tooltip: "调快".tl,
                     icon: const Icon(Icons.add),

@@ -127,6 +127,74 @@ void main() {
     h.expectDb(d, ep: 1, page: 3, maxPage: 3, readEpisode: {1});
   });
 
+  testWidgets('the chapter button is away while scrolling, back once it stops',
+      (tester) async {
+    appdata.settings[90] = '0';
+    final button = find.byIcon(Icons.arrow_forward_ios).hitTestable();
+    final d = h.createComic([3, 3]);
+    FakeImage.hold('${d.id}/1/3');
+    await h.open(tester, d);
+    await h.scroll(tester, 5000);
+    await h.settle(tester);
+    expect(button, findsOneWidget);
+
+    // Pulling up must not change the chapter either, with nothing to see.
+    await start(tester);
+    await h.settle(tester);
+    expect(button, findsNothing);
+    await tester.timedDragFrom(const Offset(250, 600), const Offset(0, -300),
+        const Duration(milliseconds: 300));
+    await h.settle(tester);
+    expect(h.logic().order, 1);
+    expect(h.logic().autoScrolling, isTrue);
+
+    // Stopped by hand.
+    await tester.tap(find.byTooltip('停止自动滚动'));
+    await h.settle(tester);
+    expect(button, findsOneWidget);
+
+    // Stopped by the end of the chapter.
+    FakeImage.releaseAll();
+    await h.settle(tester);
+    await h.scroll(tester, -600);
+    await start(tester);
+    await runUntilStill(tester);
+    expect(h.logic().autoScrolling, isFalse);
+    await tester.tap(button);
+    await h.settle(tester);
+    expect(h.logic().order, 2);
+    await h.close(tester);
+  });
+
+  for (final setting in ['0', '1']) {
+    testWidgets('the screen stays on while reading by itself, setting $setting',
+        (tester) async {
+      appdata.settings[14] = setting;
+      addTearDown(() => appdata.settings[14] = '1');
+      final d = h.createComic([10]);
+      await h.open(tester, d);
+      final logic = h.logic();
+      final before = setting == '1';
+      expect(logic.keepScreenOn, before);
+
+      await start(tester);
+      expect(logic.keepScreenOn, isTrue);
+      await tester.tap(find.byTooltip('停止自动滚动'));
+      expect(logic.keepScreenOn, before);
+
+      await start(tester);
+      logic.runningAutoPageTurning = true;
+      expect(logic.autoScrolling, isFalse);
+      expect(logic.keepScreenOn, isTrue);
+      logic.stopAutoReading();
+      expect(logic.keepScreenOn, before);
+
+      await start(tester);
+      await h.close(tester);
+      expect(logic.keepScreenOn, before);
+    });
+  }
+
   testWidgets('stays off after the background, inactive does not stop it',
       (tester) async {
     final d = h.createComic([10]);

@@ -238,8 +238,8 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               trailing: Switch(
                 value: keepScreenOn,
                 onChanged: (b) {
-                  b ? setKeepScreenOn() : cancelKeepScreenOn();
                   b ? appdata.settings[14] = "1" : appdata.settings[14] = "0";
+                  logic.updateKeepScreenOn();
                   setState(() {
                     keepScreenOn = b;
                   });

@@ -946,7 +946,10 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   bool get runningAutoPageTurning => _runningAutoPageTurning;
 
   set runningAutoPageTurning(bool value) {
-    _runningAutoPageTurning = value;
+    if (_runningAutoPageTurning != value) {
+      _runningAutoPageTurning = value;
+      updateKeepScreenOn();
+    }
     if (value) {
       autoScrolling = false;
     } else {
@@ -957,7 +960,22 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
 
   /// 是否处于自动滚动状态, 等待加载和按住屏幕时也是. 仅用于从上至下(连续)方式, 见
   /// [AutoScrollBar]
-  bool autoScrolling = false;
+  bool get autoScrolling => _autoScrolling;
+
+  bool _autoScrolling = false;
+
+  set autoScrolling(bool value) {
+    if (_autoScrolling == value) return;
+    _autoScrolling = value;
+    updateKeepScreenOn();
+  }
+
+  /// 自动翻页和自动滚动时没有触摸, 不论设置如何都不能息屏
+  bool get keepScreenOn =>
+      appdata.settings[14] == "1" || runningAutoPageTurning || autoScrolling;
+
+  void updateKeepScreenOn() =>
+      keepScreenOn ? setKeepScreenOn() : cancelKeepScreenOn();
 
   /// 自动滚动时手指按住屏幕的时间
   Duration _heldTime = Duration.zero;

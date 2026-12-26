@@ -674,6 +674,8 @@ class ComicReadingPage extends StatelessWidget {
 
   Widget? buildEpChangeButton(ComicReadingPageLogic logic) {
     if (!readingData.hasEp) return null;
+    // 位置留给[AutoScrollBar], 停下后再出现. 返回null时, 旧按钮在消失的动画中仍会挡住点按
+    if (logic.autoScrolling) return const SizedBox();
     switch (logic.showFloatingButtonValue) {
       case -1:
         return FloatingActionButton(
