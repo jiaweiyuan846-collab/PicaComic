@@ -948,6 +948,26 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  /// Immediately rename a staged `.pica-del-*` folder back when a DB write
+  /// fails. If renaming back also fails, leave `pending_delete` for startup
+  /// recovery.
+  void _restoreStaged(String stagedName, String target) {
+    final stagedDir = Directory('$path/$stagedName');
+    final origDir = Directory('$path/$target');
+    try {
+      if (stagedDir.existsSync() && !origDir.existsSync()) {
+        origDir.parent.createSync(recursive: true);
+        stagedDir.renameSync(origDir.path);
+      }
+      if (!stagedDir.existsSync()) {
+        _db?.execute('delete from pending_delete where staged = ?', [stagedName]);
+      }
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "IO",
+          "Failed to restore staged folder $stagedName to $target\n$e\n$s");
+    }
+  }
+
   /// Best-effort deletion of a staged `.pica-del-*` folder after DB update.
   /// Any failure is logged and left for startup cleanup.
   Future<void> _tryRemoveStaged(String stagedName) async {
@@ -1035,8 +1055,9 @@ class DownloadManager with _DownloadDb implements Listenable {
     for (var id in ids) {
       if (!isExists(id)) continue;
       String? staged;
+      String? dirName;
       try {
-        final dirName = getDirectory(id);
+        dirName = getDirectory(id);
         final folders = <String>{
           "$path/$dirName",
           ...?activePaths[id],
@@ -1050,6 +1071,9 @@ class DownloadManager with _DownloadDb implements Listenable {
         _deleteFromDb(id);
         _DownloadDb._cache.remove(id);
       } catch (e, s) {
+        if (staged != null && dirName != null) {
+          _restoreStaged(staged, dirName);
+        }
         LogManager.addLog(
             LogLevel.error, "IO", "Failed to delete comic $id\n$e\n$s");
         failed[id] = e;
@@ -1071,28 +1095,42 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// return error message when error, or null if success.
   Future<String?> deleteEpisode(DownloadedItem comic, int ep) async {
+    String? staged;
+    String? target;
     try {
-      if (comic.downloadedEps.length <= 1) {
+      final latest = _getComicWithDb(comic.id);
+      if (latest == null) {
+        return "Delete Error: comic not found";
+      }
+      if (latest.downloadedEps.length <= 1) {
         return "Delete Error: only one downloaded episode";
       }
       final dirName = getDirectory(comic.id);
-      final target = "$dirName/${ep + 1}";
-      final staged = _stageDirectoryForDelete(
+      target = "$dirName/${ep + 1}";
+      await FolderWork.of("$path/$target");
+      staged = _stageDirectoryForDelete(
         comic.id,
         Directory("$path/$target"),
         target,
         ep: ep,
       );
       var size = Directory("$path/$dirName").getMBSizeSync();
+      latest.downloadedEps.remove(ep);
+      latest.comicSize = size;
+      _addToDb(latest, latest.directory ?? dirName, latest.time);
+      final toRemove = staged;
+      staged = null;
       comic.downloadedEps.remove(ep);
       comic.comicSize = size;
-      _addToDb(comic, comic.directory ?? dirName, comic.time);
       _downloadedFileName.clear();
-      if (staged != null) {
-        await _tryRemoveStaged(staged);
+      if (toRemove != null) {
+        await _tryRemoveStaged(toRemove);
       }
       return null;
     } catch (e, s) {
+      if (staged != null && target != null) {
+        _restoreStaged(staged, target);
+      }
       LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
       return e.toString();
     }
@@ -1377,11 +1415,18 @@ abstract mixin class _DownloadDb {
   }
 
   void _deleteFromDb(String id) {
-    _db!.execute('''
-      delete from download
-      where id = ?
-    ''', [id]);
-    setSeries([id], null);
+    _db!.execute('BEGIN IMMEDIATE');
+    try {
+      _db!.execute('''
+        delete from download
+        where id = ?
+      ''', [id]);
+      setSeries([id], null);
+      _db!.execute('COMMIT');
+    } catch (_) {
+      _db!.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
   DownloadedItem? _getComicWithDb(String id) {
