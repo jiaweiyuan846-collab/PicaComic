@@ -14,7 +14,10 @@ import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 import 'sync_harness.dart';
 
@@ -139,6 +142,284 @@ void main() {
           isNotNull,
           reason:
               'user must be told where the preserved original sources were saved when rollback fails',
+        );
+      },
+    );
+  });
+
+  group(
+      '5d5d37bc follow-up: automatic sync while reader is open must not permanently lose or clobber remote settings',
+      () {
+    late FakeWebdav server;
+    late Directory libDir;
+    late String savedSettings45;
+    late String savedSettings46;
+    late String savedSettings91;
+    late String savedSettings32;
+
+    setUp(() async {
+      savedSettings45 = appdata.settings[45];
+      savedSettings46 = appdata.settings[46];
+      savedSettings91 = appdata.settings[91];
+      savedSettings32 = appdata.settings[32];
+      Webdav.reset();
+      manager.dispose();
+      await manager.idle;
+      libDir = root.createTempSync('review-5d5d-lib-');
+      appdata.settings[22] = libDir.path;
+      await manager.init();
+      server = FakeWebdav();
+      await server.start();
+    });
+
+    tearDown(() async {
+      await Webdav.idle;
+      for (final reader in StateController.findAll<ComicReadingPageLogic>()) {
+        reader.close();
+      }
+      while (StateController.findOrNull<ComicReadingPageLogic>() != null) {
+        StateController.remove<ComicReadingPageLogic>();
+      }
+      appdata.settings[45] = savedSettings45;
+      appdata.settings[46] = savedSettings46;
+      appdata.settings[91] = savedSettings91;
+      appdata.settings[32] = savedSettings32;
+      await appdata.writeData(false);
+      Webdav.reset();
+      await server.stop();
+      manager.dispose();
+      await manager.idle;
+      if (libDir.existsSync()) libDir.deleteSync(recursive: true);
+    });
+
+    Future<List<int>> buildRemoteBackup({
+      required int version,
+      required String autoScrollSpeed,
+      required String darkMode,
+    }) async {
+      final prevSpeed = appdata.settings[91];
+      final prevDark = appdata.settings[32];
+      final prevVer = appdata.settings[46];
+      final prevConfig = appdata.settings[45];
+      try {
+        appdata.settings[91] = autoScrollSpeed;
+        appdata.settings[32] = darkMode;
+        appdata.settings[46] = '$version';
+        final out = '${libDir.path}/remote-$version.picadata';
+        await exportDataToFile(false, out, version: version);
+        return File(out).readAsBytesSync();
+      } finally {
+        appdata.settings[91] = prevSpeed;
+        appdata.settings[32] = prevDark;
+        appdata.settings[46] = prevVer;
+        appdata.settings[45] = prevConfig;
+      }
+    }
+
+    test(
+      'baseline: when no reader is open, automatic sync applies newer remote settings',
+      () async {
+        final v1 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final v2 = v1 + 300;
+        final remoteBytes = await buildRemoteBackup(
+          version: v2,
+          autoScrollSpeed: '240',
+          darkMode: '2',
+        );
+        server.files['/$v2.picadata'] = remoteBytes;
+
+        appdata.settings[45] = '${server.url};u;p;/';
+        appdata.settings[46] = '$v1';
+        appdata.settings[91] = '120';
+        appdata.settings[32] = '0';
+        await appdata.writeData(false);
+
+        expect(await Webdav.downloadData(), isTrue, reason: '${Webdav.problem}');
+        expect(appdata.settings[91], '240');
+        expect(appdata.settings[32], '2');
+      },
+    );
+
+    test(
+      'must-fix: after syncing with reader open, closing the reader and syncing again must still apply the deferred remote settings instead of skipping them forever',
+      () async {
+        final v1 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final v2 = v1 + 300;
+        final remoteBytes = await buildRemoteBackup(
+          version: v2,
+          autoScrollSpeed: '240',
+          darkMode: '2',
+        );
+        server.files['/$v2.picadata'] = remoteBytes;
+
+        appdata.settings[45] = '${server.url};u;p;/';
+        appdata.settings[46] = '$v1';
+        appdata.settings[91] = '120';
+        appdata.settings[32] = '0';
+        await appdata.writeData(false);
+
+        // Open a reader so hasOpenReader == true during automatic sync.
+        final reader = ComicReadingPageLogic(
+          1,
+          PicacgReadingData('Open Comic', 'open-comic', ['Ep 1']),
+          1,
+          () {},
+        );
+        StateController.put(reader);
+
+        // 1. Sync while reader is open: active reader settings must stay untouched.
+        expect(await Webdav.downloadData(), isTrue, reason: '${Webdav.problem}');
+        expect(appdata.settings[91], '120');
+        expect(appdata.settings[32], '0');
+
+        // 2. Close reader and sync again: the newer remote settings from v2
+        // must not have been permanently marked seen and skipped forever.
+        reader.close();
+        StateController.remove<ComicReadingPageLogic>();
+
+        expect(await Webdav.downloadData(), isTrue, reason: '${Webdav.problem}');
+        expect(
+          appdata.settings[91],
+          '240',
+          reason:
+              'v2 backup was marked seen while reader skipped settings, so closing reader and syncing again permanently loses device B settings',
+        );
+        expect(appdata.settings[32], '2');
+      },
+    );
+  });
+
+  group(
+      '9e4c32f5 follow-up: !newer merge must not turn an unfinished null-finished row into isFinished',
+      () {
+    setUp(() {
+      HistoryManager().clearHistory();
+    });
+
+    tearDown(() {
+      HistoryManager().clearHistory();
+    });
+
+    void insertLegacyRow({
+      required String target,
+      required DateTime time,
+      required int ep,
+      required int page,
+      required String readEpisode,
+      required int maxPage,
+    }) {
+      final db = sqlite3.open('${App.dataPath}/history.db');
+      try {
+        db.execute(
+          '''
+          INSERT OR REPLACE INTO history
+            (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, finished)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
+          ''',
+          [
+            target,
+            'Two Chapter Comic',
+            '',
+            '',
+            time.millisecondsSinceEpoch,
+            0,
+            ep,
+            page,
+            readEpisode,
+            maxPage,
+          ],
+        );
+      } finally {
+        db.dispose();
+      }
+      HistoryManager().updateCache();
+    }
+
+    test(
+      'baseline: newer remote unfinished tall last page propagates finished=0 onto a null-finished row',
+      () {
+        const target = 'review-9e4c-baseline';
+        final t1 = DateTime.now().subtract(const Duration(minutes: 10));
+        final t2 = DateTime.now().subtract(const Duration(minutes: 5));
+        insertLegacyRow(
+          target: target,
+          time: t1,
+          ep: 0,
+          page: 0,
+          readEpisode: '1',
+          maxPage: 5,
+        );
+
+        final remote = History(
+          HistoryType.picacg,
+          t2,
+          'Two Chapter Comic',
+          '',
+          '',
+          2,
+          5,
+          target,
+          {1, 2},
+          5,
+        )..finished = false;
+
+        HistoryManager().mergeBackup(
+          [HistoryManager.toRow(remote)],
+          const [],
+          clock: {target: t2.millisecondsSinceEpoch},
+        );
+
+        final merged = HistoryManager().findSync(target)!;
+        expect(merged.finished, isFalse);
+        expect(merged.isFinished(2), isFalse);
+      },
+    );
+
+    test(
+      'must-fix: older remote unfinished chapter-2 read merged via !newer must not make local ch1-p1 null-finished row report isFinished(2) == true',
+      () {
+        const target = 'review-9e4c-not-newer';
+        // Local legacy row read only ch1 p1 (ep=0, page=0, readEpisode={1}, finished=NULL),
+        // with a timestamp slightly ahead of remote's tick (e.g. clock skew before upgrade).
+        final tLocal = DateTime.now().add(const Duration(minutes: 10));
+        final tRemote = DateTime.now().subtract(const Duration(minutes: 5));
+        insertLegacyRow(
+          target: target,
+          time: tLocal,
+          ep: 0,
+          page: 0,
+          readEpisode: '1',
+          maxPage: 5,
+        );
+        expect(HistoryManager().findSync(target)!.isFinished(2), isFalse);
+
+        // Remote read only ch2 p1 (not finished at all, explicitly finished=0).
+        final remote = History(
+          HistoryType.picacg,
+          tRemote,
+          'Two Chapter Comic',
+          '',
+          '',
+          2,
+          1,
+          target,
+          {1, 2},
+          5,
+        )..finished = false;
+
+        HistoryManager().mergeBackup(
+          [HistoryManager.toRow(remote)],
+          const [],
+          clock: {target: tRemote.millisecondsSinceEpoch},
+        );
+
+        final merged = HistoryManager().findSync(target)!;
+        expect(merged.readEpisode, {1, 2});
+        expect(
+          merged.isFinished(2),
+          isFalse,
+          reason:
+              'neither device finished chapter 2; merging readEpisode in the !newer branch while leaving finished=NULL must not flip isFinished(2) to true',
         );
       },
     );
