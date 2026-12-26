@@ -4,6 +4,7 @@
 @Timeout(Duration(minutes: 3))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -12,13 +13,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/library/fingerprint.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
+import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
+import 'package:pica_comic/tools/image_check.dart';
+import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'sync_harness.dart';
@@ -82,6 +89,31 @@ void _insertPicacgComic(
     );
   } finally {
     db.dispose();
+  }
+}
+
+class _CoverTestDownloadItem extends DownloadingHtComic {
+  _CoverTestDownloadItem(
+    HtComicInfo comic,
+    this.coverUrl,
+    DownloadProgressCallback whenFinish,
+    DownloadProgressCallback whenError,
+    DownloadProgressCallbackAsync updateInfo,
+  ) : super(comic, whenFinish, whenError, updateInfo, 'Ht${comic.id}');
+
+  final String coverUrl;
+
+  @override
+  String get cover => coverUrl;
+
+  @override
+  Future<Map<int, List<String>>> getLinks() async => {
+        0: ['http://local/0.png'],
+      };
+
+  @override
+  Stream<DownloadProgress> downloadImage(String link) async* {
+    yield DownloadProgress(1, 1, link, '', Uint8List.fromList(_validPngA));
   }
 }
 
@@ -254,6 +286,79 @@ void main() {
         DownloadManager.checkLibrary(staged),
         throwsA(isA<IncompleteLibrary>()),
       );
+    });
+
+    test('baseline: downloadCover fetches and saves valid cover when missing', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.statusCode = 200;
+        req.response.add(_validPngA);
+        await req.response.close();
+      });
+
+      final done = Completer<bool>();
+      final info = HtComicInfo('101', 'http://127.0.0.1:${server.port}/cover.png',
+          'CoverOk', 'cat', 1, const {}, '', 'u', '', 0, const []);
+      final item = _CoverTestDownloadItem(
+        info,
+        'http://127.0.0.1:${server.port}/cover.png',
+        () {
+          if (!done.isCompleted) done.complete(true);
+        },
+        () {
+          if (!done.isCompleted) done.complete(false);
+        },
+        () async {},
+      );
+      manager.downloading.addLast(item);
+      item.start();
+      expect(await done.future.timeout(const Duration(seconds: 10)), isTrue);
+      final cover = File('${item.path}/cover.jpg');
+      expect(cover.existsSync(), isTrue);
+      expect(isWholeImage(cover.readAsBytesSync()), isTrue);
+      manager.downloading.clear();
+    });
+
+    test('downloadCover must not skip a 0-byte or truncated cover.jpg on resume and mark download complete', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var coverRequests = 0;
+      server.listen((req) async {
+        coverRequests++;
+        req.response.statusCode = 200;
+        req.response.add(_validPngA);
+        await req.response.close();
+      });
+
+      final done = Completer<bool>();
+      final info = HtComicInfo('102', 'http://127.0.0.1:${server.port}/cover.png',
+          'CoverZero', 'cat', 1, const {}, '', 'u', '', 0, const []);
+      final item = _CoverTestDownloadItem(
+        info,
+        'http://127.0.0.1:${server.port}/cover.png',
+        () {
+          if (!done.isCompleted) done.complete(true);
+        },
+        () {
+          if (!done.isCompleted) done.complete(false);
+        },
+        () async {},
+      )..directory = 'CoverZero';
+
+      // Simulate an existing 0-byte cover left on disk before resume.
+      Directory('${libDir.path}/CoverZero').createSync(recursive: true);
+      File('${libDir.path}/CoverZero/cover.jpg').writeAsBytesSync(const []);
+
+      manager.downloading.addLast(item);
+      item.start();
+      expect(await done.future.timeout(const Duration(seconds: 10)), isTrue);
+      final cover = File('${item.path}/cover.jpg');
+      expect(coverRequests, greaterThan(0),
+          reason: '0-byte cover must be re-downloaded rather than skipped');
+      expect(cover.lengthSync(), greaterThan(0));
+      expect(isWholeImage(cover.readAsBytesSync()), isTrue);
+      manager.downloading.clear();
     });
   });
 }
