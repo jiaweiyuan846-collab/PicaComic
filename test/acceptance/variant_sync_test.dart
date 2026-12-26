@@ -1210,5 +1210,66 @@ void main() {
       await unpackZip(outZip, checkDir.path);
       expect(await DownloadManager.checkLibrary(Directory('${checkDir.path}/download')), isTrue);
     });
+
+    test('baseline: delete works normally after updatePath finishes', () async {
+      Directory('${libDir.path}/moveBook/1').createSync(recursive: true);
+      File('${libDir.path}/moveBook/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'moveBook',
+        title: 'MoveBook',
+        directory: 'moveBook',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+      final newDir = Directory.systemTemp.createTempSync('pica-cat4-move-ok-');
+      addTearDown(() async {
+        manager.dispose();
+        await manager.idle;
+        if (newDir.existsSync()) newDir.deleteSync(recursive: true);
+      });
+
+      expect(await manager.updatePath(newDir.path, transform: true), 'ok');
+      await manager.delete(['moveBook']);
+      expect(manager.isExists('moveBook'), isFalse);
+    });
+
+    test('delete must reject while updatePath is in progress instead of corrupting the transfer or crashing', () async {
+      Directory('${libDir.path}/moveBook/1').createSync(recursive: true);
+      File('${libDir.path}/moveBook/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'moveBook',
+        title: 'MoveBook',
+        directory: 'moveBook',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+      final newDir = Directory.systemTemp.createTempSync('pica-cat4-move-race-');
+      addTearDown(() async {
+        manager.dispose();
+        await manager.idle;
+        if (newDir.existsSync()) newDir.deleteSync(recursive: true);
+      });
+
+      // Start updatePath(transform: true); it suspends at `await copyDirectory(...)`
+      // with `_changingPath == true`.
+      final moveFuture = manager.updatePath(newDir.path, transform: true);
+      // Immediately attempt delete() while _changingPath is true.
+      Object? deleteError;
+      try {
+        await manager.delete(['moveBook']);
+      } catch (e) {
+        deleteError = e;
+      }
+      final moveRes = await moveFuture;
+
+      expect(deleteError, isA<StateError>(),
+          reason: 'delete() must check _changingPath and reject with StateError while updatePath is running');
+      expect(moveRes, 'ok',
+          reason: 'updatePath must not be aborted by an interleaved delete()');
+      expect(manager.isExists('moveBook'), isTrue);
+      expect(File('${newDir.path}/moveBook/1/0.png').existsSync(), isTrue);
+    });
   });
 }
