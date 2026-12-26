@@ -1211,6 +1211,120 @@ void main() {
       await h.close(tester);
     });
   });
+
+  // =========================================================================
+  // 6. Reread from the beginning after finishing, stopping halfway via
+  //    auto-scroll: both devices converge on new position and keep finished=1
+  // =========================================================================
+  group('6. reread after finish with auto-scroll and sync',
+      skip: zipMissing, () {
+    testWidgets(
+        'multi-chapter comic reread halfway via auto-scroll syncs new position and preserves finished and readEpisode on both devices',
+        (tester) async {
+      registerSource();
+
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+      });
+
+      // First read: auto-scroll to end -> finished=1, (0, 0), read={1, 2}.
+      final comic1 = makeComic('b6_multi', [3, 3], title: 'Reread Multi');
+      await h.open(tester, comic1);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      expect(h.logic().hasSeenEnd, isTrue);
+      await h.close(tester);
+
+      await runOnA(tester, upload);
+      await runOnB(tester, download);
+      registerSource();
+      expect(cluster.deviceB.readHistoryRow('b6_multi')!['finished'], 1);
+
+      // Reopen on device A from chapter 1 page 1, auto-scroll halfway into ch1.
+      await runOnA(tester, () async {});
+      final comic2 = _TogetherReadingData('b6_multi', [3, 3],
+          comicTitle: 'Reread Multi');
+      await h.open(tester, comic2, ep: 1, page: 1);
+      await startAutoScroll(tester);
+      // 700px per page; ~1000ms at 400px/s -> 400px, ~2000ms -> 800px (page 2).
+      await pumpRun(tester, 2200, step: 50);
+      h.logic().stopAutoReading();
+      await h.settle(tester);
+
+      final rereadPos = h.position();
+      expect(rereadPos.$1, 1);
+      expect(rereadPos.$2, greaterThan(1));
+      await h.close(tester);
+
+      // Upload reread position from A and pull on B.
+      await runOnA(tester, upload);
+      await runOnB(tester, download);
+
+      for (final slot in [cluster.deviceA, cluster.deviceB]) {
+        final row = slot.readHistoryRow('b6_multi')!;
+        expect((row['ep'], row['page']), (rereadPos.$1, rereadPos.$2),
+            reason: '${slot.name} must record reread position $rereadPos');
+        expect(row['finished'], 1,
+            reason: '${slot.name} must keep finished=1 when rereading');
+        expect(slot.readHistoryEpisodes('b6_multi'), {1, 2},
+            reason: '${slot.name} must keep all read chapters {1, 2}');
+      }
+    });
+
+    testWidgets(
+        'no-chapter comic reread halfway on device B overrides end page on device A while keeping finished=1',
+        (tester) async {
+      registerSource();
+
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+      });
+
+      final noEpA = makeComic('b6_noep', [6],
+          chapters: false, title: 'Reread NoEp');
+      await h.open(tester, noEpA);
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      expect(h.logic().hasSeenEnd, isTrue);
+      await h.close(tester);
+
+      await runOnA(tester, upload);
+      await runOnB(tester, download);
+      registerSource();
+      expect((cluster.deviceB.readHistoryRow('b6_noep')!['page'],
+          cluster.deviceB.readHistoryRow('b6_noep')!['finished']), (6, 1));
+
+      // Device B reopens from page 1 and auto-scrolls to page 3 (earlier than 6).
+      final noEpB = _TogetherReadingData('b6_noep', [6],
+          chapters: false, comicTitle: 'Reread NoEp');
+      await h.open(tester, noEpB, ep: 0, page: 1);
+      await startAutoScroll(tester);
+      await pumpRun(tester, 4000, step: 50); // ~1600px -> page 3
+      h.logic().stopAutoReading();
+      await h.settle(tester);
+
+      final rereadPage = h.logic().index;
+      expect(rereadPage, inInclusiveRange(2, 5));
+      await h.close(tester);
+
+      await runOnB(tester, upload);
+      await runOnA(tester, download);
+
+      for (final slot in [cluster.deviceA, cluster.deviceB]) {
+        final row = slot.readHistoryRow('b6_noep')!;
+        expect((row['ep'], row['page']), (1, rereadPage),
+            reason: '${slot.name} should converge on newer reread page $rereadPage');
+        expect(row['finished'], 1,
+            reason: '${slot.name} must keep finished=1');
+      }
+    });
+  });
 }
 
 class _RealHttpOverrides extends HttpOverrides {}
