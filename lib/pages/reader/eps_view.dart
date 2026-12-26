@@ -80,7 +80,7 @@ class _EpsViewState extends State<EpsView> {
                     icon: Icon(Icons.comment_outlined, color: Theme.of(context).colorScheme.secondary,),
                     onPressed: (){
                       showComments(context, data.eps!.keys.elementAt(logic.order-1),
-                          (logic.data as JmReadingData).commentsLength ?? 9999);
+                          (logic.data as JmReadingData).commentsLength[logic.order] ?? 9999);
                     },
                   ),
                 IconButton(

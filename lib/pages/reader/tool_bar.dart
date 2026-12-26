@@ -116,55 +116,58 @@ extension ToolBar on ComicReadingPage {
                         icon: const Icon(Icons.favorite_outline),
                         onPressed: () async {
                           try {
-                            // 系列阅读时, 收藏属于当前章节所在的漫画
-                            final (data, ep) = readingData.resolve(logic.order);
+                            final selected = await selectImage();
+                            if (selected == null) return;
+                            final (chapter, page) = selected;
+                            // 系列阅读时, 收藏属于图片所在的漫画
+                            final (data, ep) =
+                                readingData.resolve(chapter.order);
                             final id =
                                 "${data.sourceKey}-${data.id}";
-                            var image = await _persistentCurrentImage();
-                            if (image != null) {
-                              image = image.split("/").last;
-                              var otherInfo = <String, dynamic>{};
-                              if (data.type == ReadingType.ehentai) {
-                                otherInfo["gallery"] =
-                                    (data as EhReadingData)
-                                        .gallery
-                                        .toJson();
-                              } else if (data.type ==
-                                  ReadingType.hitomi) {
-                                otherInfo["hitomi"] =
-                                    (data as HitomiReadingData)
-                                        .images
-                                        .map((e) => e.toMap())
-                                        .toList();
-                                otherInfo["galleryId"] = data.id;
-                              } else if (data.type == ReadingType.jm) {
-                                otherInfo["jmEpNames"] =
-                                    data.eps!.values.toList();
-                                otherInfo["epsId"] = data.eps!.keys
-                                    .elementAt(ep - 1);
-                                otherInfo["bookId"] = data.id;
-                              }
-                              if (data.type != ComicType.other) {
-                                otherInfo["eps"] =
-                                    data.eps?.keys.toList() ?? [];
-                              } else {
-                                otherInfo["eps"] = data.eps;
-                              }
-                              otherInfo["url"] = logic.urls[logic.index - 1];
-                              var favorite = ImageFavorite(
-                                  id,
-                                  image,
-                                  data.title,
-                                  ep,
-                                  logic.index,
-                                  otherInfo);
-                              if (!ImageFavoriteManager.exist(id, ep, logic.index)) {
-                                ImageFavoriteManager.add(favorite);
-                                showToast(message: "已添加至图片收藏".tl);
-                              } else {
-                                ImageFavoriteManager.delete(favorite);
-                                showToast(message: "已取消图片收藏".tl);
-                              }
+                            var image = await persistentCurrentImage(
+                                await _getImageFile(selected), "$id-$ep");
+                            image = image.split("/").last;
+                            var otherInfo = <String, dynamic>{};
+                            if (data.type == ReadingType.ehentai) {
+                              otherInfo["gallery"] =
+                                  (data as EhReadingData)
+                                      .gallery
+                                      .toJson();
+                            } else if (data.type ==
+                                ReadingType.hitomi) {
+                              otherInfo["hitomi"] =
+                                  (data as HitomiReadingData)
+                                      .images
+                                      .map((e) => e.toMap())
+                                      .toList();
+                              otherInfo["galleryId"] = data.id;
+                            } else if (data.type == ReadingType.jm) {
+                              otherInfo["jmEpNames"] =
+                                  data.eps!.values.toList();
+                              otherInfo["epsId"] = data.eps!.keys
+                                  .elementAt(ep - 1);
+                              otherInfo["bookId"] = data.id;
+                            }
+                            if (data.type != ComicType.other) {
+                              otherInfo["eps"] =
+                                  data.eps?.keys.toList() ?? [];
+                            } else {
+                              otherInfo["eps"] = data.eps;
+                            }
+                            otherInfo["url"] = chapter.urls[page];
+                            var favorite = ImageFavorite(
+                                id,
+                                image,
+                                data.title,
+                                ep,
+                                page + 1,
+                                otherInfo);
+                            if (!ImageFavoriteManager.exist(id, ep, page + 1)) {
+                              ImageFavoriteManager.add(favorite);
+                              showToast(message: "已添加至图片收藏".tl);
+                            } else {
+                              ImageFavoriteManager.delete(favorite);
+                              showToast(message: "已取消图片收藏".tl);
                             }
                           } catch (e) {
                             showToast(message: e.toString());
@@ -250,7 +253,9 @@ extension ToolBar on ComicReadingPage {
   }
 
   Widget buildSlider(ComicReadingPageLogic logic) {
+    // 只有一页时没有可以拖动的范围
     if (logic.tools &&
+        logic.urls.length > 1 &&
         logic.index != 0 &&
         logic.index != logic.urls.length + 1) {
       return CustomSlider(
@@ -260,15 +265,8 @@ extension ToolBar on ComicReadingPage {
         max: logic.urls.length.toDouble(),
         divisions: logic.urls.length - 1,
         onChanged: (i) {
-          if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
-            logic.jumpToPage(i.toInt());
-            logic.index = i.toInt();
-            logic.update();
-          } else {
-            logic.index = i.toInt();
-            logic.jumpToPage(i.toInt());
-            logic.update();
-          }
+          logic.jumpToPage(i.toInt());
+          logic.update();
         },
       );
     } else {

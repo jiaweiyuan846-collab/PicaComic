@@ -127,6 +127,11 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     }
   }
 
+  /// Drop the loaded data of an image, it is still cached on the disk.
+  static void evictData(String key){
+    _cacheSize -= _cache.remove(key)?.length ?? 0;
+  }
+
   static void clearCache(){
     _cache.clear();
     _cacheSize = 0;

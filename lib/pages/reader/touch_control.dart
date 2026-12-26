@@ -43,9 +43,9 @@ class ScrollManager {
         final offset = moveOffset! /
             (DateTime.now().millisecondsSinceEpoch - startTime!).toDouble() *
             100;
-        logic.photoViewController.animatePosition?.call(
-            logic.photoViewController.position,
-            logic.photoViewController.position + offset);
+        final controller = logic.photoViewController;
+        controller?.animatePosition
+            ?.call(controller.position, controller.position + offset);
       }
     }
     moveOffset = null;
@@ -61,15 +61,17 @@ class ScrollManager {
 
   /// handle pointer move event
   void addOffset(Offset value) {
+    final controller = logic.photoViewController;
+    if (controller == null || !logic.scrollController.hasClients) return;
     if (logic.scrollController.offset ==
             logic.scrollController.position.maxScrollExtent &&
-        logic.photoViewController.scale == 1 &&
+        controller.scale == 1 &&
         logic.showFloatingButtonValue == 1) {
       logic.fABValue -= value.dy / 3;
       logic.update(["FAB"]);
       return;
     }
-    if (logic.photoViewController.scale == 1) {
+    if (controller.scale == 1) {
       return;
     }
     if (moveOffset != null) {
@@ -81,8 +83,7 @@ class ScrollManager {
             logic.scrollController.position.minScrollExtent) {
       value = Offset(value.dx, 0);
     }
-    logic.photoViewController
-        .updateMultiple(position: logic.photoViewController.position + value);
+    controller.updateMultiple(position: controller.position + value);
     return;
   }
 }
@@ -339,6 +340,7 @@ class TapController {
   static void _handleDoubleClick(Offset position) async {
     var logic = StateController.find<ComicReadingPageLogic>();
     var controller = logic.photoViewController;
+    if (controller == null) return;
     double target;
     if (controller.scale == null || controller.getInitialScale?.call() == null) {
       return;
@@ -359,6 +361,7 @@ class TapController {
   static void _handleLongPressStart(Offset position){
     var logic = StateController.find<ComicReadingPageLogic>();
     var controller = logic.photoViewController;
+    if (controller == null) return;
     if(controller.scale != controller.getInitialScale?.call() || controller.scale == null
         || controller.getInitialScale?.call() == null){
       return;
@@ -372,6 +375,7 @@ class TapController {
   static void _handleLongPressEnd(PointerUpEvent event){
     var logic = StateController.find<ComicReadingPageLogic>();
     var controller = logic.photoViewController;
+    if (controller == null) return;
     if(controller.scale == controller.getInitialScale?.call() || controller.scale == null){
       return;
     }

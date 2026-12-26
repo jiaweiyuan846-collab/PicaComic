@@ -76,11 +76,25 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                   appdata.implicitData[1] = b ? '1' : '0';
                   appdata.writeData();
                   setState(() {});
-                  logic.update();
+                  logic.restartView();
                 },
               ),
               onTap: () {},
             ),
+          ListTile(
+            leading: const Icon(Icons.vertical_align_bottom),
+            title: Text("自动接续下一章".tl),
+            trailing: Switch(
+              value: logic.autoNextChapter,
+              onChanged: (b) {
+                setState(() {
+                  appdata.settings[90] = b ? "1" : "0";
+                });
+                appdata.updateSettings();
+                logic.restartView();
+              },
+            ),
+          ),
           ListTile(
             leading: const Icon(Icons.touch_app_outlined),
             title: Text("点按翻页".tl),
@@ -275,7 +289,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                 onChange: (int i) {
                   appdata.settings[41] = i.toString();
                   appdata.updateSettings();
-                  logic.photoViewController.resetWithNewBoxFit(switch(i){
+                  logic.photoViewController?.resetWithNewBoxFit(switch(i){
                     0 => BoxFit.contain,
                     1 => BoxFit.fitWidth,
                     2 => BoxFit.fitHeight,
@@ -433,9 +447,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     logic.tools = false;
     logic.showSettings = false;
     logic.index = 1;
-    logic.pageController = PageController(initialPage: 1);
-    logic.clearPhotoViewControllers();
-    logic.update();
+    logic.restartView();
   }
 
   Widget buildReadingMethodSetting() {

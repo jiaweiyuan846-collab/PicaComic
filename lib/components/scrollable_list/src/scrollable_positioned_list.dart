@@ -37,6 +37,7 @@ class ScrollablePositionedList extends StatefulWidget {
   const ScrollablePositionedList.builder({
     required this.itemCount,
     required this.itemBuilder,
+    this.firstIndex = 0,
     Key? key,
     this.itemScrollController,
     this.shrinkWrap = false,
@@ -81,16 +82,25 @@ class ScrollablePositionedList extends StatefulWidget {
     this.minCacheExtent,
     this.scrollBehavior
   })  : assert(separatorBuilder != null),
+        firstIndex = 0,
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
         super(key: key);
 
   /// Number of items the [itemBuilder] can produce.
   final int itemCount;
 
+  /// Index of the first item, the others follow without a break.
+  ///
+  /// Lowering it adds items in front while all others keep their index, their
+  /// state and their place on the screen.
+  final int firstIndex;
+
+  int get _lastIndex => firstIndex + itemCount - 1;
+
   final ScrollController scrollController;
 
   /// Called to build children for the list with
-  /// 0 <= index < itemCount.
+  /// firstIndex <= index < firstIndex + itemCount.
   final IndexedWidgetBuilder itemBuilder;
 
   /// Called to build separators for between each item in the list.
@@ -282,9 +292,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     primary.target = initialPosition?.index ?? widget.initialScrollIndex;
     primary.alignment =
         initialPosition?.itemLeadingEdge ?? widget.initialAlignment;
-    if (widget.itemCount > 0 && primary.target > widget.itemCount - 1) {
-      primary.target = widget.itemCount - 1;
-    }
+    primary.target = _clamp(primary.target);
     widget.itemScrollController?._attach(this);
     primary.itemPositionsNotifier.itemPositions.addListener(_updatePositions);
     secondary.itemPositionsNotifier.itemPositions.addListener(_updatePositions);
@@ -317,24 +325,14 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
       widget.itemScrollController?._attach(this);
     }
 
-    if (widget.itemCount == 0) {
-      setState(() {
-        primary.target = 0;
-        secondary.target = 0;
-      });
-    } else {
-      if (primary.target > widget.itemCount - 1) {
-        setState(() {
-          primary.target = widget.itemCount - 1;
-        });
-      }
-      if (secondary.target > widget.itemCount - 1) {
-        setState(() {
-          secondary.target = widget.itemCount - 1;
-        });
-      }
-    }
+    // This is called right before build.
+    primary.target = _clamp(primary.target);
+    secondary.target = _clamp(secondary.target);
   }
+
+  int _clamp(int index) => widget.itemCount == 0
+      ? widget.firstIndex
+      : index.clamp(widget.firstIndex, widget._lastIndex);
 
   @override
   Widget build(BuildContext context) {
@@ -355,6 +353,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                       itemBuilder: widget.itemBuilder,
                       separatorBuilder: widget.separatorBuilder,
                       itemCount: widget.itemCount,
+                      firstIndex: widget.firstIndex,
                       positionedIndex: primary.target,
                       controller: primary.scrollController,
                       itemPositionsNotifier: primary.itemPositionsNotifier,
@@ -386,6 +385,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                         itemBuilder: widget.itemBuilder,
                         separatorBuilder: widget.separatorBuilder,
                         itemCount: widget.itemCount,
+                        firstIndex: widget.firstIndex,
                         itemPositionsNotifier: secondary.itemPositionsNotifier,
                         positionedIndex: secondary.target,
                         controller: secondary.scrollController,
@@ -419,9 +419,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
 
   void _jumpTo({required int index, required double alignment}) {
     _stopScroll(canceled: true);
-    if (index > widget.itemCount - 1) {
-      index = widget.itemCount - 1;
-    }
+    index = _clamp(index);
     setState(() {
       primary.scrollController.jumpTo(0);
       primary.target = index;
@@ -436,9 +434,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     Curve curve = Curves.linear,
     required List<double> opacityAnimationWeights,
   }) async {
-    if (index > widget.itemCount - 1) {
-      index = widget.itemCount - 1;
-    }
+    index = _clamp(index);
     if (_isTransitioning) {
       _stopScroll(canceled: true);
       SchedulerBinding.instance.addPostFrameCallback((_) {

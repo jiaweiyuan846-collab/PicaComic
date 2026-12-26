@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_image_gallery_saver/flutter_image_gallery_saver.dart';
 import 'package:pica_comic/components/components.dart';
@@ -38,8 +40,12 @@ void saveImage(File file) async {
   }
 }
 
-Future<String> persistentCurrentImage(File file) async {
-  var newFile = File("${App.dataPath}/images/${file.path.split('/').last})}");
+/// [owner] identifies the comic and its chapter. Downloaded images are only named
+/// by their page, without it one chapter would show the images of another.
+Future<String> persistentCurrentImage(File file, String owner) async {
+  final prefix = md5.convert(utf8.encode(owner)).toString();
+  var newFile = File(
+      "${App.dataPath}/images/$prefix-${file.path.split('/').last})}");
   if (!(await newFile.exists())) {
     newFile.createSync(recursive: true);
     newFile.writeAsBytesSync(await file.readAsBytes());
