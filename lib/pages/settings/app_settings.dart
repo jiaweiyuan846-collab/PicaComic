@@ -534,12 +534,11 @@ void exportDataSetting(BuildContext context) {
     var dialog = showLoadingDialog(context, allowCancel: false);
     var res = await runExportData(includeDownloads);
     if (context.mounted) {
-      if (res) {
-        dialog.close();
+      dialog.close();
+      if (res == true) {
         showToast(message: "成功导出".tl);
-      } else {
-        dialog.close();
-        showToast(message: "导出失败".tl);
+      } else if (res == false) {
+        showToast(message: ["导出失败".tl, exportMessage].nonNulls.join("\n"));
       }
     }
   }

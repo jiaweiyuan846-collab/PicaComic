@@ -9,7 +9,6 @@ import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
-import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -598,6 +597,59 @@ Set<String> _prepareExport(
   return DownloadManager().copyIndex(library);
 }
 
+Future<void> _overwrite(File target, String source) async {
+  final output = await target.open(mode: FileMode.write);
+  try {
+    await for (final data in File(source).openRead()) {
+      await output.writeFrom(data);
+    }
+    await output.flush();
+  } finally {
+    await output.close();
+  }
+  if (!await _hasContent(target, source)) {
+    throw FileSystemException('写入的内容不完整', target.path);
+  }
+}
+
+Future<bool> _hasContent(File file, String source) {
+  final path = file.path;
+  return Isolate.run(() => _sameContent(File(path), File(source)));
+}
+
+/// Write [source] to [target], whose folder can not be written. The previous
+/// content is put back after a failure. It is copied to [old] for that.
+Future<void> _writeInPlace(String source, File target, String old) async {
+  final existed = target.existsSync();
+  if (existed) await target.copy(old);
+  try {
+    await _overwrite(target, source);
+  } catch (_) {
+    if (!existed) {
+      await target.deleteIgnoreError();
+      rethrow;
+    }
+    try {
+      if (!await _hasContent(target, old)) await _overwrite(target, old);
+    } catch (_) {
+      final name = findFreeName([App.dataPath], '${target.name}.bak');
+      final kept = await File(old).copy('${App.dataPath}/$name');
+      throw _OldBackupMoved(kept.path);
+    }
+    rethrow;
+  }
+}
+
+/// Writing a backup failed, and the previous one is only left at [path].
+class _OldBackupMoved implements Exception {
+  final String path;
+
+  const _OldBackupMoved(this.path);
+
+  @override
+  String toString() => "${"原来的备份已保存到".tl}: $path";
+}
+
 /// A file that already exists is only replaced by a complete one.
 Future<String> exportDataToFile(bool includeDownload, String outPath,
     {int? version, Map<String, String>? merged}) async {
@@ -610,15 +662,16 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
     }
   }
   Directory? staging;
-  var target = File('$outPath.part');
+  final part = File('$outPath.part');
+  var inPlace = false;
   try {
     parent.createSync(recursive: true);
     staging = parent.createTempSync();
     try {
-      target.createSync();
+      part.createSync();
     } on FileSystemException {
       // The user only gave access to the chosen file, not to its folder.
-      target = File(outPath);
+      inPlace = true;
     }
     final snapshot = appdata.toJson();
     if (version != null) {
@@ -627,18 +680,24 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
     // The cloud backups whose data is already part of this one.
     if (merged != null) snapshot["merged"] = merged;
     final library = includeDownload ? DownloadManager().path : null;
+    final data = Directory('${staging.path}/data')..createSync();
     final finished =
-        _prepareExport(staging, jsonEncode(snapshot), library != null);
-    final from = staging.path, to = target.path;
+        _prepareExport(data, jsonEncode(snapshot), library != null);
+    final from = data.path;
+    final to = inPlace ? '${staging.path}/complete' : part.path;
     final error =
         await Isolate.run(() => _exportData(from, library, finished, to));
     if (error != null) {
       throw Exception(error);
     }
-    if (target.path != outPath) await target.rename(outPath);
+    if (inPlace) {
+      await _writeInPlace(to, File(outPath), '${staging.path}/old');
+    } else {
+      await part.rename(outPath);
+    }
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    await target.deleteIgnoreError();
+    if (!inPlace) await part.deleteIgnoreError();
     rethrow;
   } finally {
     await staging?.deleteIgnoreError(recursive: true);
@@ -647,34 +706,35 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
   return outPath;
 }
 
-Future<bool> runExportData(bool includeDownload) async {
+/// What the user should know about the last failed [runExportData].
+String? exportMessage;
+
+/// Whether it was saved, or null if the user canceled that.
+Future<bool?> runExportData(bool includeDownload) async {
+  exportMessage = null;
   try {
     var outPath = '${App.cachePath}/userdata.picadata';
     if (App.isDesktop) {
       final FileSaveLocation? result =
           await getSaveLocation(suggestedName: 'userData.picadata');
-      if (result == null) {
-        return true;
-      }
+      if (result == null) return null;
       outPath = result.path;
     }
     await exportDataToFile(includeDownload, outPath);
 
-    var dialog = showLoadingDialog(
-      App.globalContext!,
-      barrierDismissible: false,
-      allowCancel: false,
-    );
-
     if (App.isMobile) {
-      var params = SaveFileDialogParams(sourceFilePath: outPath);
-      await FlutterFileDialog.saveFile(params: params);
-      await File(outPath).delete();
+      try {
+        var params = SaveFileDialogParams(sourceFilePath: outPath);
+        if (await FlutterFileDialog.saveFile(params: params) == null) {
+          return null;
+        }
+      } finally {
+        await File(outPath).deleteIgnoreError();
+      }
     }
-
-    dialog.close();
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    if (e is _OldBackupMoved) exportMessage = "$e";
     return false;
   }
   return true;

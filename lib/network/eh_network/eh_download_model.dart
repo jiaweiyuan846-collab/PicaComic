@@ -42,6 +42,9 @@ class DownloadedGallery extends DownloadedItem{
   List<String> get eps => ["EP 1"];
 
   @override
+  int? get pageCount => int.tryParse(gallery.maxPage);
+
+  @override
   String get name {
     if(appdata.settings[78] == "1"){
       return gallery.subTitle ?? gallery.title;
@@ -211,6 +214,7 @@ class EhDownloadingItem extends DownloadingItem{
         _downloader = _IsolateDownloader(
             _downloadLink!,
             path,
+            int.tryParse(gallery.maxPage),
             (current, total, speed){
               _currentBytes = current;
               _totalBytes = total;
@@ -292,9 +296,10 @@ class EhDownloadingItem extends DownloadingItem{
 }
 
 /// Turn temp.zip into numbered pages. It is only deleted when it is damaged,
-/// so that it gets downloaded again, or when all pages are there.
-Future<void> _unpackArchive(String savePath) async {
-  final pages = await Isolate.run(() => _extractPages(savePath));
+/// so that it gets downloaded again, or when all pages are there. The gallery
+/// has [pageCount] of them, if that is known.
+Future<void> _unpackArchive(String savePath, int? pageCount) async {
+  final pages = await Isolate.run(() => _extractPages(savePath, pageCount));
   for (final (path, whole) in pages) {
     // Only works here, not in another isolate.
     if (whole || await canDecode(await File(path).readAsBytes())) continue;
@@ -307,7 +312,7 @@ Future<void> _unpackArchive(String savePath) async {
 
 /// The images in the archive in their order. The structure of some does not
 /// tell whether they are complete.
-List<(String, bool)> _extractPages(String savePath) {
+List<(String, bool)> _extractPages(String savePath, int? pageCount) {
   final zip = File("$savePath/temp.zip");
   // Not directly, a page may have the same name as an original file.
   final extracted = Directory("$savePath/.archive");
@@ -332,6 +337,11 @@ List<(String, bool)> _extractPages(String savePath) {
   if (pages.isEmpty) {
     zip.deleteSync();
     throw const FormatException('No images in the archive');
+  }
+  if (pageCount != null && pages.length < pageCount) {
+    zip.deleteSync();
+    throw FormatException(
+        'Only ${pages.length} of $pageCount pages in the archive');
   }
   return pages..sort((a, b) => a.$1.compareTo(b.$1));
 }
@@ -361,6 +371,9 @@ class _IsolateDownloader{
 
   final String savePath;
 
+  /// Null if it is not known.
+  final int? pageCount;
+
   late ReceivePort port;
 
   SendPort? sendPort;
@@ -369,7 +382,7 @@ class _IsolateDownloader{
 
   final void Function() onError;
 
-  _IsolateDownloader(this.url, this.savePath, this.updateInfo,
+  _IsolateDownloader(this.url, this.savePath, this.pageCount, this.updateInfo,
       this.onError);
 
   Isolate? isolate;
@@ -384,7 +397,7 @@ class _IsolateDownloader{
 
   Future<bool> _unpack() async {
     try {
-      await _unpackArchive(savePath);
+      await _unpackArchive(savePath, pageCount);
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Download", "$e\n$s");

@@ -244,7 +244,7 @@ class _ImageProvider extends BaseImageProvider<_ImageProvider> {
   final ImageFavorite image;
 
   @override
-  String get key => image.id + image.ep.toString() + image.page.toString();
+  String get key => "${image.id}/${image.ep}/${image.page}";
 
   @override
   Future<Uint8List> load(StreamController<ImageChunkEvent> chunkEvents) async {

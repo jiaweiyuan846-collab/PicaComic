@@ -45,6 +45,10 @@ abstract class DownloadedItem {
   /// tags
   List<String> get tags;
 
+  /// How many pages a comic without chapters has according to its source.
+  /// Null if the source did not tell.
+  int? get pageCount => null;
+
   Map<String, dynamic> toJson();
 
   set comicSize(double? value);
@@ -205,7 +209,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     await FolderWork.of(path);
   }
 
-  final _downloading = <String, _ImageDownloadWrapper>{};
+  final _downloading = <(int, int), _ImageDownloadWrapper>{};
   Set<int> _existingPages = const {};
 
   /// The complete pages of each chapter. The saved progress can be ahead of
@@ -262,9 +266,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       downloadTo = path;
       basename = index.toString();
     }
-    if (_downloading["$ep$index"] == null ||
-        _downloading["$ep$index"]!.error != null) {
-      _downloading["$ep$index"] = _ImageDownloadWrapper(
+    if (_downloading[(ep, index)] == null ||
+        _downloading[(ep, index)]!.error != null) {
+      _downloading[(ep, index)] = _ImageDownloadWrapper(
         downloadImage(link),
         downloadTo,
         basename,
@@ -283,7 +287,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     int downloading = 0;
     for (int i = index; i < urls.length; i++) {
       if (_existingPages.contains(i)) continue;
-      var task = _downloading["$ep$i"];
+      var task = _downloading[(ep, i)];
       if (task == null || task.error != null) {
         _addDownloading(urls[i], ep, i);
         downloading++;
@@ -337,7 +341,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
               "下载中".tl, "${downloadManager.downloading.length} Tasks");
           _scheduleTasks(ep, index);
           if (currentKey != _runtimeKey) return;
-          var task = _downloading["$ep$index"];
+          var task = _downloading[(ep, index)];
           if (task == null) {
             throw Exception("Task not started");
           }
@@ -349,7 +353,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           if (!task.isFinished) {
             throw Exception("Task not finished");
           }
-          _downloading.remove("$ep$index");
+          _downloading.remove((ep, index));
           index++;
           _downloadedNum++;
           await updateInfo?.call();
@@ -387,7 +391,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 
   void _stopAllTasks() {
-    var shouldRemove = <String>[];
+    var shouldRemove = <(int, int)>[];
     for(var entry in _downloading.entries) {
       if(!entry.value.isFinished) {
         entry.value.cancel();

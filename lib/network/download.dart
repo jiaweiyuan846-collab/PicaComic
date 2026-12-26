@@ -6,6 +6,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:flutter/widgets.dart' hide Row;
 import 'package:path_provider/path_provider.dart';
@@ -326,7 +327,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
         }
       }
-      final specs = <(String, String, List<int>?, int)>[];
+      final specs = <(String, String, List<int>?, int, int?)>[];
       for (final row in rows) {
         DownloadedItem? comic;
         var folder = "";
@@ -347,8 +348,13 @@ class DownloadManager with _DownloadDb implements Listenable {
             List<int>.from(comic.downloadedEps),
           _ => null,
         };
-        specs.add(
-            (comic.name, "${staged.path}/$folder", chapters, comic.eps.length));
+        specs.add((
+          comic.name,
+          "${staged.path}/$folder",
+          chapters,
+          comic.eps.length,
+          chapters == null ? comic.pageCount : null,
+        ));
       }
       final (missing, unclear) =
           await Isolate.run(() => _findMissingInLibrary(specs));
@@ -382,11 +388,12 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// in [specs], and all images whose completeness can only be confirmed by
   /// [canDecode] on the main isolate.
   static (Map<int, String>, List<(int, String, String)>)
-      _findMissingInLibrary(List<(String, String, List<int>?, int)> specs) {
+      _findMissingInLibrary(
+          List<(String, String, List<int>?, int, int?)> specs) {
     final missing = <int, String>{};
     final unclear = <(int, String, String)>[];
     String? check(int comic) {
-      final (_, comicPath, chapters, epCount) = specs[comic];
+      final (_, comicPath, chapters, epCount, pageCount) = specs[comic];
       if (!Directory(comicPath).existsSync()) return comicPath.split("/").last;
       var checked = 0;
       for (final chapter in chapters ?? const [-1]) {
@@ -397,9 +404,11 @@ class DownloadManager with _DownloadDb implements Listenable {
           if (chapter >= epCount) continue;
           return name;
         }
-        // Numbered without gaps, starting with 0.
+        // Numbered without gaps, starting with 0. That the last ones are
+        // missing can only be seen when their number is known.
         final pages = pageFiles(directory);
-        for (int i = 0; i == 0 || i < pages.length; i++) {
+        final count = max(pages.length, pageCount ?? 1);
+        for (int i = 0; i == 0 || i < count; i++) {
           final file = pages[i];
           if (file == null || file.lengthSync() == 0) return "$name${i + 1}";
           final whole = isWholeImage(file.readAsBytesSync());
@@ -517,10 +526,9 @@ class DownloadManager with _DownloadDb implements Listenable {
           owned.add(".pica-recycle-${row["token"]}");
         }
       }
-      for (final item in Directory(root).listSync(followLinks: false)) {
-        if (item is Directory && item.name.startsWith('.pica-del-')) {
-          owned.add(item.name);
-        }
+      // Only these, the user can have a folder with such a name as well.
+      for (final row in _db!.select("SELECT staged FROM pending_delete")) {
+        owned.add(row["staged"]);
       }
       final names = [for (final item in incoming.listSync()) item.name];
       final comics = [
@@ -1061,7 +1069,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     } else {
       downloadPath = "$path/${getDirectory(id)}/$ep/";
     }
-    var fileName  = _downloadedFileName["$id$ep$index"];
+    var fileName  = _downloadedFileName[(id, ep, index)];
     if(fileName != null) {
       var file = File(downloadPath + fileName);
       if(await file.exists()) return file;
@@ -1071,12 +1079,12 @@ class DownloadManager with _DownloadDb implements Listenable {
       if(_downloadedFileName.length > 2000) {
         _downloadedFileName.remove(_downloadedFileName.keys.first);
       }
-      _downloadedFileName["$id$ep$i"] = file.name;
+      _downloadedFileName[(id, ep, i)] = file.name;
     }
     return pages[index] ?? (throw Exception("File not found"));
   }
 
-  static final _downloadedFileName = <String, String>{};
+  static final _downloadedFileName = <(String, int, int), String>{};
 
   ///获取封面, 所有漫画源通用
   File getCover(String id) {
