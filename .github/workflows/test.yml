@@ -1,0 +1,78 @@
+name: Test
+run-name: Test
+on:
+  push:
+    branches:
+      - "jiaweiyuan846-collab/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+env:
+  FLUTTER_VERSION: "3.50.3"
+  FLUTTER_COMMIT: "493b58a7f990b9f69491a0116208c713946ece77"
+jobs:
+  # windows-2022 keeps Visual Studio 2022, the compiler of newer images changes.
+  Check:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        run: &install_flutter |
+          git clone --quiet --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP/flutter"
+          if ((git -C "$env:RUNNER_TEMP/flutter" rev-parse HEAD) -ne $env:FLUTTER_COMMIT) { throw 'This is not the expected Flutter commit.' }
+          "$env:RUNNER_TEMP/flutter/bin" >> $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP/flutter/bin/flutter.bat" --suppress-analytics --version
+      - name: Install the locked packages
+        run: ./tool/get_packages.ps1
+      - name: Compile the zip library
+        run: ./tool/build_zip_library.ps1 -OutDir build/native
+      - name: Test and analyze
+        timeout-minutes: 10
+        run: ./tool/check.ps1 -NativeLibs build/native -Jobs 4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: check-logs
+          path: build/check
+          retention-days: 7
+  Windows_App:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        run: *install_flutter
+      - name: Install the locked packages
+        run: ./tool/get_packages.ps1 -InPlace
+      - name: Build
+        env:
+          # flutter_inappwebview_windows still uses <experimental/coroutine>.
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+        run: |
+          New-Item -ItemType Directory -Force build/check | Out-Null
+          flutter build windows --release --no-pub 2>&1 | Tee-Object build/check/build.log
+          exit $LASTEXITCODE
+      - name: Keep the app offline
+        run: |
+          Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Allow
+          $exe = (Resolve-Path build/windows/x64/runner/Release/pica_comic.exe).Path
+          New-NetFirewallRule -DisplayName 'Pica Comic offline' -Direction Outbound -Program $exe -Action Block | Out-Null
+      - name: Start once
+        run: ./tool/smoke_windows.ps1 | Tee-Object build/check/smoke.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: windows-app-logs
+          path: build/check
+          retention-days: 7
