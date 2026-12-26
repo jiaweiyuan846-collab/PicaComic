@@ -14,7 +14,6 @@ import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
-import 'package:pica_comic/tools/save_image.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
 
 import 'reader_test_harness.dart';
@@ -135,6 +134,29 @@ class _CustomCollisionData extends CustomReadingData {
       ..createSync(recursive: true)
       ..writeAsBytesSync(bytes);
     yield DownloadProgress(bytes.length, bytes.length, url, file.path, bytes);
+  }
+}
+
+class _SameBasenameFavData extends FakeReadingData {
+  _SameBasenameFavData(
+    super.id,
+    super.lengths, {
+    required this.sameBasename,
+  });
+
+  final bool sameBasename;
+
+  @override
+  Stream<DownloadProgress> loadImageNetwork(int ep, int page, String url) {
+    final bytes = Uint8List.fromList([
+      ...kTinyPngBytes,
+      ...utf8.encode('|ep=$ep|page=$page'),
+    ]);
+    final name = sameBasename ? 'image.png' : '$page.png';
+    final file = File('${App.dataPath}/fav_src/$id/$ep/p$page/$name')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(bytes);
+    return Stream.value(DownloadProgress(bytes.length, bytes.length, url, file.path, bytes));
   }
 }
 
@@ -350,6 +372,95 @@ void main() {
         final p2 =
             data.createImageProvider(11, 0, '0.png') as StreamImageProvider;
         expect(p1, isNot(equals(p2)));
+      },
+    );
+  });
+
+  // =========================================================================
+  // Category 3-B: persistentCurrentImage collides for pages in same chapter
+  // =========================================================================
+  group('Category 3-B: collecting two pages in same chapter must not collide on persisted file', () {
+    Future<void> runCollectTwoPages(
+      WidgetTester tester, {
+      required String id,
+      required bool sameBasename,
+    }) async {
+      appdata.settings[9] = '1';
+      final d = _SameBasenameFavData(id, [2], sameBasename: sameBasename);
+      await h.open(tester, d, ep: 1, page: 1);
+      await h.settle(tester);
+
+      final favId = '${d.sourceKey}-${d.id}';
+
+      // Collect page 1 via toolbar button.
+      await h.openToolbar(tester);
+      await tester.tap(find.byIcon(Icons.favorite_outline));
+      await h.waitUntil(
+        tester,
+        () => ImageFavoriteManager.getAll()
+            .any((e) => e.id == favId && e.ep == 1 && e.page == 1),
+      );
+      await h.settle(tester);
+
+      // Wait for the "已添加至图片收藏" toast overlay to dismiss before tapping again.
+      await tester.pump(const Duration(seconds: 3));
+      await h.settle(tester);
+
+      // Go to page 2 and collect page 2 via toolbar button (toolbar stays open).
+      h.logic().jumpToPage(2);
+      await h.settle(tester);
+      await tester.tap(find.byIcon(Icons.favorite_outline));
+      await h.waitUntil(
+        tester,
+        () => ImageFavoriteManager.getAll()
+            .any((e) => e.id == favId && e.ep == 1 && e.page == 2),
+      );
+      await h.settle(tester);
+
+      await h.close(tester);
+
+      final favs = ImageFavoriteManager.getAll()
+          .where((e) => e.id == favId)
+          .toList()
+        ..sort((a, b) => a.page.compareTo(b.page));
+      expect(favs.length, 2);
+
+      final f1 = File('${App.dataPath}/images/${favs[0].imagePath}');
+      final f2 = File('${App.dataPath}/images/${favs[1].imagePath}');
+      expect(f1.existsSync(), isTrue);
+      expect(f2.existsSync(), isTrue);
+      expect(
+        favs[0].imagePath,
+        isNot(favs[1].imagePath),
+        reason:
+            'Two distinct pages in the same chapter must not persist to the same image filename',
+      );
+      expect(
+        f1.readAsBytesSync(),
+        isNot(equals(f2.readAsBytesSync())),
+        reason: 'Page 2 favorite must store page 2 bytes, not reuse page 1 file',
+      );
+    }
+
+    testWidgets(
+      'baseline: distinct source filenames in same chapter persist separate image files',
+      (tester) async {
+        await runCollectTwoPages(
+          tester,
+          id: 'cat3b_baseline',
+          sameBasename: false,
+        );
+      },
+    );
+
+    testWidgets(
+      'must-fix: same source basename on two pages of same chapter must not overwrite or reuse page 1 file',
+      (tester) async {
+        await runCollectTwoPages(
+          tester,
+          id: 'cat3b_mustfix',
+          sameBasename: true,
+        );
       },
     );
   });
