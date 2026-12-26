@@ -18,6 +18,7 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/pages/download_page.dart' show ReadComic;
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1512,6 +1513,179 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 5));
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  // =========================================================================
+  // 8. Offline: downloaded comic auto-scrolls to end, NextBookView only offers
+  //    openable books while offline, and reconnecting syncs without data loss
+  // =========================================================================
+  group('8. offline downloaded auto-scroll, NextBookView, and reconnect sync',
+      skip: zipMissing, () {
+    testWidgets(
+        'baseline: downloaded comic auto-scrolls to end offline, opens downloaded next book offline, and syncs all records after reconnecting',
+        (tester) async {
+      // Simulate full offline: source requests fail and WebDAV server is down.
+      registerSource(
+        searchError: 'no connection',
+        loadInfo: (_) async => const Res.error('no connection'),
+      );
+      server.failure = 'offline';
+
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        addFav('Shelf', 'b8_dl_cur',
+            title: 'Offline Book 1', author: 'OfflineAuthor');
+        addFav('Shelf', 'b8_dl_next',
+            title: 'Offline Book 2', author: 'OfflineAuthor');
+        downloadComic('b8_dl_cur',
+            pages: 3, title: 'Offline Book 1', author: 'OfflineAuthor');
+        downloadComic('b8_dl_next',
+            pages: 4, title: 'Offline Book 2', author: 'OfflineAuthor');
+        await HistoryManager().addHistory(History(
+          HistoryType(_kSourceKey.hashCode),
+          DateTime.now(),
+          'Offline Book 1',
+          'OfflineAuthor',
+          '',
+          0,
+          0,
+          'b8_dl_cur',
+          {},
+          null,
+        ));
+      });
+      registerSource(
+        searchError: 'no connection',
+        loadInfo: (_) async => const Res.error('no connection'),
+      );
+
+      final downloaded1 = (await tester.runAsync(
+          () => DownloadManager().getComicOrNull('$_kSourceKey-b8_dl_cur')))!;
+      await h.open(tester, downloaded1.readingData);
+      await h.waitUntil(tester, () => h.logic().seen != null,
+          timeout: const Duration(seconds: 15));
+
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      expect(h.logic().autoScrolling, isFalse);
+      expect(h.logic().hasSeenEnd, isTrue);
+
+      // Wait dwell timer for NextBookView to open offline.
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('接着看'), findsOneWidget);
+      expect(find.textContaining('加载失败'), findsOneWidget);
+      expect(find.text('Offline Book 2'), findsOneWidget);
+
+      // Tap "看下一本" to open the downloaded next book completely offline.
+      await tester.tap(find.text('看下一本'));
+      await h.waitUntil(
+        tester,
+        () =>
+            StateController.findOrNull<ComicReadingPageLogic>()?.data.id ==
+                'b8_dl_next' &&
+            h.logic().seen != null,
+        timeout: const Duration(seconds: 15),
+      );
+      await h.scroll(tester, 600);
+      await h.settle(tester);
+      final nextReadPage = h.logic().index;
+      expect(nextReadPage, greaterThanOrEqualTo(2));
+      await h.close(tester);
+
+      // Offline upload fails gracefully, marks pending, keeps local DB intact.
+      await runOnA(tester, () async {
+        expect(await Webdav.uploadData(), isFalse);
+        expect(Webdav.state.pending, isTrue);
+      });
+      expect(cluster.deviceA.readHistoryRow('b8_dl_cur')!['finished'], 1);
+      expect(cluster.deviceA.readHistoryRow('b8_dl_next')!['page'], nextReadPage);
+
+      // Come back online -> upload succeeds and device B syncs all records.
+      server.failure = '';
+      await runOnA(tester, () async {
+        await upload();
+        expect(Webdav.state.pending, isFalse);
+      });
+      await runOnB(tester, download);
+
+      final row1B = cluster.deviceB.readHistoryRow('b8_dl_cur')!;
+      expect((row1B['ep'], row1B['page'], row1B['finished']), (1, 3, 1));
+      final row2B = cluster.deviceB.readHistoryRow('b8_dl_next')!;
+      expect((row2B['ep'], row2B['page']), (1, nextReadPage));
+    });
+
+    testWidgets(
+        'bug: offline NextBookView must only offer openable downloaded books and not fail by recommending an un-downloaded favorite first',
+        (tester) async {
+      registerSource(
+        searchError: 'no connection',
+        loadInfo: (_) async => const Res.error('no connection'),
+      );
+      server.failure = 'offline';
+
+      await runOnA(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[91] = '400';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        // Folder order: current (downloaded) -> online-only (NOT downloaded) ->
+        // next (downloaded).
+        addFav('Shelf', 'b8_off_cur',
+            title: 'Offline Current', author: 'OfflineAuthor');
+        addFav('Shelf', 'b8_off_online',
+            title: 'Online Only Favorite', author: 'OfflineAuthor');
+        addFav('Shelf', 'b8_off_dl',
+            title: 'Downloaded Next', author: 'OfflineAuthor');
+        downloadComic('b8_off_cur',
+            pages: 3, title: 'Offline Current', author: 'OfflineAuthor');
+        downloadComic('b8_off_dl',
+            pages: 3, title: 'Downloaded Next', author: 'OfflineAuthor');
+        await HistoryManager().addHistory(History(
+          HistoryType(_kSourceKey.hashCode),
+          DateTime.now(),
+          'Offline Current',
+          'OfflineAuthor',
+          '',
+          0,
+          0,
+          'b8_off_cur',
+          {},
+          null,
+        ));
+      });
+      registerSource(
+        searchError: 'no connection',
+        loadInfo: (_) async => const Res.error('no connection'),
+      );
+
+      final downloadedCur = (await tester.runAsync(
+          () => DownloadManager().getComicOrNull('$_kSourceKey-b8_off_cur')))!;
+      await h.open(tester, downloadedCur.readingData);
+      await h.waitUntil(tester, () => h.logic().seen != null,
+          timeout: const Duration(seconds: 15));
+
+      await startAutoScroll(tester);
+      await scrollAutoToRest(tester);
+      await pumpRun(tester, 4500, step: 100);
+      await h.waitForAsyncIo(tester);
+
+      expect(h.logic().isAtNextBook, isTrue);
+      // Author search already failed offline, yet NextBookView still lists the
+      // un-downloaded favorite ahead of the downloaded book.
+      expect(
+        h.logic().nextBook.books.every((b) => b.isDownloaded),
+        isTrue,
+        reason:
+            'while offline, NextBookView should only offer openable downloaded books, got: ${h.logic().nextBook.books.map((b) => "${b.title}(dl=${b.isDownloaded})").toList()}',
+      );
+      expect(find.text('Online Only Favorite'), findsNothing);
+      await h.close(tester);
     });
   });
 }
