@@ -12,7 +12,7 @@ typedef ScanUpdate = ({
 });
 typedef _Job = (String, List<BookInput>, String?, SendPort);
 
-void _scan(_Job job) {
+Future<void> _scan(_Job job) async {
   final (root, books, cache, port) = job;
   final index = Candidates();
   int count = 0, pages = 0, bytes = 0;
@@ -30,8 +30,14 @@ void _scan(_Job job) {
 
   for (final book in books) {
     try {
-      final v = scanVolume(root, book, cache == null ? null : Directory(cache),
-          progress: (n) => report(n));
+      Volume? volume;
+      for (volume in scanPages(
+          root, book, cache == null ? null : Directory(cache),
+          progress: (n) => report(n))) {
+        // The isolate can be stopped here.
+        await Future.delayed(Duration.zero);
+      }
+      final v = volume!;
       final matches = index.add(v).toList();
       pages += v.pages.length;
       bytes += v.bytes;
@@ -47,7 +53,9 @@ void _scan(_Job job) {
   port.send(true);
 }
 
-/// Only the isolate reads image bytes. Cancelling also stops an in-flight decode.
+/// Only the isolate reads image bytes. Cancelling waits until it has finished
+/// the current page. Stopped in the middle of it, the file would stay open, and
+/// Windows could not move or delete the comic.
 Stream<ScanUpdate> scanLibrary(
     String root, List<BookInput> books, String? cache) {
   final port = ReceivePort();
@@ -59,7 +67,7 @@ Stream<ScanUpdate> scanLibrary(
 
   Future<void> stop() {
     cancelled = true;
-    if (!exited.isCompleted) worker?.kill(priority: Isolate.immediate);
+    if (!exited.isCompleted) worker?.kill(priority: Isolate.beforeNextEvent);
     return exited.future;
   }
 
