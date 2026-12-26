@@ -928,6 +928,17 @@ class _ImportRollbackPreserved implements Exception {
   String toString() => '$message ($cause)';
 }
 
+/// Internal rollback inside `_importSources` or `_replaceCookies` threw while
+/// the only copy of the original still sits in staging.
+class _InternalRollbackFailed implements Exception {
+  final Object cause;
+  final bool sources;
+  final bool cookies;
+
+  const _InternalRollbackFailed(this.cause,
+      {this.sources = false, this.cookies = false});
+}
+
 /// Move un-restored originals out of [staging] to a protected folder under
 /// [dataPath] that is never auto-cleaned.
 ({String? path, bool keepStaging}) _preserveFailedRollback(
@@ -949,6 +960,9 @@ class _ImportRollbackPreserved implements Exception {
         [recoveryRoot.path], 'backup_${DateTime.now().millisecondsSinceEpoch}');
     target = Directory('${recoveryRoot.path}/$dirName')..createSync();
   } catch (_) {
+    try {
+      File('$staging/.keep').createSync();
+    } catch (_) {}
     return (path: staging, keepStaging: true);
   }
   if (hasSources) {
@@ -971,7 +985,15 @@ class _ImportRollbackPreserved implements Exception {
     try {
       target.deleteSync();
     } catch (_) {}
+    try {
+      File('$staging/.keep').createSync();
+    } catch (_) {}
     return (path: staging, keepStaging: true);
+  }
+  if (keepStaging) {
+    try {
+      File('$staging/.keep').createSync();
+    } catch (_) {}
   }
   return (
     path: keepStaging ? '${target.path}, $staging' : target.path,
@@ -1062,8 +1084,13 @@ Future<Map<String, dynamic>> importBackup(String file,
   // Only used here. The library is never allowed inside the data directory.
   final parent = Directory('$path/import_staging');
   final current = DownloadManager().path;
-  if (current != null && !overlapsAppData(current)) {
-    await parent.deleteIgnoreError(recursive: true); // after a crash
+  if (current != null && !overlapsAppData(current) && parent.existsSync()) {
+    for (final child in parent.listSync()) {
+      if (child is Directory && File('${child.path}/.keep').existsSync()) {
+        continue;
+      }
+      await child.deleteIgnoreError(recursive: true); // after a crash
+    }
   }
   parent.createSync(recursive: true);
   final staging = parent.createTempSync().path;
@@ -1184,8 +1211,8 @@ Future<Map<String, dynamic>> importBackup(String file,
     return json;
   } catch (err) {
     await undoAppdata?.call();
-    var cookiesUndoFailed = false;
-    var sourcesUndoFailed = false;
+    var cookiesUndoFailed = err is _InternalRollbackFailed && err.cookies;
+    var sourcesUndoFailed = err is _InternalRollbackFailed && err.sources;
     try {
       undoCookies?.call();
     } catch (e) {
@@ -1209,7 +1236,8 @@ Future<Map<String, dynamic>> importBackup(String file,
       if (preserved.path case final savedPath?) {
         final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
         onNotice?.call(notice);
-        throw _ImportRollbackPreserved(notice, err);
+        throw _ImportRollbackPreserved(
+            notice, err is _InternalRollbackFailed ? err.cause : err);
       }
     }
     rethrow;
@@ -1283,8 +1311,16 @@ void Function() _replaceCookies(File checked, String staging) {
     checked.renameSync(live.path); // There is always a complete database.
     replaced = true;
     jar?.init();
-  } catch (_) {
-    undo();
+  } catch (e) {
+    try {
+      undo();
+    } catch (rollbackError) {
+      Log.error("importData",
+          "Could not restore the cookies (${rollbackError.runtimeType})");
+      if (replaced && existed && previous.existsSync()) {
+        throw _InternalRollbackFailed(e, cookies: true);
+      }
+    }
     rethrow;
   }
   return undo;
@@ -1302,8 +1338,16 @@ void Function() _replaceCookies(File checked, String staging) {
     if (hadCurrent) current.renameSync(old.path);
     try {
       from.renameSync(current.path);
-    } catch (_) {
-      if (hadCurrent && old.existsSync()) old.renameSync(current.path);
+    } catch (e) {
+      if (hadCurrent && old.existsSync()) {
+        try {
+          old.renameSync(current.path);
+        } catch (rollbackError) {
+          Log.error(
+              "importData", "Could not restore comic sources ($rollbackError)");
+          throw _InternalRollbackFailed(e, sources: true);
+        }
+      }
       rethrow;
     }
     return (
