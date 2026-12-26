@@ -160,16 +160,18 @@ class LoadingDialogController {
   }
 }
 
-/// Placed in a waiting dialog that the user can not close. Counts by its own
-/// life, the dialog may also disappear without [LoadingDialogController.close].
+/// Placed in what the user must not leave: a waiting dialog that can not be
+/// closed, or the app lock. The user can not go back, and the side bar stays
+/// closed. Counts by its own life, a dialog may also disappear without
+/// [LoadingDialogController.close].
 class BlockingDialogScope extends StatefulWidget {
   const BlockingDialogScope({super.key, required this.child});
 
   final Widget child;
 
-  static int _count = 0;
+  static final openCount = ValueNotifier(0);
 
-  static bool get isOpen => _count > 0;
+  static bool get isOpen => openCount.value > 0;
 
   @override
   State<BlockingDialogScope> createState() => _BlockingDialogScopeState();
@@ -179,12 +181,12 @@ class _BlockingDialogScopeState extends State<BlockingDialogScope> {
   @override
   void initState() {
     super.initState();
-    BlockingDialogScope._count++;
+    BlockingDialogScope.openCount.value++;
   }
 
   @override
   void dispose() {
-    BlockingDialogScope._count--;
+    BlockingDialogScope.openCount.value--;
     super.dispose();
   }
 

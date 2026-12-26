@@ -238,44 +238,75 @@ void main() {
     expect(spinner, findsNothing);
   });
 
-  testWidgets('Esc and the side button do not skip the app lock',
-      (tester) async {
-    addTearDown(() => AuthPage.lock = false);
-    // The system asks and gets no answer.
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('plugins.flutter.io/local_auth'),
-        (call) => Completer<bool>().future);
-    await tester.pumpWidget(
-        MaterialApp(navigatorKey: App.navigatorKey, home: const Scaffold()));
-    App.globalTo(() => const AuthPage());
-    await settle(tester);
-    expect(find.byType(AuthPage), findsOneWidget);
-    await back(tester);
-    expect(find.byType(AuthPage), findsOneWidget);
-  });
-
-  testWidgets('the side bar stays closed while a waiting dialog is open',
-      (tester) async {
+  Future<void> pumpWindow(WidgetTester tester, Widget home) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('window_manager'), (call) async => false);
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey,
         builder: (context, child) => WindowFrame(child!),
-        home: const Scaffold()));
-    Future<bool> opensSideBar() async {
-      await tester.tapAt(const Offset(20, 18));
-      await settle(tester);
-      return tester.getTopLeft(find.byIcon(Icons.settings)).dx >= 0;
-    }
+        home: home));
+    await settle(tester);
+  }
 
+  bool sideBarIsOpen(WidgetTester tester) =>
+      tester.getTopLeft(find.byIcon(Icons.settings)).dx >= 0;
+
+  Future<bool> opensSideBar(WidgetTester tester) async {
+    await tester.tapAt(const Offset(20, 18));
+    await settle(tester);
+    return sideBarIsOpen(tester);
+  }
+
+  for (final first in [true, false]) {
+    testWidgets(
+        first
+            ? 'the app lock can not be skipped when the app is started'
+            : 'the app lock can not be skipped when coming back to the app',
+        (tester) async {
+      AuthPage.initial = first;
+      addTearDown(() {
+        AuthPage.initial = true;
+        AuthPage.lock = false;
+      });
+      final answer = Completer<bool>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/local_auth'),
+          (call) => answer.future);
+      await pumpWindow(tester, first ? const AuthPage() : const Scaffold());
+      if (!first) {
+        expect(await opensSideBar(tester), isTrue);
+        App.globalTo(() => const AuthPage());
+        await settle(tester);
+        expect(sideBarIsOpen(tester), isFalse);
+      }
+      expect(find.byType(AuthPage), findsOneWidget);
+      await back(tester);
+      expect(find.byType(AuthPage), findsOneWidget);
+      expect(await opensSideBar(tester), isFalse);
+
+      if (first) {
+        App.offAll(() => const Scaffold()); // Instead of the main page.
+      } else {
+        await tester.tapAt(const Offset(400, 300));
+        answer.complete(true);
+      }
+      await settle(tester);
+      expect(find.byType(AuthPage), findsNothing);
+      expect(await opensSideBar(tester), isTrue);
+    }, skip: !Platform.isWindows); // The menu button is elsewhere on macOS.
+  }
+
+  testWidgets('the side bar stays closed while a waiting dialog is open',
+      (tester) async {
+    await pumpWindow(tester, const Scaffold());
     showLoadingDialog(App.globalContext!,
         allowCancel: false, barrierDismissible: false);
     await settle(tester);
-    expect(await opensSideBar(), isFalse);
+    expect(await opensSideBar(tester), isFalse);
     // As after clearing all data, nobody closes the dialog.
     App.offAll(() => const Scaffold());
     await settle(tester);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(await opensSideBar(), isTrue);
+    expect(await opensSideBar(tester), isTrue);
   }, skip: !Platform.isWindows); // The menu button is elsewhere on macOS.
 }
