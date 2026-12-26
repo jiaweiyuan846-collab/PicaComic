@@ -76,6 +76,9 @@ extension AutoScroll on ComicReadingPageLogic {
   }
 }
 
+/// 小条无人操作这么久后收起, 只留下停止按钮
+const _kAutoScrollBarTimeout = Duration(seconds: 3);
+
 /// 正在自动滚动时显示的小条, 用于调整快慢和停止. 滚动由它的[Ticker]驱动, 阅读器退出或
 /// 被其它页面遮挡后不再滚动
 class AutoScrollBar extends StatefulWidget {
@@ -99,6 +102,13 @@ class _AutoScrollBarState extends State<AutoScrollBar>
 
   bool _hidden = false;
 
+  bool _collapsed = false;
+
+  /// 手指或鼠标在小条上, 此时不收起
+  bool _pressed = false, _hovered = false;
+
+  Duration _loadingTime = Duration.zero;
+
   @override
   void initState() {
     super.initState();
@@ -121,22 +131,59 @@ class _AutoScrollBarState extends State<AutoScrollBar>
     final passed = elapsed - _lastTick;
     _lastTick = elapsed;
     // 设置, 章节列表和选图的弹窗打开时等待
-    if (_route?.isCurrent == false) return;
+    if (_route?.isCurrent == false) {
+      logic._barIdleTime = Duration.zero;
+      return;
+    }
     logic._autoScroll(passed);
     if (!mounted || !logic.autoScrolling || logic.isLoading) return;
-    final status = logic._screenStatus;
-    if (status != _status || logic.tools != _hidden) {
+    var status = logic._screenStatus;
+    if (status == ComicImageStatus.loading) {
+      // 图片很快就能显示时不必提示
+      _loadingTime += passed;
+      if (_loadingTime < const Duration(milliseconds: 300)) status = _status;
+    } else {
+      _loadingTime = Duration.zero;
+    }
+    if (_pressed || _hovered || logic.tools) {
+      logic._barIdleTime = Duration.zero;
+    } else if (status == ComicImageStatus.loaded) {
+      logic._barIdleTime += passed;
+    }
+    final collapsed = status == ComicImageStatus.loaded &&
+        logic._barIdleTime >= _kAutoScrollBarTimeout;
+    if (status != _status ||
+        logic.tools != _hidden ||
+        collapsed != _collapsed) {
       setState(() {
         _status = status;
         _hidden = logic.tools;
+        _collapsed = logic._barCollapsed = collapsed;
       });
     }
   }
 
   void _changeSpeed(int offset) {
     setState(() => autoScrollSpeed += offset);
+    logic._barIdleTime = Duration.zero;
     appdata.updateSettings();
   }
+
+  Widget _buildStatus(ColorScheme colors) => switch (_status) {
+        ComicImageStatus.loaded => Text("${autoScrollSpeed}px/s"),
+        ComicImageStatus.loading => Text("等待加载".tl),
+        ComicImageStatus.failed => TextButton(
+            onPressed: logic._retryFailed,
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            child: Row(
+              children: [
+                Icon(Icons.error_outline, size: 18, color: colors.error),
+                const SizedBox(width: 4),
+                Text("重试".tl),
+              ],
+            ),
+          ),
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -148,52 +195,59 @@ class _AutoScrollBarState extends State<AutoScrollBar>
       bottom: 12 + MediaQuery.of(context).padding.bottom,
       child: Listener(
         // 不触发阅读器的点按翻页
-        onPointerDown: (_) => TapController.ignoreNextTap = true,
+        onPointerDown: (_) {
+          TapController.ignoreNextTap = true;
+          _pressed = true;
+        },
+        onPointerUp: (_) => _pressed = false,
+        onPointerCancel: (_) => _pressed = false,
         child: Material(
           // 不透明并且有描边, 在深色和浅色的图片上都能看清
           color: colors.surfaceContainerHigh,
           elevation: 2,
           shape: StadiumBorder(side: BorderSide(color: colors.outline)),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: MouseRegion(
+            onEnter: (_) => _hovered = true,
+            onExit: (_) => _hovered = false,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                IconButton(
-                  tooltip: "调慢".tl,
-                  icon: const Icon(Icons.remove),
-                  onPressed: autoScrollSpeed > _kMinAutoScrollSpeed
-                      ? () => _changeSpeed(-_kAutoScrollSpeedStep)
-                      : null,
-                ),
-                SizedBox(
-                  width: 64,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: switch (_status) {
-                      ComicImageStatus.loaded => Text("${autoScrollSpeed}px/s"),
-                      ComicImageStatus.loading => Text("等待加载".tl),
-                      ComicImageStatus.failed => TextButton(
-                          onPressed: logic._retryFailed,
-                          style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                          child: Row(
-                            children: [
-                              Icon(Icons.error_outline,
-                                  size: 18, color: colors.error),
-                              const SizedBox(width: 4),
-                              Text("重试".tl),
-                            ],
-                          ),
-                        ),
-                    },
+                _Fold(
+                  open: _status == ComicImageStatus.loaded && !_collapsed,
+                  child: IconButton(
+                    tooltip: "调慢".tl,
+                    icon: const Icon(Icons.remove),
+                    onPressed: autoScrollSpeed > _kMinAutoScrollSpeed
+                        ? () => _changeSpeed(-_kAutoScrollSpeedStep)
+                        : null,
                   ),
                 ),
-                IconButton(
-                  tooltip: "调快".tl,
-                  icon: const Icon(Icons.add),
-                  onPressed: autoScrollSpeed < _kMaxAutoScrollSpeed
-                      ? () => _changeSpeed(_kAutoScrollSpeedStep)
-                      : null,
+                _Fold(
+                  open: !_collapsed,
+                  child: AnimatedPadding(
+                    duration: _Fold.duration,
+                    curve: Curves.easeInOut,
+                    padding: _status == ComicImageStatus.loaded
+                        ? EdgeInsets.zero
+                        : const EdgeInsets.only(left: 16, right: 4),
+                    child: SizedBox(
+                      width: 64,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: _buildStatus(colors),
+                      ),
+                    ),
+                  ),
+                ),
+                _Fold(
+                  open: _status == ComicImageStatus.loaded && !_collapsed,
+                  child: IconButton(
+                    tooltip: "调快".tl,
+                    icon: const Icon(Icons.add),
+                    onPressed: autoScrollSpeed < _kMaxAutoScrollSpeed
+                        ? () => _changeSpeed(_kAutoScrollSpeedStep)
+                        : null,
+                  ),
                 ),
                 IconButton.filled(
                   tooltip: "停止自动滚动".tl,
@@ -202,6 +256,37 @@ class _AutoScrollBarState extends State<AutoScrollBar>
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 横向收起[child], 收起后不占位置也不能操作
+class _Fold extends StatelessWidget {
+  const _Fold({required this.open, required this.child});
+
+  static const duration = Duration(milliseconds: 200);
+
+  final bool open;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ExcludeFocus(
+      excluding: !open,
+      child: ExcludeSemantics(
+        excluding: !open,
+        child: ClipRect(
+          child: AnimatedAlign(
+            duration: duration,
+            curve: Curves.easeInOut,
+            alignment: Alignment.centerRight,
+            widthFactor: open ? 1 : 0,
+            heightFactor: 1,
+            child: child,
           ),
         ),
       ),

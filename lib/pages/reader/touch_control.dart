@@ -283,6 +283,11 @@ class TapController {
 
   static void _handleClick(PointerUpEvent detail, ComicReadingPageLogic logic,
       BuildContext context) {
+    // 小条收起时, 点按只用于展开它
+    if (logic.autoScrolling && logic._barCollapsed) {
+      logic._barIdleTime = Duration.zero;
+      return;
+    }
     bool flag = false;
     bool flag2 = false;
     final range = int.parse(appdata.settings[40]) / 100;

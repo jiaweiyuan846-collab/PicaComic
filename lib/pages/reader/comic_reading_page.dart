@@ -349,6 +349,8 @@ class ComicReadingPage extends StatelessWidget {
                 onPointerMove: TapController.onPointerMove,
                 onPointerUp: TapController.onTapUp,
                 onPointerDown: TapController.onTapDown,
+                // 移动鼠标时展开自动滚动的小条
+                onPointerHover: (_) => logic._barIdleTime = Duration.zero,
                 behavior: HitTestBehavior.translucent,
                 onPointerCancel: TapController.onTapCancel,
                 child: Stack(

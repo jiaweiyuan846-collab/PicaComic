@@ -867,6 +867,12 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   /// 自动滚动时手指按住屏幕的时间
   Duration _heldTime = Duration.zero;
 
+  /// 自动滚动的小条是否已收起, 由[AutoScrollBar]更新
+  bool _barCollapsed = false;
+
+  /// 小条多久没有操作, 归零后展开
+  Duration _barIdleTime = Duration.zero;
+
   void toggleAutoScroll() {
     if (autoScrolling) {
       stopAutoReading();
@@ -874,6 +880,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     }
     runningAutoPageTurning = false;
     autoScrolling = true;
+    _barCollapsed = false;
+    _barIdleTime = Duration.zero;
     if (tools) toggleTools();
     update();
   }

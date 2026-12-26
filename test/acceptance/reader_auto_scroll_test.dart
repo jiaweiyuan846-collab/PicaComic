@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -176,6 +177,124 @@ void main() {
     expect(offset(), closeTo(stoppedAt, 10), reason: '点停止不能同时翻一屏');
     expect(h.logic().tools, isFalse);
     await h.close(tester);
+  });
+
+  Rect bar(WidgetTester tester) => tester.getRect(find
+      .descendant(
+          of: find.byType(AutoScrollBar), matching: find.byType(Material))
+      .first);
+
+  testWidgets('the bar shrinks to the stop button and a tap brings it back',
+      (tester) async {
+    appdata.settings[91] = '40';
+    final d = h.createComic([10]);
+    await h.open(tester, d);
+    await start(tester);
+    await run(tester, 300);
+    final open = bar(tester);
+    final stop = tester.getRect(find.byTooltip('停止自动滚动'));
+
+    // Using it keeps it open.
+    await run(tester, 2000);
+    await tester.tap(find.byTooltip('调快'));
+    await run(tester, 2000);
+    expect(bar(tester), open);
+    final press = await tester
+        .startGesture(tester.getCenter(find.byTooltip('调快')), pointer: 9);
+    await run(tester, 4000);
+    expect(bar(tester), open);
+    await press.up();
+    await run(tester, 2800);
+    expect(bar(tester), open);
+
+    // It shrinks step by step, the stop button stays where it was.
+    final widths = <double>[];
+    for (int i = 0; i < 30; i++) {
+      await run(tester, 20);
+      widths.add(bar(tester).width);
+    }
+    expect(widths.toSet().length, greaterThan(4), reason: '$widths');
+    for (int i = 1; i < widths.length; i++) {
+      expect(widths[i], lessThanOrEqualTo(widths[i - 1]));
+    }
+    expect(bar(tester).size, const Size(48, 48));
+    expect(tester.getRect(find.byTooltip('停止自动滚动')), stop);
+    expect(find.byTooltip('调快').hitTestable(), findsNothing);
+    expect(h.logic().autoScrolling, isTrue);
+
+    // The first tap only opens it, at the edge and in the middle.
+    for (final y in [850.0, 450.0]) {
+      final before = offset();
+      await tester.tapAt(Offset(100, y));
+      await run(tester, 300);
+      expect(bar(tester), open);
+      expect(offset() - before, lessThan(30), reason: '不能同时翻页');
+      expect(h.logic().tools, isFalse);
+      await run(tester, 3400);
+      expect(bar(tester).width, 48);
+    }
+
+    // While it is open, taps do what they always do.
+    await tester.tapAt(const Offset(100, 450));
+    await run(tester, 300);
+    await tester.tapAt(const Offset(100, 450));
+    await run(tester, 300);
+    expect(h.logic().tools, isTrue);
+    await h.closeToolbar(tester);
+    expect(bar(tester), open);
+
+    await run(tester, 3400);
+    await tester.tap(find.byTooltip('停止自动滚动'));
+    await tester.pump();
+    expect(h.logic().autoScrolling, isFalse);
+    await h.close(tester);
+  });
+
+  testWidgets('moving the mouse opens the bar', (tester) async {
+    appdata.settings[91] = '40';
+    final d = h.createComic([10]);
+    await h.open(tester, d);
+    await start(tester);
+    await run(tester, 3400);
+    expect(bar(tester).width, 48);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(100, 100));
+    await mouse.moveTo(const Offset(120, 120));
+    await run(tester, 300);
+    final open = bar(tester);
+    expect(open.width, greaterThan(150));
+    // Resting on the bar keeps it open, resting elsewhere does not.
+    await mouse.moveTo(open.centerLeft + const Offset(20, 0));
+    await run(tester, 4000);
+    expect(bar(tester), open);
+    await mouse.moveTo(const Offset(100, 100));
+    await run(tester, 3400);
+    expect(bar(tester).width, 48);
+    await mouse.removePointer();
+    await h.close(tester);
+  });
+
+  testWidgets('waiting and failed show only their state and the stop button',
+      (tester) async {
+    for (final broken in [false, true]) {
+      final d = h.createComic([2, 3]);
+      if (broken) {
+        FakeImage.broken.add('${d.id}/2/1');
+      } else {
+        FakeImage.hold('${d.id}/2/');
+      }
+      await h.open(tester, d);
+      tester.takeException();
+      await start(tester);
+      await runUntilStill(tester);
+      await run(tester, 4000);
+      expect(find.text(broken ? '重试' : '等待加载').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('调快').hitTestable(), findsNothing);
+      expect(find.byTooltip('调慢').hitTestable(), findsNothing);
+      expect(bar(tester).width, inInclusiveRange(100, 140));
+      expect(bar(tester).left, greaterThan(300), reason: '不能压住中间的章节标题');
+      await h.close(tester, allowImageError: true);
+    }
   });
 
   testWidgets('the distance depends on the time, not on the frame rate',
