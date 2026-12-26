@@ -9,6 +9,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -206,6 +208,19 @@ class _StallablePicacgDownload extends PicDownloadingItem {
     await releaseImage.future;
     yield DownloadProgress(1, 1, link, '', Uint8List.fromList(_validPngA));
   }
+}
+
+class _SaveLocationPicker extends FileSelectorPlatform {
+  _SaveLocationPicker(this.savePath);
+
+  final String? savePath;
+
+  @override
+  Future<FileSaveLocation?> getSaveLocation({
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async =>
+      savePath == null ? null : FileSaveLocation(savePath!);
 }
 
 void main() {
@@ -1270,6 +1285,82 @@ void main() {
           reason: 'updatePath must not be aborted by an interleaved delete()');
       expect(manager.isExists('moveBook'), isTrue);
       expect(File('${newDir.path}/moveBook/1/0.png').existsSync(), isTrue);
+    });
+  });
+
+  group('Category 5: user-facing outcome mismatch (false success / false failure)', () {
+    late Directory libDir;
+
+    setUp(() async {
+      manager.dispose();
+      await manager.idle;
+      libDir = Directory.systemTemp.createTempSync('pica-cat5-lib-');
+      appdata.settings[22] = libDir.path;
+      await manager.init();
+    });
+
+    tearDown(() async {
+      manager.dispose();
+      await manager.idle;
+      if (libDir.existsSync()) libDir.deleteSync(recursive: true);
+    });
+
+    test('baseline: exportComic saves zip to external desktop destination and returns true', () async {
+      Directory('${libDir.path}/comicOut/1').createSync(recursive: true);
+      File('${libDir.path}/comicOut/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'comicOut',
+        title: 'ComicOut',
+        directory: 'comicOut',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final outDir = Directory.systemTemp.createTempSync('pica-cat5-out-');
+      addTearDown(() {
+        if (outDir.existsSync()) outDir.deleteSync(recursive: true);
+      });
+      final target = '${outDir.path}/ComicOut.zip';
+      final prevPicker = FileSelectorPlatform.instance;
+      FileSelectorPlatform.instance = _SaveLocationPicker(target);
+      addTearDown(() => FileSelectorPlatform.instance = prevPicker);
+
+      final ok = await exportComic('comicOut', 'ComicOut', ['Ep 1']);
+      expect(ok, isTrue);
+      expect(File(target).existsSync(), isTrue);
+      expect(File(target).lengthSync(), greaterThan(0));
+    });
+
+    test('exportComic must not report success when user cancels save dialog or saves to same path in download dir', () async {
+      Directory('${libDir.path}/comicSelf/1').createSync(recursive: true);
+      File('${libDir.path}/comicSelf/1/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'comicSelf',
+        title: 'ComicSelf',
+        directory: 'comicSelf',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final prevPicker = FileSelectorPlatform.instance;
+      addTearDown(() => FileSelectorPlatform.instance = prevPicker);
+
+      // 1. User chooses the default filename inside the download directory itself:
+      // exportComic deletes `${data.path}/${name}.zip` right after saving, yet returns true.
+      final samePath = '${libDir.path}$pathSep${'ComicSelf'}.zip';
+      FileSelectorPlatform.instance = _SaveLocationPicker(samePath);
+      final okSame = await exportComic('comicSelf', 'ComicSelf', ['Ep 1']);
+      expect(okSame, isTrue);
+      expect(File(samePath).existsSync(), isTrue,
+          reason: 'exportComic returned true but deleted the saved zip file at the chosen destination');
+
+      // 2. User cancels the save dialog: nothing was saved so it must not return true.
+      FileSelectorPlatform.instance = _SaveLocationPicker(null);
+      final okCancel = await exportComic('comicSelf', 'ComicSelf', ['Ep 1']);
+      expect(okCancel, isFalse,
+          reason: 'canceled exportComic save dialog must not report success');
     });
   });
 }
