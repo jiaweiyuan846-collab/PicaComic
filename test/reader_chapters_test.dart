@@ -838,12 +838,20 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     Future<void> collect(String chapter) async {
+      final before = ImageFavoriteManager.getAll()
+          .where((e) => e.id == 'fake-${data.id}')
+          .length;
       await tester.tap(find.byIcon(Icons.favorite_outline));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       await tester.tap(find.descendant(
           of: find.byType(SimpleDialog), matching: find.text(chapter)));
-      for (int i = 0; i < 6; i++) {
+      final watch = Stopwatch()..start();
+      while (ImageFavoriteManager.getAll()
+                  .where((e) => e.id == 'fake-${data.id}')
+                  .length <=
+              before &&
+          watch.elapsed < const Duration(seconds: 10)) {
         await tester
             .runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
         await tester.pump(const Duration(milliseconds: 300));
@@ -1611,9 +1619,13 @@ void main() {
         Icons.share
       ]) {
         await tester.tap(find.byIcon(icon));
-        await tester.runAsync(
-            () => Future.delayed(const Duration(milliseconds: 50)));
-        await settle(tester);
+        final watch = Stopwatch()..start();
+        while (find.text('屏幕上没有图片').evaluate().isEmpty &&
+            watch.elapsed < const Duration(seconds: 10)) {
+          await tester
+              .runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+          await settle(tester);
+        }
         expect(find.text('屏幕上没有图片'), findsWidgets);
         // The toast covers the buttons.
         await tester.pump(const Duration(seconds: 3));

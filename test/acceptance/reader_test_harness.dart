@@ -572,6 +572,23 @@ class ReaderTestHarness {
     }
   }
 
+  /// Waits in real time until [done] becomes true or [timeout] elapses,
+  /// pumping the widget tree between checks so real file/DB I/O and image
+  /// decoding can finish reliably even under heavy CPU load.
+  Future<void> waitUntil(
+    WidgetTester tester,
+    bool Function() done, {
+    Duration timeout = const Duration(seconds: 10),
+    Duration step = const Duration(milliseconds: 20),
+    Duration pump = const Duration(milliseconds: 100),
+  }) async {
+    final watch = Stopwatch()..start();
+    while (!done() && watch.elapsed < timeout) {
+      await tester.runAsync(() => Future.delayed(step));
+      await tester.pump(pump);
+    }
+  }
+
   Future<void> scrollUntil(
     WidgetTester tester,
     bool Function() done, {

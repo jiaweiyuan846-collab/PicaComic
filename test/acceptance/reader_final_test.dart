@@ -139,10 +139,15 @@ void _writeDownloadedComic(
 }
 
 Future<void> _pumpLocalDecode(WidgetTester tester, ReaderTestHarness h) async {
-  for (int i = 0; i < 6; i++) {
-    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 30)));
-    await h.settle(tester, steps: 3);
-  }
+  // Let the target page mount its PhotoView/ComicImage and start FileImageProvider first.
+  await h.settle(tester, steps: 2);
+  await h.waitUntil(
+    tester,
+    () =>
+        find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+        h.logic().shownImages.any((e) => e.$1.order == 2 && e.$2 == 13),
+  );
+  await h.settle(tester, steps: 2);
 }
 
 void main() {
