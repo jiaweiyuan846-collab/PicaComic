@@ -14,6 +14,101 @@ import 'package:sqlite3/sqlite3.dart' show sqlite3;
 
 import 'reader_test_harness.dart';
 
+class _OnlineFallbackProvider extends PicacgReadingData {
+  _OnlineFallbackProvider(String id)
+      : super('Local-to-Online Test', id, ['第1话', '第2话']);
+
+  final epRequests = <int>[];
+  final imageRequests = <String>[];
+
+  @override
+  Future<Res<List<String>>> loadEpNetwork(int ep) async {
+    epRequests.add(ep);
+    final count = ep == 1 ? 3 : 18;
+    return Res(List.generate(count, (i) => 'https://online.test/$id/$ep/$i.png'));
+  }
+
+  @override
+  Stream<DownloadProgress> loadImageNetwork(int ep, int page, String url) async* {
+    imageRequests.add(url);
+    if (url.isEmpty) {
+      throw 'empty-url';
+    }
+    final file = File('${App.dataPath}/online_mock/$id/$ep/$page.png')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(kTinyPngBytes);
+    yield DownloadProgress(1, 1, url, file.path, kTinyPngBytes);
+  }
+}
+
+void _writeDownloadedPicacgComic(
+  String id, {
+  required List<int> lengths,
+  required List<int> downloadedEps,
+}) {
+  final dm = DownloadManager();
+  final baseDir = Directory('${dm.path}/$id')..createSync(recursive: true);
+  for (final epZero in downloadedEps) {
+    final epDir = Directory('${baseDir.path}/${epZero + 1}')
+      ..createSync(recursive: true);
+    for (int p = 0; p < lengths[epZero]; p++) {
+      File('${epDir.path}/$p.png').writeAsBytesSync(kTinyPngBytes);
+    }
+  }
+  final comicJson = {
+    'comicItem': {
+      'creator': {
+        'id': 'c1',
+        'title': 't',
+        'email': 'e',
+        'name': 'n',
+        'level': 1,
+        'exp': 0,
+        'avatarUrl': '',
+        'frameUrl': null,
+        'isPunched': false,
+        'slogan': null,
+      },
+      'id': id,
+      'title': 'Downloaded $id',
+      'description': '',
+      'thumbUrl': '',
+      'author': 'author',
+      'chineseTeam': '',
+      'categories': <String>[],
+      'tags': <String>[],
+      'likes': 0,
+      'comments': 0,
+      'isLiked': false,
+      'isFavourite': false,
+      'epsCount': lengths.length,
+      'time': '2026-01-01',
+      'pagesCount': lengths.fold<int>(0, (a, b) => a + b),
+    },
+    'chapters': [for (int i = 1; i <= lengths.length; i++) '第$i话'],
+    'size': 1.0,
+    'downloadedChapters': downloadedEps,
+  };
+  final db = sqlite3.open('${dm.path}/download.db');
+  try {
+    db.execute('''
+      insert or replace into download
+      values (?,?,?,?,?,?,?)
+    ''', [
+      id,
+      'Downloaded $id',
+      'author',
+      DateTime.now().millisecondsSinceEpoch,
+      id,
+      1.0,
+      jsonEncode(comicJson),
+    ]);
+  } finally {
+    db.dispose();
+  }
+  dm.libraryChanged();
+}
+
 void main() {
   final h = ReaderTestHarness();
 
@@ -83,6 +178,99 @@ void main() {
         );
         expect((snap!.ep, snap.page, snap.maxPage), (2, 2, 3));
         expect(snap.readEpisode, contains(2));
+      },
+    );
+  });
+
+  // =========================================================================
+  // Category 2-B: Preloaded local chapter deleted mid-read fails even online
+  // =========================================================================
+  group('Category 2-B: preloaded local chapter deleted mid-read falls back online', () {
+    Future<void> runLocalDeleteScenario(
+      WidgetTester tester, {
+      required bool autoNext,
+      required String id,
+    }) async {
+      appdata.settings[9] = '1';
+      appdata.settings[90] = autoNext ? '1' : '0';
+      _writeDownloadedPicacgComic(id, lengths: [3, 18], downloadedEps: [0, 1]);
+      final d = _OnlineFallbackProvider(id)..historyModel = FakeHistoryModel(id);
+
+      await h.open(tester, d, ep: 1, page: 1);
+      await h.settle(tester, steps: 3);
+      expect(h.logic().chapters[2] != null, autoNext);
+
+      // Delete downloaded chapter 2 while user stays in chapter 1.
+      final comic = await tester.runAsync(
+        () => DownloadManager().getComicOrNull(id),
+      );
+      expect(comic, isNotNull);
+      final err = await tester.runAsync(
+        () => DownloadManager().deleteEpisode(comic!, 1),
+      );
+      expect(err, isNull);
+      DownloadManager().libraryChanged();
+
+      // Switch to chapter 2 far page 14 with online network available.
+      h.logic().jumpToChapter(2);
+      await h.settle(tester, steps: 3);
+      h.logic().jumpToPage(14);
+      await h.settle(tester, steps: 2);
+      await h.waitUntil(
+        tester,
+        () =>
+            find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+            (h.logic().shownImages.any((e) => e.$1.order == 2 && e.$2 == 13) ||
+                find.text('Retry').evaluate().isNotEmpty),
+      );
+      await h.settle(tester, steps: 2);
+
+      expect(
+        find.text('Retry'),
+        findsNothing,
+        reason:
+            'Deleted local chapter 2 must fall back to online network instead of failing with FileImageProvider',
+      );
+      expect(
+        d.epRequests,
+        contains(2),
+        reason: 'Chapter 2 URLs must be fetched online after local files are deleted',
+      );
+      expect(
+        h.logic().shownImages.map((e) => (e.$1.order, e.$2 + 1)),
+        contains((2, 14)),
+      );
+
+      // loadImage (used by save/share/favorite) must also succeed online.
+      final url = h.logic().urls[13];
+      final progress = await tester.runAsync(
+        () => d.loadImage(2, 13, url).last,
+      );
+      expect(progress?.finished, isTrue);
+      expect(File(progress!.savePath).existsSync(), isTrue);
+
+      await h.close(tester);
+    }
+
+    testWidgets(
+      'baseline: non-preloaded local chapter deleted mid-read falls back online',
+      (tester) async {
+        await runLocalDeleteScenario(
+          tester,
+          autoNext: false,
+          id: 'cat2b_baseline_nonpreloaded',
+        );
+      },
+    );
+
+    testWidgets(
+      'must-fix: preloaded local chapter deleted mid-read must fall back online',
+      (tester) async {
+        await runLocalDeleteScenario(
+          tester,
+          autoNext: true,
+          id: 'cat2b_mustfix_preloaded',
+        );
       },
     );
   });
