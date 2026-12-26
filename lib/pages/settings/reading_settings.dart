@@ -44,6 +44,11 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           icon: const Icon(Icons.vertical_align_bottom),
         ),
         SwitchSetting(
+          title: "看完后显示接着看页".tl,
+          settingsIndex: 92,
+          icon: const Icon(Icons.auto_stories_outlined),
+        ),
+        SwitchSetting(
           title: "点按翻页".tl,
           settingsIndex: 0,
           icon: const Icon(Icons.touch_app_outlined),

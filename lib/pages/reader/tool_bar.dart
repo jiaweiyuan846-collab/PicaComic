@@ -477,6 +477,7 @@ extension ToolBar on ComicReadingPage {
       child: StateBuilder<ComicReadingPageLogic>(
         id: "ToolBar",
         builder: (logic) {
+          if (logic.isAtNextBook) return const SizedBox();
           var epName = readingData.eps?.values
                   .elementAtOrNull(comicReadingPageLogic.order - 1) ??
               "E1";

@@ -131,6 +131,7 @@ class TapController {
     }
     var logic = StateController.find<ComicReadingPageLogic>();
     logic._heldTime = Duration.zero;
+    logic._cancelNextBookTimer();
 
     // 自动滚动时按住屏幕用于暂停
     if(appdata.settings[55] == "1" && !logic.autoScrolling) {

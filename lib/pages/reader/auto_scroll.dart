@@ -67,6 +67,7 @@ extension AutoScroll on ComicReadingPageLogic {
     if (isFinished) {
       onScrollPastEnd();
       stopAutoReading();
+      _openNextBookLater();
       return;
     }
     // 卡顿之后不能一下跳过很远
