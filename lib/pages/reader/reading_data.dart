@@ -607,7 +607,8 @@ class CustomReadingData extends ReadingData{
 
   @override
   String buildImageKey(int ep, int page, String url) =>
-      "$sourceKey$id${eps?.keys.elementAtOrNull(ep-1) ?? id}$url";
+      ImageManager.customImageKey(
+          sourceKey, id, eps?.keys.elementAtOrNull(ep - 1) ?? id, url);
 
   @override
   FavoriteType get favoriteType =>
