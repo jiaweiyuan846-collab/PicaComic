@@ -755,4 +755,68 @@ void main() {
           reason: 'finally must not delete staging/old_sources when undoSources failed to restore it');
     });
   });
+
+  group('Category 3: constructed names colliding', () {
+    late Directory libDir;
+
+    setUp(() async {
+      manager.dispose();
+      await manager.idle;
+      libDir = root.createTempSync('cat3-lib-');
+      appdata.settings[22] = libDir.path;
+      await manager.init();
+    });
+
+    tearDown(() async {
+      manager.dispose();
+      await manager.idle;
+      if (libDir.existsSync()) libDir.deleteSync(recursive: true);
+    });
+
+    test('baseline: runningExportComics exports two distinctly named comics with all pages preserved', () async {
+      Directory('${libDir.path}/dir1').createSync(recursive: true);
+      File('${libDir.path}/dir1/0.png').writeAsBytesSync(_validPngA);
+      Directory('${libDir.path}/dir2').createSync(recursive: true);
+      File('${libDir.path}/dir2/0.png').writeAsBytesSync(Uint8List.fromList([..._validPngA, 1]));
+
+      final ok = await runningExportComics([
+        ExportComicData('c1', libDir.path, 'Alpha', null, 'dir1'),
+        ExportComicData('c2', libDir.path, 'Beta', null, 'dir2'),
+      ]);
+      expect(ok, isTrue);
+
+      final out = root.createTempSync('cat3-unzip-ok-');
+      addTearDown(() {
+        if (out.existsSync()) out.deleteSync(recursive: true);
+      });
+      await unpackZip('${libDir.path}/comics.zip', out.path);
+      final files = out.listSync(recursive: true).whereType<File>().toList();
+      expect(files.length, 2);
+    });
+
+    test('runningExportComics must not collide zip paths for same-named or sanitization-colliding comics', () async {
+      // Two different comics whose names sanitize to the exact same folder name "Book A".
+      final bytes1 = Uint8List.fromList([..._validPngA, 0x11]);
+      final bytes2 = Uint8List.fromList([..._validPngA, 0x22]);
+      Directory('${libDir.path}/dir1').createSync(recursive: true);
+      File('${libDir.path}/dir1/0.png').writeAsBytesSync(bytes1);
+      Directory('${libDir.path}/dir2').createSync(recursive: true);
+      File('${libDir.path}/dir2/0.png').writeAsBytesSync(bytes2);
+
+      final ok = await runningExportComics([
+        ExportComicData('c1', libDir.path, 'Book:A', null, 'dir1'),
+        ExportComicData('c2', libDir.path, 'Book?A', null, 'dir2'),
+      ]);
+      expect(ok, isTrue);
+
+      final out = root.createTempSync('cat3-unzip-collide-');
+      addTearDown(() {
+        if (out.existsSync()) out.deleteSync(recursive: true);
+      });
+      await unpackZip('${libDir.path}/comics.zip', out.path);
+      final files = out.listSync(recursive: true).whereType<File>().toList();
+      expect(files.length, 2,
+          reason: 'two distinct comics whose titles collide after sanitization must get distinct zip folders');
+    });
+  });
 }
