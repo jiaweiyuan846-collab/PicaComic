@@ -1368,11 +1368,11 @@ void main() {
       expect(File(samePath).existsSync(), isTrue,
           reason: 'exportComic returned true but deleted the saved zip file at the chosen destination');
 
-      // 2. User cancels the save dialog: nothing was saved so it must not return true.
+      // 2. User cancels the save dialog: neither success nor failure (null).
       FileSelectorPlatform.instance = _SaveLocationPicker(null);
       final okCancel = await exportComic('comicSelf', 'ComicSelf', ['Ep 1']);
-      expect(okCancel, isFalse,
-          reason: 'canceled exportComic save dialog must not report success');
+      expect(okCancel, isNull,
+          reason: 'canceled exportComic save dialog must return null');
     });
 
     test('baseline: Webdav.uploadData(config) uploads backup and succeeds with valid 4-part config', () async {
