@@ -51,21 +51,35 @@ extension ToolBar on ComicReadingPage {
                     ),
                   ],
                 ),
-                Row(
+                // 连续模式多一个按钮, 略微收窄后在手机上仍能放下
+                IconButtonTheme(
+                  data: IconButtonThemeData(
+                    style: ButtonStyle(
+                      visualDensity:
+                          VisualDensity(horizontal: isContinuous ? -1 : 0),
+                    ),
+                  ),
+                  child: Row(
                   children: [
                     const SizedBox(
                       width: 16,
                     ),
-                    Container(
-                      height: 24,
-                      padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.tertiaryContainer,
-                        borderRadius: BorderRadius.circular(8),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          height: 24,
+                          padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
+                          decoration: BoxDecoration(
+                            color:
+                                Theme.of(context).colorScheme.tertiaryContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(text),
+                        ),
                       ),
-                      child: Text(text),
                     ),
-                    const Spacer(),
                     if (App.isWindows)
                       Tooltip(
                         message: "${"全屏".tl}(F12)",
@@ -231,22 +245,11 @@ extension ToolBar on ComicReadingPage {
                       width: 5,
                     )
                   ],
-                )
+                ),
+                ),
               ],
             ),
           );
-
-          if (isContinuous) {
-            // 多一个按钮, 收窄后在手机上仍能放下
-            child = IconButtonTheme(
-              data: const IconButtonThemeData(
-                style: ButtonStyle(
-                  visualDensity: VisualDensity(horizontal: -2),
-                ),
-              ),
-              child: child,
-            );
-          }
 
           child = Material(
             borderRadius: const BorderRadius.only(

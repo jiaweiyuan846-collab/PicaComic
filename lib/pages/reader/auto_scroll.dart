@@ -150,9 +150,10 @@ class _AutoScrollBarState extends State<AutoScrollBar>
         // 不触发阅读器的点按翻页
         onPointerDown: (_) => TapController.ignoreNextTap = true,
         child: Material(
-          color: colors.surfaceContainerHigh.withAlpha(235),
+          // 不透明并且有描边, 在深色和浅色的图片上都能看清
+          color: colors.surfaceContainerHigh,
           elevation: 2,
-          shape: const StadiumBorder(),
+          shape: StadiumBorder(side: BorderSide(color: colors.outline)),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Row(
@@ -250,9 +251,12 @@ class _AutoScrollSpeedSettingState extends State<AutoScrollSpeedSetting> {
       ),
       trailing: SizedBox(
         width: 56,
-        child: Text(
-          "${autoScrollSpeed}px/s",
-          style: const TextStyle(fontSize: 14),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            "${autoScrollSpeed}px/s",
+            style: const TextStyle(fontSize: 14),
+          ),
         ),
       ),
     );

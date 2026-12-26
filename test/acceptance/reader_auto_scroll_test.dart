@@ -336,7 +336,13 @@ void main() {
     await h.open(tester, d, size: const Size(460, 700), ep: 2, page: 11);
     await h.openToolbar(tester);
     expect(tester.takeException(), isNull);
+    final buttons = find.descendant(
+        of: find.byType(Tooltip), matching: find.byType(IconButton));
     expect(find.byTooltip('自动滚动'), findsOneWidget);
+    for (final button in buttons.evaluate()) {
+      expect(button.size!.width, greaterThanOrEqualTo(44));
+      expect(button.size!.height, greaterThanOrEqualTo(44));
+    }
     await h.close(tester);
   });
 
