@@ -39,6 +39,7 @@ extension ImageExt on ComicReadingPage {
       final firstIndex = !autoNext
           ? current.start
           : chapters.first.start - (chapters.first.order > 1 ? 1 : 0);
+      final view = logic.viewId;
       return ScrollablePositionedList.builder(
         itemScrollController: logic.itemScrollController,
         itemPositionsListener: logic.itemScrollListener,
@@ -86,6 +87,8 @@ extension ImageExt on ComicReadingPage {
             width: imageWidth,
             height: imageWidth * 1.2,
             fit: BoxFit.cover,
+            onStatusChanged: (owner, status) =>
+                logic.setImageStatus(view, index, owner, status),
           );
         },
       );

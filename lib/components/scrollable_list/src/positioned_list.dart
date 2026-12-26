@@ -174,7 +174,17 @@ class _PositionedListState extends State<PositionedList> {
   }
 
   @override
-  Widget build(BuildContext context) => RegistryWidget(
+  Widget build(BuildContext context) =>
+      // An item got another size without a new build of this list.
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _schedulePositionNotificationUpdate();
+          return true;
+        },
+        child: _buildList(),
+      );
+
+  Widget _buildList() => RegistryWidget(
         elementNotifier: registeredElements,
         child: UnboundedCustomScrollView(
           anchor: widget.alignment,

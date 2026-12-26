@@ -209,23 +209,84 @@ class ComicReadingPageLogic extends StateController {
   /// 最后显示过的章节, 正在打开的章节加载成功前与[order]不同
   int? shownOrder;
 
-  void markRead() {
-    shownOrder = order;
+  void markRead(int order) {
+    _markedChapters.add(order);
     final (data, ep) = this.data.resolve(order);
     data.ensureHistory()?.readEpisode.add(ep);
   }
 
   /// 不重新加载, 直接切换到已加载的章节
   void _enterChapter(ReaderChapter chapter, int page) {
-    // 很短的章节可能还没有到达屏幕顶部就已看完
-    while (order < chapter.order - 1) {
-      order++;
-      markRead();
-    }
-    order = chapter.order;
+    order = shownOrder = chapter.order;
     urls = chapter.urls;
-    markRead();
     index = page;
+  }
+
+  /// 从上至下(连续): 图片的状态, 图片加载完成前其大小不确定. 同一位置的图片可能
+  /// 短暂存在两个
+  final _imageStatus = <int, Map<Object, ComicImageStatus>>{};
+
+  void setImageStatus(
+      int view, int index, Object owner, ComicImageStatus? status) {
+    if (view != viewId) return;
+    final owners = _imageStatus[index] ??= {};
+    if (status == null) {
+      owners.remove(owner);
+      if (owners.isEmpty) _imageStatus.remove(index);
+    } else {
+      owners[owner] = status;
+    }
+  }
+
+  bool _hasImageStatus(ReaderChapter chapter, int page, ComicImageStatus status) =>
+      _imageStatus[chapter.start + page]?.containsValue(status) ?? false;
+
+  bool _isImageLoaded(ReaderChapter chapter, int page) =>
+      _hasImageStatus(chapter, page, ComicImageStatus.loaded);
+
+  /// 屏幕上的图片都已加载或加载失败, 不会再改变大小
+  bool get _isLayoutSettled => visibleImages.every((e) =>
+      _isImageLoaded(e.$1, e.$2) ||
+      _hasImageStatus(e.$1, e.$2, ComicImageStatus.failed));
+
+  /// 从上至下(连续): 屏幕上显示过的图片, 章节对应其中的首尾页码, 从0开始.
+  /// 不包含未加载的图片
+  final _displayedPages = <int, (int, int)>{};
+
+  /// 已标为已读的章节
+  final _markedChapters = <int>{};
+
+  /// 本次经过的章节范围
+  late int _firstPassed = order, _lastPassed = order;
+
+  /// 将经过并且显示过的章节标为已读. 很短的章节可能没有到达屏幕顶部
+  void _markPassedChapters() {
+    _firstPassed = min(_firstPassed, order);
+    _lastPassed = max(_lastPassed, order);
+    final passed = _displayedPages.keys
+        .where((e) =>
+            e >= _firstPassed &&
+            e <= _lastPassed &&
+            !_markedChapters.contains(e))
+        .toList()
+      ..sort();
+    if (passed.isEmpty) return;
+    final current = data.resolve(order).$1;
+    for (final target in passed) {
+      markRead(target);
+      final (book, ep) = data.resolve(target);
+      final history = book.history;
+      if (identical(book, current) || history == null) continue;
+      // 合并阅读的每部漫画有各自的历史记录
+      final (first, last) = _displayedPages[target]!;
+      history.ep = ep;
+      history.page = (target < order ? last : first) + 1;
+      history.maxPage = chapters[target]!.urls.length;
+      // 继续阅读时从最后保存的漫画开始, 因此须早于当前漫画
+      HistoryManager().saveReadHistory(history, false,
+          DateTime.now().subtract(const Duration(milliseconds: 1)));
+    }
+    updateHistory();
   }
 
   /// 整部漫画都在屏幕上, 无法滚动
@@ -241,6 +302,12 @@ class ComicReadingPageLogic extends StateController {
     if (readingMethod != ReadingMethod.topToBottomContinuously) return;
     final positions = itemScrollListener.itemPositions.value;
     if (positions.isEmpty) return;
+    final images = visibleImages;
+    for (final (chapter, page) in images) {
+      if (!_isImageLoaded(chapter, page)) continue;
+      final (first, last) = _displayedPages[chapter.order] ?? (page, page);
+      _displayedPages[chapter.order] = (min(first, page), max(last, page));
+    }
     final top = positions.map((e) => e.index).reduce(min);
     if (autoNextChapter && top < chapters.first.start) {
       chapters.extend(chapters.first.order - 1);
@@ -255,8 +322,12 @@ class ComicReadingPageLogic extends StateController {
     if (autoNextChapter &&
         chapters.last.order == chapters.count &&
         _isAtBottom &&
-        (_scrolled || _showsEverything)) {
-      // 最后几页较短时, 最后一页不会到达屏幕顶部
+        _isLayoutSettled &&
+        _isImageLoaded(chapters.last, chapters.last.urls.length - 1) &&
+        (_scrolled ||
+            _showsEverything &&
+                images.every((e) => _isImageLoaded(e.$1, e.$2)))) {
+      // 最后几页较短时, 最后一页不会到达屏幕顶部. 加载中的图片大小不确定
       target = (chapters.last, chapters.last.urls.length - 1);
     }
     final (chapter, page) = target;
@@ -269,6 +340,7 @@ class ComicReadingPageLogic extends StateController {
       index = page + 1;
       update(["ToolBar"]);
     }
+    _markPassedChapters();
     if (!autoNextChapter) return;
     if (backwards && chapter.start + page - chapters.first.start < 3) {
       chapters.extend(chapters.first.order - 1);
@@ -384,6 +456,7 @@ class ComicReadingPageLogic extends StateController {
     _dropPhotoViewControllers();
     viewId++;
     pageController = PageController(initialPage: entry);
+    markRead(chapter.order);
     _enterChapter(chapter, firstImageOf(entry, chapter.urls.length));
     // 继续往回翻时不必等待
     if (page == 0) chapters.extend(target - 1);
@@ -417,6 +490,10 @@ class ComicReadingPageLogic extends StateController {
     showFloatingButtonValue = 0;
     fABValue = 0;
     _dropPhotoViewControllers();
+    _imageStatus.clear();
+    _displayedPages.clear();
+    _markedChapters.clear();
+    _firstPassed = _lastPassed = order;
     _scrolled = false;
     itemScrollListener.itemPositions.removeListener(_onPositionsChanged);
     itemScrollController = ItemScrollController();
@@ -435,7 +512,8 @@ class ComicReadingPageLogic extends StateController {
     final page = firstImageOf(galleryPageOf(_index.clamp(1, length)), length);
     _resetView(page);
     // 章节已显示, 此时才更新历史记录
-    markRead();
+    shownOrder = order;
+    markRead(order);
     index = page;
     update();
   }
@@ -648,6 +726,7 @@ class ComicReadingPageLogic extends StateController {
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
       if (!_isAtBottom) return false;
       if (autoNextChapter) {
+        if (!_isLayoutSettled) return false;
         return chapters.last.order >= chapterCount ||
             chapters.errorOf(chapters.last.order + 1) != null;
       }

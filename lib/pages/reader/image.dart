@@ -1,5 +1,7 @@
 part of pica_reader;
 
+enum ComicImageStatus { loading, loaded, failed }
+
 class ComicImage extends StatefulWidget {
   /// Modified from flutter Image
   ComicImage({
@@ -24,6 +26,7 @@ class ComicImage extends StatefulWidget {
         Map<String, String>? headers,
         int? cacheWidth,
         int? cacheHeight,
+        this.onStatusChanged,
       }
   ): image = ResizeImage.resizeIfNeeded(cacheWidth, cacheHeight, image),
   assert(cacheWidth == null || cacheWidth > 0),
@@ -61,6 +64,10 @@ class ComicImage extends StatefulWidget {
 
   final bool isAntiAlias;
 
+  /// Called with the state of this widget and its status, or null when it is
+  /// removed. The size of the widget is only final after the image was loaded.
+  final void Function(Object owner, ComicImageStatus? status)? onStatusChanged;
+
   static void clear() => _ComicImageState.clear();
 
   @override
@@ -78,6 +85,22 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   late DisposableBuildContext<State<ComicImage>> _scrollAwareContext;
   Object? _lastException;
   ImageStreamCompleterHandle? _completerHandle;
+
+  ComicImageStatus? _status;
+
+  /// Size of the image shown before, another version of the page replaces it.
+  Size? _lastSize;
+
+  void _setStatus(ComicImageStatus? status) {
+    if (_status == status) return;
+    _status = status;
+    widget.onStatusChanged?.call(this, status);
+    if (status == ComicImageStatus.loaded ||
+        status == ComicImageStatus.failed) {
+      // The list looks at its items again after the next layout.
+      const SizeChangedLayoutNotification().dispatch(context);
+    }
+  }
 
   static final Map<int, Size> _cache = {};
 
@@ -98,6 +121,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _completerHandle?.dispose();
     _scrollAwareContext.dispose();
     _replaceImage(info: null);
+    _setStatus(null);
     super.dispose();
   }
 
@@ -166,6 +190,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           setState(() {
             _lastException = error;
           });
+          _setStatus(ComicImageStatus.failed);
         },
       );
     }
@@ -180,6 +205,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
       _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
     });
+    _setStatus(ComicImageStatus.loaded);
   }
 
   void _handleImageChunk(ImageChunkEvent event) {
@@ -216,6 +242,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _frameNumber = null;
       _wasSynchronouslyLoaded = false;
     });
+    _setStatus(ComicImageStatus.loading);
 
     _imageStream = newStream;
     if (_isListeningToStream) {
@@ -299,7 +326,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     var width = widget.width??MediaQuery.of(context).size.width;
     double? height;
 
-    Size? cacheSize = _cache[widget.image.hashCode];
+    Size? cacheSize = _cache[widget.image.hashCode] ?? _lastSize;
     if(cacheSize != null){
       height = cacheSize.height * (width / cacheSize.width);
       height = height.ceilToDouble();
@@ -312,7 +339,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
     if(_imageInfo != null){
       // Record the height and the width of the image
-      _cache[widget.image.hashCode] = Size(
+      _cache[widget.image.hashCode] = _lastSize = Size(
           _imageInfo!.image.width.toDouble(),
           _imageInfo!.image.height.toDouble()
       );

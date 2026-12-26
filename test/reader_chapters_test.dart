@@ -35,6 +35,9 @@ class FakeImage extends ImageProvider<FakeImage> {
 
   static int loads = 0;
 
+  /// Names of the images which cannot be loaded.
+  static final broken = <String>{};
+
   @override
   Future<FakeImage> obtainKey(ImageConfiguration configuration) =>
       SynchronousFuture(this);
@@ -42,6 +45,14 @@ class FakeImage extends ImageProvider<FakeImage> {
   @override
   ImageStreamCompleter loadImage(FakeImage key, ImageDecoderCallback decode) {
     loads++;
+    if (broken.contains(name)) {
+      return OneFrameImageStreamCompleter(
+          Future.delayed(delay ?? Duration.zero, () {
+        // It can be tried again, as with [BaseImageProvider].
+        PaintingBinding.instance.imageCache.evict(key);
+        throw 'broken image';
+      }));
+    }
     final info = ImageInfo(image: _picture.clone(), debugLabel: name);
     return OneFrameImageStreamCompleter(delay == null
         ? SynchronousFuture(info)
@@ -162,6 +173,7 @@ void main() {
     appdata.settings[55] = '0';
     appdata.implicitData[1] = '0';
     FakeImage.loads = 0;
+    FakeImage.broken.clear();
     PaintingBinding.instance.imageCache.clear();
   });
 
@@ -186,7 +198,7 @@ void main() {
   }
 
   /// Every page is as wide as the screen and 700 high, the screen is 900 high.
-  Future<void> open_(WidgetTester tester, FakeData data,
+  Future<void> open_(WidgetTester tester, ReadingData data,
       {int page = 0,
       int ep = 0,
       Size size = const Size(500, 900)}) async {
@@ -993,8 +1005,14 @@ void main() {
       if (result case final image?) images.add((image.$1.order, image.$2 + 1));
     } else {
       for (int i = 0; i < count; i++) {
-        final title = tester.widget<ListTile>(choices.at(i)).title as Text;
-        images.add((logic().order, int.parse(title.data!)));
+        final tile = tester.widget<ListTile>(choices.at(i));
+        // The chapter is named only if there are several of them.
+        final chapter = (tile.subtitle as Text?)?.data;
+        final eps = logic().data.eps?.values.toList();
+        images.add((
+          chapter == null ? logic().order : eps!.indexOf(chapter) + 1,
+          int.parse((tile.title as Text).data!)
+        ));
       }
       await tester.tap(choices.at(choose));
       await tester.pump();
@@ -1405,5 +1423,249 @@ void main() {
     await scroll(tester, 400);
     expect(position(), (2, 4));
     await close(tester);
+  });
+
+  /// Shows all pages with another aspect ratio.
+  Future<void> usePicture(WidgetTester tester, int width, int height) async {
+    final old = _picture;
+    addTearDown(() => _picture = old);
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawRect(
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Paint()..color = Colors.blue);
+    _picture = (await tester
+        .runAsync(() => recorder.endRecording().toImage(width, height)))!;
+  }
+
+  group('images which are not loaded', () {
+    const delay = Duration(seconds: 2);
+
+    for (final (name, width, height, second) in [
+      ('usual', 10, 14, true),
+      ('long', 10, 30, false),
+    ]) {
+      testWidgets('are not read, then $name ones are out of the screen',
+          (tester) async {
+        await usePicture(tester, width, height);
+        final data = comic([1, 1], delay: delay);
+        await open_(tester, data, size: const Size(500, 844));
+        // Both placeholders fit into the screen.
+        expect(find.byType(CircularProgressIndicator), findsNWidgets(2));
+        expect(logic().scrollController.position.maxScrollExtent, 0);
+        expect(position(), (1, 1));
+        expect(logic().isFinished, isFalse);
+        expect(saved(data).readEpisode, {1});
+
+        for (int i = 0; i < 4; i++) {
+          await settle(tester);
+        }
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(tester.getTopLeft(pageImage(data, 2, 1)).dy < 844, second);
+        expect(position(), (1, 1));
+        expect(logic().isFinished, isFalse);
+        expect(saved(data).readEpisode, {1});
+        expect(await offered(tester), [(1, 1), if (second) (2, 1)]);
+        await close(tester);
+        expect(saved(data).readEpisode, {1});
+
+        // They are read when they are seen.
+        await open_(tester, data, size: const Size(500, 844));
+        for (int i = 0; i < 4; i++) {
+          await settle(tester);
+        }
+        await scrollToEnd(tester);
+        expect(position(), (2, 1));
+        await close(tester);
+        expect(saved(data).readEpisode, {1, 2});
+      });
+    }
+
+    testWidgets('are read when the whole comic fits after that',
+        (tester) async {
+      await usePicture(tester, 10, 6);
+      final data = comic([1, 1], delay: delay);
+      await open_(tester, data);
+      expect(position(), (1, 1));
+      expect(saved(data).readEpisode, {1});
+      for (int i = 0; i < 4; i++) {
+        await settle(tester);
+      }
+      expect(position(), (2, 1));
+      expect(logic().isFinished, isTrue);
+      expect(await offered(tester), [(1, 1), (2, 1)]);
+      await close(tester);
+      expect(saved(data).readEpisode, {1, 2});
+      expect((saved(data).ep, saved(data).page), (0, 0));
+    });
+
+    for (final failed in [1, 2]) {
+      testWidgets('because chapter $failed failed are not read',
+          (tester) async {
+        await usePicture(tester, 10, 6);
+        final data = comic([1, 1], delay: delay);
+        final name = '${data.id}/$failed/1';
+        FakeImage.broken.add(name);
+        await open_(tester, data);
+        for (int i = 0; i < 4; i++) {
+          await settle(tester);
+        }
+        expect(find.text('broken image'), findsOneWidget);
+        // reported by the one who loads images in advance
+        expect(tester.takeException(), anyOf(isNull, 'broken image'));
+        expect(position(), (1, 1));
+        expect(saved(data).readEpisode, {1});
+        await close(tester);
+        expect(saved(data).readEpisode, {1});
+
+        await open_(tester, data);
+        for (int i = 0; i < 4; i++) {
+          await settle(tester);
+        }
+        expect(tester.takeException(), anyOf(isNull, 'broken image'));
+        FakeImage.broken.clear();
+        await tester.tap(find.text('Retry'));
+        for (int i = 0; i < 4; i++) {
+          await settle(tester);
+        }
+        expect(position(), (2, 1));
+        await close(tester);
+        expect(saved(data).readEpisode, {1, 2});
+      });
+    }
+
+    testWidgets('are not read by scrolling over them', (tester) async {
+      final data = comic([3, 1, 1], delay: const Duration(seconds: 4));
+      await open_(tester, data);
+      for (int i = 0; i < 6; i++) {
+        await scroll(tester, 450);
+      }
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      expect(saved(data).readEpisode, {1});
+      for (int i = 0; i < 6; i++) {
+        await settle(tester);
+      }
+      // Only what is at the top or was passed is read.
+      final order = logic().order;
+      expect(order, lessThan(3));
+      expect(saved(data).readEpisode, {for (int i = 1; i <= order; i++) i});
+      await scrollToEnd(tester);
+      await close(tester);
+      expect(saved(data).readEpisode, {1, 2, 3});
+    });
+
+    testWidgets('keep the size of the image they replace', (tester) async {
+      final data = comic([2, 2]);
+      await open_(tester, data);
+      final size = tester.getSize(pageImage(data, 1, 1));
+      final second = tester.getRect(pageImage(data, 1, 2));
+      logic().hd.chapter = logic().chapters.epoch;
+      logic().hd.ready[0] = Uint8List(1);
+      logic().hdEnabled = true;
+      logic().update();
+      await tester.pump();
+      final enhanced = find.byWidgetPredicate(
+          (widget) => widget is ComicImage && widget.image is MemoryImage);
+      expect(tester.getSize(enhanced), size);
+      expect(tester.getRect(pageImage(data, 1, 2)), second);
+      expect(position(), (1, 1));
+      logic().hdEnabled = false;
+      logic().hd.reset();
+      logic().update();
+      await settle(tester);
+      await close(tester);
+    });
+  });
+
+  group('every comic of a series keeps what was shown', () {
+    SeriesReadingData series(List<FakeData> comics) =>
+        SeriesReadingData('series', [
+          for (final (i, data) in comics.indexed) SeriesChapter(data, 1, '$i')
+        ]);
+
+    /// Reads everything again from the database.
+    SeriesReadingData reopen(List<FakeData> comics) =>
+        series([for (final data in comics) FakeData(data.id, data.lengths)]);
+
+    void expectSaved(List<FakeData> comics, List<(int, int, int?)> positions,
+        Set<int> read) {
+      for (final (i, data) in comics.indexed) {
+        final history = saved(data);
+        expect((history.ep, history.page, history.maxPage), positions[i],
+            reason: 'comic $i');
+        expect(history.readEpisode, read.contains(i) ? {1} : isEmpty,
+            reason: 'comic $i');
+      }
+    }
+
+    testWidgets('when short ones are passed at once', (tester) async {
+      await usePicture(tester, 10, 6);
+      final comics = [
+        comic([6]),
+        comic([1]),
+        comic([1])
+      ];
+      await open_(tester, series(comics), size: const Size(500, 900));
+      for (int i = 0; i < 28; i++) {
+        await scroll(tester, 110);
+      }
+      await settle(tester);
+      expect(position(), (3, 1));
+      // the second one was never at the top
+      expect(tester.getTopLeft(pageImage(comics[1], 1, 1)).dy, greaterThan(0));
+      expectSaved(comics, [(1, 6, 6), (1, 1, 1), (0, 0, 1)], {0, 1, 2});
+      await close(tester);
+      expectSaved(comics, [(1, 6, 6), (1, 1, 1), (0, 0, 1)], {0, 1, 2});
+      // The series was finished.
+      expect(reopen(comics).resume, (1, 0));
+    });
+
+    testWidgets('and goes on with the last one', (tester) async {
+      await usePicture(tester, 10, 6);
+      final comics = [
+        comic([3]),
+        comic([1]),
+        comic([1]),
+        comic([12]),
+        comic([1])
+      ];
+      await open_(tester, series(comics), size: const Size(500, 1300));
+      logic().jumpToPage(2);
+      await settle(tester);
+      expect(position(), (1, 2));
+      expectSaved(
+          comics,
+          [(1, 2, 3), (0, 0, null), (0, 0, null), (0, 0, null), (0, 0, null)],
+          {0});
+      // More than two comics in one step
+      final controller = logic().scrollController;
+      controller.jumpTo(controller.offset + 1400);
+      await settle(tester);
+      expect(position(), (4, 1));
+      expectSaved(comics,
+          [(1, 2, 3), (1, 1, 1), (1, 1, 1), (1, 1, 12), (0, 0, null)], {0, 1, 2, 3});
+      expect(reopen(comics).resume, (4, 1));
+      await close(tester);
+      expect(reopen(comics).resume, (4, 1));
+      expect(saved(comics[4]).readEpisode, isEmpty);
+    });
+
+    testWidgets('but not placeholders', (tester) async {
+      final comics = [
+        for (final length in [1, 1, 1])
+          comic([length], delay: const Duration(seconds: 2))
+      ];
+      await open_(tester, series(comics), size: const Size(500, 1300));
+      // All placeholders are on the screen.
+      expect(logic().scrollController.position.maxScrollExtent, 0);
+      final first = [(1, 1, 1), (0, 0, null), (0, 0, null)];
+      expectSaved(comics, first, {0});
+      for (int i = 0; i < 4; i++) {
+        await settle(tester);
+      }
+      expectSaved(comics, first, {0});
+      await close(tester);
+      expectSaved(comics, first, {0});
+      expect(reopen(comics).resume, (1, 1));
+    });
   });
 }
