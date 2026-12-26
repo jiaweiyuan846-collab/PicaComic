@@ -538,5 +538,71 @@ void main() {
           reason: 'exportDataToFile must use a unique staging filename instead of clobbering <outPath>.part');
       expect(preExistingPart.readAsBytesSync(), originalPartBytes);
     });
+
+    test('baseline: delete and deleteEpisode succeed cleanly when DB writes succeed', () async {
+      Directory('${libDir.path}/delOk/1').createSync(recursive: true);
+      Directory('${libDir.path}/delOk/2').createSync(recursive: true);
+      File('${libDir.path}/delOk/1/0.png').writeAsBytesSync(_validPngA);
+      File('${libDir.path}/delOk/2/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'delOk',
+        title: 'DelOk',
+        directory: 'delOk',
+        chapters: ['Ep 1', 'Ep 2'],
+        downloadedChapters: [0, 1],
+      );
+
+      final comic = (await manager.getComicOrNull('delOk'))!;
+      expect(await manager.deleteEpisode(comic, 1), isNull);
+      expect(Directory('${libDir.path}/delOk/2').existsSync(), isFalse);
+      expect(Directory('${libDir.path}/delOk/1').existsSync(), isTrue);
+
+      await manager.delete(['delOk']);
+      expect(manager.isExists('delOk'), isFalse);
+      expect(Directory('${libDir.path}/delOk').existsSync(), isFalse);
+    });
+
+    test('delete and deleteEpisode must immediately restore staged directory and in-memory state when DB write fails', () async {
+      Directory('${libDir.path}/delFail/1').createSync(recursive: true);
+      Directory('${libDir.path}/delFail/2').createSync(recursive: true);
+      File('${libDir.path}/delFail/1/0.png').writeAsBytesSync(_validPngA);
+      File('${libDir.path}/delFail/2/0.png').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'delFail',
+        title: 'DelFail',
+        directory: 'delFail',
+        chapters: ['Ep 1', 'Ep 2'],
+        downloadedChapters: [0, 1],
+      );
+
+      // Inject DB write failures via triggers (simulating I/O error or disk full).
+      final db = sqlite3.open('${libDir.path}/download.db');
+      db.execute('''
+        CREATE TRIGGER fail_delete_download BEFORE DELETE ON download
+        BEGIN SELECT RAISE(ABORT, 'simulated db write error'); END;
+      ''');
+      db.execute('''
+        CREATE TRIGGER fail_insert_download BEFORE INSERT ON download
+        BEGIN SELECT RAISE(ABORT, 'simulated db write error'); END;
+      ''');
+      db.dispose();
+
+      // 1. deleteEpisode fails on DB update: chapter 2 directory and comic.downloadedEps must stay intact immediately.
+      final comic = (await manager.getComicOrNull('delFail'))!;
+      final epErr = await manager.deleteEpisode(comic, 1);
+      expect(epErr, isNotNull);
+      expect(Directory('${libDir.path}/delFail/2').existsSync(), isTrue,
+          reason: 'failed deleteEpisode must immediately restore chapter directory from .pica-del-*');
+      expect(comic.downloadedEps, contains(1),
+          reason: 'failed deleteEpisode must not mutate comic.downloadedEps in memory');
+
+      // 2. delete fails on DB delete: comic directory must stay at its original path immediately.
+      await expectLater(manager.delete(['delFail']), throwsA(anything));
+      expect(manager.isExists('delFail'), isTrue);
+      expect(Directory('${libDir.path}/delFail').existsSync(), isTrue,
+          reason: 'failed delete must immediately restore comic directory from .pica-del-*');
+    });
   });
 }
