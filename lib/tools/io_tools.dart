@@ -563,6 +563,7 @@ Future<String?> _exportData(String path, String appdataString,
       void walk(String path) {
         for (var entry in Directory(path).listSync()) {
           if (entry is Directory) {
+            if (entry.name.startsWith('.pica-del-')) continue;
             walk(entry.path);
           } else {
             var filePathInZip = entry.path.replaceFirst(sourceFolder, "");
@@ -735,8 +736,6 @@ Future<Map<String, dynamic>> importBackup(String file,
   final oldSettingsBytes =
       hadSettingsFile ? settingsFile.readAsBytesSync() : null;
   var wroteAppdata = false;
-  ({void Function() commit, void Function() rollback})? historyTx;
-  ({void Function() commit, void Function() rollback})? favoritesTx;
   Future<void> Function(bool success)? finishLibrary;
   void Function()? undoCookies;
   void Function()? undoSources;
@@ -801,8 +800,6 @@ Future<Map<String, dynamic>> importBackup(String file,
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
-    historyTx = HistoryManager().beginMergeBackup(history, images);
-    favoritesTx = LocalFavoritesManager().beginMergeBackup(favorites);
     if (useLibrary) {
       finishLibrary = await DownloadManager().replaceLibrary(library);
     }
@@ -822,10 +819,10 @@ Future<Map<String, dynamic>> importBackup(String file,
     wroteAppdata = true;
     await appdata.writeData(false);
     await appdata.writeHistory();
-    historyTx.commit();
-    historyTx = null;
-    favoritesTx.commit();
-    favoritesTx = null;
+    // Commit both databases synchronously after all slow/awaited steps finish
+    // so no transaction is held open across awaits.
+    HistoryManager().mergeBackup(history, images);
+    LocalFavoritesManager().mergeBackup(favorites);
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {
@@ -838,16 +835,6 @@ Future<Map<String, dynamic>> importBackup(String file,
     LocalFavoritesManager().updateUI();
     return json;
   } catch (_) {
-    try {
-      historyTx?.rollback();
-    } catch (e) {
-      Log.error("importData", "Could not roll back history ($e)");
-    }
-    try {
-      favoritesTx?.rollback();
-    } catch (e) {
-      Log.error("importData", "Could not roll back favorites ($e)");
-    }
     // Restore all in-memory fields, including the version so the backup is retried.
     appdata.settings = settings;
     appdata.firstUse = firstUse;

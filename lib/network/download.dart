@@ -456,6 +456,11 @@ class DownloadManager with _DownloadDb implements Listenable {
           owned.add(".pica-recycle-${row["token"]}");
         }
       }
+      for (final item in Directory(root).listSync(followLinks: false)) {
+        if (item is Directory && item.name.startsWith('.pica-del-')) {
+          owned.add(item.name);
+        }
+      }
       final names = [for (final item in incoming.listSync()) item.name];
       previous.createSync();
       closed = true;
@@ -558,6 +563,11 @@ class DownloadManager with _DownloadDb implements Listenable {
       recycleBin.recover();
     } catch (e) {
       Log.error('IO', 'Recycle recovery failed: $e');
+    }
+    try {
+      _cleanupPendingDeletes();
+    } catch (e) {
+      Log.error('IO', 'Pending delete cleanup failed: $e');
     }
     for (var entry in oldData.entries) {
       _addToDb(entry.value, entry.key);
@@ -735,30 +745,119 @@ class DownloadManager with _DownloadDb implements Listenable {
     return _getComicWithDb(id);
   }
 
-  /// Delete [directory] without leaving it half-removed if a file inside is locked.
-  /// On Windows, renaming a directory fails atomically while any file in it is open.
-  Future<void> _deleteDirectorySafely(Directory directory) async {
-    if (!directory.existsSync()) return;
-    final parent = directory.parent.path;
-    final token =
-        '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(directory)}';
-    final staged = Directory('$parent/.pica-del-$token');
+  static const _pendingDeletePrefix = '.pica-del-';
+
+  /// Atomically rename [source] into a `.pica-del-*` directory at the library
+  /// root after recording the intent in `pending_delete`. If renaming fails
+  /// (e.g. a file is locked on Windows), cleans up the intent row and rethrows
+  /// with both files and DB untouched.
+  String? _stageDirectoryForDelete(String id, Directory source, String target,
+      {int? ep}) {
+    if (!source.existsSync()) return null;
+    final stagedName =
+        '$_pendingDeletePrefix${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(source)}';
+    _db!.execute(
+      'insert or replace into pending_delete (staged, target, id, ep) values (?, ?, ?, ?)',
+      [stagedName, target, id, ep],
+    );
     try {
-      directory.renameSync(staged.path);
+      source.renameSync('$path/$stagedName');
+      return stagedName;
     } on PathNotFoundException {
-      return;
-    }
-    try {
-      await staged.delete(recursive: true);
-    } on PathNotFoundException {
-      return;
+      _db!.execute('delete from pending_delete where staged = ?', [stagedName]);
+      return null;
     } catch (_) {
-      if (staged.existsSync() && !directory.existsSync()) {
-        try {
-          staged.renameSync(directory.path);
-        } catch (_) {}
-      }
+      _db!.execute('delete from pending_delete where staged = ?', [stagedName]);
       rethrow;
+    }
+  }
+
+  /// Best-effort deletion of a staged `.pica-del-*` folder after DB update.
+  /// Any failure is logged and left for startup cleanup.
+  Future<void> _tryRemoveStaged(String stagedName) async {
+    final stagedDir = Directory('$path/$stagedName');
+    try {
+      if (stagedDir.existsSync()) {
+        await stagedDir.delete(recursive: true);
+      }
+      _db?.execute('delete from pending_delete where staged = ?', [stagedName]);
+    } on PathNotFoundException {
+      _db?.execute('delete from pending_delete where staged = ?', [stagedName]);
+    } catch (e, s) {
+      LogManager.addLog(
+          LogLevel.error, "IO", "Failed to remove staged folder $stagedName\n$e\n$s");
+    }
+  }
+
+  /// Reconcile `.pica-del-*` leftovers on startup: restore the directory name
+  /// if the DB record still exists, or remove the directory if the record is gone.
+  void _cleanupPendingDeletes() {
+    final activeStaged = <String>{};
+    for (final row in _db!.select('select staged, target, id, ep from pending_delete')) {
+      final staged = row['staged'] as String;
+      final target = row['target'] as String;
+      final id = row['id'] as String;
+      final ep = row['ep'] as int?;
+      final stagedDir = Directory('$path/$staged');
+      final origDir = Directory('$path/$target');
+
+      if (!stagedDir.existsSync()) {
+        _db!.execute('delete from pending_delete where staged = ?', [staged]);
+        continue;
+      }
+
+      final recordStillExists = ep == null
+          ? isExists(id)
+          : (_getComicWithDb(id)?.downloadedEps.contains(ep) ?? false);
+      if (recordStillExists) {
+        if (!origDir.existsSync()) {
+          origDir.parent.createSync(recursive: true);
+          stagedDir.renameSync(origDir.path);
+        }
+        if (!stagedDir.existsSync()) {
+          _db!.execute('delete from pending_delete where staged = ?', [staged]);
+        } else {
+          activeStaged.add(staged);
+        }
+      } else {
+        try {
+          stagedDir.deleteSync(recursive: true);
+          _db!.execute('delete from pending_delete where staged = ?', [staged]);
+        } catch (e) {
+          activeStaged.add(staged);
+          Log.error('IO', 'Failed to clean up pending delete $staged: $e');
+        }
+      }
+    }
+
+    // Also reconcile any untracked `.pica-del-*` directories at the library root.
+    final liveDirs = <String, String>{};
+    for (final row in _db!.select('select directory from download')) {
+      final dirName = sanitizeFileName(row['directory']);
+      liveDirs[dirName.toLowerCase()] = dirName;
+    }
+    for (final entry
+        in Directory(path!).listSync(followLinks: false).whereType<Directory>()) {
+      final name = entry.name;
+      if (!name.startsWith(_pendingDeletePrefix) || activeStaged.contains(name)) {
+        continue;
+      }
+      final suffix = name.substring(_pendingDeletePrefix.length);
+      final matched = liveDirs[suffix.toLowerCase()];
+      if (matched != null && !Directory('$path/$matched').existsSync()) {
+        try {
+          entry.renameSync('$path/$matched');
+          continue;
+        } catch (e) {
+          Log.error('IO', 'Failed to restore $name to $matched: $e');
+          continue;
+        }
+      }
+      try {
+        entry.deleteSync(recursive: true);
+      } catch (e) {
+        Log.error('IO', 'Failed to clean up orphan $name: $e');
+      }
     }
   }
 
@@ -767,16 +866,21 @@ class DownloadManager with _DownloadDb implements Listenable {
     final failed = <String, Object>{};
     for (var id in ids) {
       if (!isExists(id)) continue;
+      String? staged;
       try {
-        // 先安全删除磁盘目录, 成功后再移除数据库记录, 避免文件占用时留下孤儿目录
-        final comic = Directory("$path/${getDirectory(id)}");
-        await _deleteDirectorySafely(comic);
+        // 先原子改名验证未被占用, 改名成功后立即删记录, 再尽力删目录
+        final dirName = getDirectory(id);
+        staged = _stageDirectoryForDelete(id, Directory("$path/$dirName"), dirName);
         _deleteFromDb(id);
         _DownloadDb._cache.remove(id);
       } catch (e, s) {
         LogManager.addLog(
             LogLevel.error, "IO", "Failed to delete comic $id\n$e\n$s");
         failed[id] = e;
+        continue;
+      }
+      if (staged != null) {
+        await _tryRemoveStaged(staged);
       }
     }
     _downloadedFileName.clear();
@@ -795,13 +899,22 @@ class DownloadManager with _DownloadDb implements Listenable {
       if (comic.downloadedEps.length <= 1) {
         return "Delete Error: only one downloaded episode";
       }
-      final epDir = Directory("$path/${getDirectory(comic.id)}/${ep + 1}");
-      await _deleteDirectorySafely(epDir);
-      var size = Directory("$path/${getDirectory(comic.id)}").getMBSizeSync();
+      final dirName = getDirectory(comic.id);
+      final target = "$dirName/${ep + 1}";
+      final staged = _stageDirectoryForDelete(
+        comic.id,
+        Directory("$path/$target"),
+        target,
+        ep: ep,
+      );
+      var size = Directory("$path/$dirName").getMBSizeSync();
       comic.downloadedEps.remove(ep);
       comic.comicSize = size;
-      _addToDb(comic, comic.directory ?? getDirectory(comic.id), comic.time);
+      _addToDb(comic, comic.directory ?? dirName, comic.time);
       _downloadedFileName.clear();
+      if (staged != null) {
+        await _tryRemoveStaged(staged);
+      }
       return null;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
@@ -1029,6 +1142,15 @@ abstract mixin class _DownloadDb {
       create table if not exists hd_page (
         digest text primary key
       ) without rowid
+    ''');
+    // 正在删除的临时目录记录, 供重启后恢复或清理
+    _db!.execute('''
+      create table if not exists pending_delete (
+        staged text primary key,
+        target text not null,
+        id text not null,
+        ep int
+      )
     ''');
   }
 

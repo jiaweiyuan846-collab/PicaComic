@@ -458,10 +458,8 @@ class LocalFavoritesManager {
       _isReservedTableName(name) ||
       folderNames.any((folder) => _foldName(folder) == _foldName(name));
 
-  /// Stage backup favorites inside a transaction so callers can commit only
-  /// after every other persistence step succeeds, or roll back cleanly.
-  ({void Function() commit, void Function() rollback}) beginMergeBackup(
-      List<FavoriteItemWithFolderInfo> comics) {
+  /// Add what does not exist yet, either everything or nothing.
+  void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
     _db.execute("BEGIN IMMEDIATE;");
     try {
       // "Art" and "art" are the same folder, the name on this device is kept.
@@ -490,42 +488,13 @@ class LocalFavoritesManager {
               : minValue(table) - 1,
         ]);
       }
+      _db.execute("COMMIT;");
     } catch (_) {
       _db.execute("ROLLBACK;");
-      _modifiedAfterLastCache = true;
       rethrow;
+    } finally {
+      _modifiedAfterLastCache = true;
     }
-    var settled = false;
-    return (
-      commit: () {
-        if (settled) return;
-        settled = true;
-        try {
-          _db.execute("COMMIT;");
-        } catch (_) {
-          try {
-            _db.execute("ROLLBACK;");
-          } catch (_) {}
-          rethrow;
-        } finally {
-          _modifiedAfterLastCache = true;
-        }
-      },
-      rollback: () {
-        if (settled) return;
-        settled = true;
-        try {
-          _db.execute("ROLLBACK;");
-        } finally {
-          _modifiedAfterLastCache = true;
-        }
-      },
-    );
-  }
-
-  /// Add what does not exist yet, either everything or nothing.
-  void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
-    beginMergeBackup(comics).commit();
   }
 
   /// read data from json file or temp db.
