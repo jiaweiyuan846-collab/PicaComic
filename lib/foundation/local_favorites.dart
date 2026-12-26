@@ -594,11 +594,17 @@ class LocalFavoritesManager {
       var (tick, deleted) = clock[key] ?? (0, false);
       // It was deleted while the backup was exported.
       if (deleted && !manual) continue;
-      if (manual || restore) {
+      if (manual) {
         // Later than every deletion, also those that only other devices know.
         tick = max(tick, now);
-      } else if (local[key] case (final deletedAt, true) when tick < deletedAt) {
-        continue;
+      } else if (local[key] case (final deletedAt, true)) {
+        // Only what comes back here gets a new time. Another device may have
+        // deleted the others and not uploaded that yet.
+        if (restore) {
+          tick = max(tick, now);
+        } else if (tick < deletedAt) {
+          continue;
+        }
       }
       final table = existing.putIfAbsent(key.$1, () {
         _createTable(folder.replaceAll('"', '""'), db, 'favorites');
