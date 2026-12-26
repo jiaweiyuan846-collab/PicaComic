@@ -10,10 +10,16 @@ typedef ScanUpdate = ({
   String? issue,
   List<Comparison> matches
 });
-typedef _Job = (String, List<BookInput>, String?, SendPort);
+typedef _Job = (
+  String,
+  List<BookInput>,
+  String?,
+  Map<String, ExpectedLayout>,
+  SendPort
+);
 
 Future<void> _scan(_Job job) async {
-  final (root, books, cache, port) = job;
+  final (root, books, cache, expected, port) = job;
   final index = Candidates();
   int count = 0, pages = 0, bytes = 0;
   void report(int current,
@@ -33,7 +39,7 @@ Future<void> _scan(_Job job) async {
       Volume? volume;
       for (volume in scanPages(
           root, book, cache == null ? null : Directory(cache),
-          progress: (n) => report(n))) {
+          expected: expected[book.id], progress: (n) => report(n))) {
         // The isolate can be stopped here.
         await Future.delayed(Duration.zero);
       }
@@ -92,8 +98,13 @@ Stream<ScanUpdate> scanLibrary(
           }
         });
         try {
+          final expected = <String, ExpectedLayout>{
+            for (final book in books)
+              if (lookupExpectedLayout(root, book.id) case final layout?)
+                book.id: layout,
+          };
           worker = await Isolate.spawn(
-              _scan, (root, books, cache, port.sendPort),
+              _scan, (root, books, cache, expected, port.sendPort),
               onError: port.sendPort, onExit: port.sendPort);
           if (cancelled) await stop();
         } catch (_) {

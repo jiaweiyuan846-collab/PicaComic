@@ -131,6 +131,54 @@ typedef BookInput = ({
   String directory,
 });
 
+typedef ExpectedLayout = ({List<int>? chapters, int? pageCount});
+
+final _expectedLayouts = <(String, String), ExpectedLayout>{};
+
+void registerExpectedLayout(String root, String id, ExpectedLayout layout) {
+  _expectedLayouts[(root, id)] = layout;
+}
+
+void clearExpectedLayouts([String? root]) {
+  if (root == null) {
+    _expectedLayouts.clear();
+  } else {
+    _expectedLayouts.removeWhere((k, _) => k.$1 == root);
+  }
+}
+
+ExpectedLayout? lookupExpectedLayout(String root, String id) =>
+    _expectedLayouts[(root, id)];
+
+bool matchesExpectedLayout(
+  Map<int, int> foundChapters,
+  ExpectedLayout expected,
+) {
+  if (expected.chapters != null) {
+    final expectedSet = expected.chapters!.toSet();
+    if (expectedSet.isEmpty || foundChapters.containsKey(0)) return false;
+    return foundChapters.length == expectedSet.length &&
+        expectedSet.every((ch) => (foundChapters[ch] ?? 0) > 0);
+  }
+  if (foundChapters.keys.any((k) => k != 0)) return false;
+  if (expected.pageCount != null &&
+      (foundChapters[0] ?? 0) < expected.pageCount!) {
+    return false;
+  }
+  return true;
+}
+
+bool volumeMatchesExpected(Volume v, ExpectedLayout expected) {
+  final foundChapters = <int, int>{};
+  for (final p in v.pages) {
+    final slash = p.path.indexOf('/');
+    final chapter = slash == -1 ? 0 : (int.tryParse(p.path.substring(0, slash)) ?? -1);
+    if (chapter < 0) return false;
+    foundChapters[chapter] = (foundChapters[chapter] ?? 0) + 1;
+  }
+  return matchesExpectedLayout(foundChapters, expected);
+}
+
 String childPath(String root, String name, {int? recycled}) {
   if (name.isEmpty ||
       (name.startsWith('.') &&
@@ -153,8 +201,9 @@ Volume scanVolume(
   BookInput book,
   Directory? cache, {
   int? recycled,
+  ExpectedLayout? expected,
 }) =>
-    scanPages(root, book, cache, recycled: recycled).last!;
+    scanPages(root, book, cache, recycled: recycled, expected: expected).last!;
 
 /// Yields null after each page, when no file is open, and the result last.
 Iterable<Volume?> scanPages(
@@ -162,6 +211,7 @@ Iterable<Volume?> scanPages(
   BookInput book,
   Directory? cache, {
   int? recycled,
+  ExpectedLayout? expected,
   void Function(int)? progress,
 }) sync* {
   final dir = childPath(root, book.directory, recycled: recycled);
@@ -182,6 +232,7 @@ Iterable<Volume?> scanPages(
     }
   }
   final pages = <(int, int, PrintPage)>[];
+  final chapterDirs = <int>{};
   int bytes = 0;
   bool unsafe = false;
   final components = RegExp(r'^(?:(\d+)/)?(\d+)\.[a-zA-Z0-9]+$');
@@ -190,7 +241,12 @@ Iterable<Volume?> scanPages(
   ).listSync(recursive: true, followLinks: false)) {
     final relative = entry.path.substring(dir.length + 1).replaceAll('\\', '/');
     if (entry is Directory) {
-      if (int.tryParse(relative) == null) unsafe = true;
+      final ep = int.tryParse(relative);
+      if (ep == null || ep <= 0) {
+        unsafe = true;
+      } else {
+        chapterDirs.add(ep);
+      }
       continue;
     }
     if (entry is! File) {
@@ -225,11 +281,24 @@ Iterable<Volume?> scanPages(
     (a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : a.$1.compareTo(b.$1),
   );
   int previous = -1, number = -1;
+  final foundChapters = <int, int>{};
   for (final (chapter, page, _) in pages) {
     if (chapter != previous) number = -1;
     if (page != number + 1) unsafe = true;
     number = page;
     previous = chapter;
+    foundChapters[chapter] = (foundChapters[chapter] ?? 0) + 1;
+  }
+  if (chapterDirs.any((ep) => !foundChapters.containsKey(ep))) {
+    unsafe = true;
+  }
+  if (chapterDirs.isNotEmpty && foundChapters.containsKey(0)) {
+    unsafe = true;
+  }
+  final layout = expected ??
+      (recycled == null ? lookupExpectedLayout(root, book.id) : null);
+  if (layout != null && !matchesExpectedLayout(foundChapters, layout)) {
+    unsafe = true;
   }
   final list = pages.map((e) => e.$3).toList();
   if (index != null) {

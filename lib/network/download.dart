@@ -74,23 +74,58 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   DownloadManager._create();
 
+  static int _rawEpCount(DownloadedItem comic) => switch (comic) {
+        DownloadedComic() => comic.chapters.length,
+        CustomDownloadedItem(chapters: final c?) => c.length,
+        _ => comic.eps.length,
+      };
+
+  static ExpectedLayout _expectedLayout(DownloadedItem comic) {
+    final chapters = switch (comic) {
+      DownloadedComic() || DownloadedJmComic() => comic.downloadedEps,
+      CustomDownloadedItem(chapters: != null) => comic.downloadedEps,
+      _ => null,
+    };
+    if (chapters == null) {
+      return (chapters: null, pageCount: comic.pageCount);
+    }
+    final rawCount = _rawEpCount(comic);
+    return (
+      chapters: [
+        for (final ep in chapters)
+          if (ep >= 0 && ep < rawCount) ep + 1
+      ],
+      pageCount: null,
+    );
+  }
+
   RecycleBin get recycleBin {
     final root = path!;
-    return RecycleBin(_db!, root, sanitizeFileName,
-        () =>
-            path != root ||
-            _changingPath ||
-            downloading.isNotEmpty ||
-            isDownloading);
+    return RecycleBin(
+      _db!,
+      root,
+      sanitizeFileName,
+      () =>
+          path != root ||
+          _changingPath ||
+          downloading.isNotEmpty ||
+          isDownloading,
+      (id, json) {
+        final comic = _getComicFromJson(id, json, DateTime(0));
+        return comic == null ? null : _expectedLayout(comic);
+      },
+    );
   }
 
   void libraryChanged() {
     _DownloadDb._cache.clear();
     _downloadedFileName.clear();
+    if (path != null) clearExpectedLayouts(path);
     notifyListeners();
   }
 
   Iterable<BookInput> libraryBooks({int? limit, int offset = 0}) sync* {
+    final root = path!;
     final rows = _db!.select(
         'SELECT * FROM download ORDER BY id LIMIT ? OFFSET ?', [limit ?? -1, offset]);
     for (final row in rows) {
@@ -98,8 +133,10 @@ class DownloadManager with _DownloadDb implements Listenable {
         final comic = _getComicFromJson(row['id'], row['json'],
             DateTime.fromMillisecondsSinceEpoch(row['time']), row['directory']);
         if (comic == null) continue;
+        final id = row['id'] as String;
+        registerExpectedLayout(root, id, _expectedLayout(comic));
         yield (
-          id: row['id'] as String,
+          id: id,
           title: comic.name,
           source: comic is CustomDownloadedItem ? comic.sourceKey : comic.type.name,
           language: languageOf([comic.name, ...comic.tags].join(' ')),
@@ -694,6 +731,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     _runInit = false;
     _saveTimer?.cancel();
     _saveTimer = null;
+    if (path != null) clearExpectedLayouts(path);
     // 仅释放资源, 不能删除未完成的下载
     downloading.forEach((e) => e.pause());
     // The old queue stays as it is, it may still have to be saved.
