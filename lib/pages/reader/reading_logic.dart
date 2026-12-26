@@ -504,12 +504,22 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       target = (end, end.urls.length - 1);
     } else if (autoScrolling && _screenStatus != ComicImageStatus.loaded) {
       // 自动滚动停在章末等待之后的内容. 本章的最后一页已完整显示, 但不会到达屏幕顶部
-      final current = target.$1;
-      if (positions.any(
-              (e) => e.index == current.end - 1 && e.itemTrailingEdge <= 1) &&
-          images.every((e) => e.$1 != current || _isImageLoaded(e.$1, e.$2))) {
-        target = (current, current.urls.length - 1);
+      bool isEnded(ReaderChapter chapter) =>
+          positions.any(
+              (e) => e.index == chapter.end - 1 && e.itemTrailingEdge <= 1) &&
+          images.every((e) => e.$1 != chapter || _isImageLoaded(e.$1, e.$2));
+      var last = target;
+      ReaderChapter? current = target.$1;
+      while (current != null && isEnded(current)) {
+        // 下面的短章也已完整显示. 进入它之前先记下上一章的最后一页
+        if (current != last.$1 && last.$1.order == order) {
+          index = last.$2 + 1;
+          _updateSeen();
+        }
+        last = (current, current.urls.length - 1);
+        current = chapters[current.order + 1];
       }
+      target = last;
     }
     final (chapter, page) = target;
     final backwards = chapter.order < order ||
