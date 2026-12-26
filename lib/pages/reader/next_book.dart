@@ -107,11 +107,20 @@ class NextBook {
   /// 有网络时从哪一章打开, 与[ComicReadingPage.openNext]相同
   int get _startEp => max(1, _record.$1?.ep ?? 0);
 
-  /// 不联网就能从[_startEp]打开
-  bool get isLocal =>
-      download != null &&
-      (!download!.readingData.hasEp ||
-          download!.downloadedEps.contains(_startEp - 1));
+  /// 不联网就能从[_startEp]打开. 只有缺少章节时才需要查阅读记录
+  bool get isLocal {
+    final download = this.download;
+    if (download == null) return false;
+    final data = download.readingData;
+    if (!data.hasEp) return true;
+    final eps = download.downloadedEps.toSet();
+    final all = Iterable<int>.generate(data.chapterCount!);
+    return eps.length >= all.length && eps.containsAll(all) ||
+        eps.contains(_startEp - 1);
+  }
+
+  /// 没有网络也能打开
+  bool get opensOffline => isLocal || offlineEp != null;
 
   /// 没有网络时从哪一章打开, 从没看过的可以从第一个已下载的章节开始. 上次停在没有下载
   /// 的章节时为null, 从别处打开会改掉进度
@@ -265,7 +274,7 @@ class NextBookFinder extends ChangeNotifier {
 
   final _known = <String>{};
 
-  /// 没有网络也能打开的, 见[NextBook.offlineEp]
+  /// 没有网络也能打开的, 见[NextBook.opensOffline]
   Map<NextBook, NextBookReason> _downloaded = const {};
 
   /// 因为没有网络而没有显示的
@@ -275,9 +284,7 @@ class NextBookFinder extends ChangeNotifier {
 
   /// 已下载的推荐, 打开失败时改看这些
   List<NextBook> get downloaded =>
-      {...books, ..._downloaded.keys}
-          .where((e) => e.offlineEp != null)
-          .toList();
+      {...books, ..._downloaded.keys}.where((e) => e.opensOffline).toList();
 
   bool _closed = false;
 
@@ -408,10 +415,10 @@ class NextBookFinder extends ChangeNotifier {
       // 重新查找, 排在后面的可能因为数量限制不在其中
       _downloaded = _recommend({
         for (final book in pool.values)
-          if (book.offlineEp != null) book.id: book
+          if (book.opensOffline) book.id: book
       }, [
         for (final folder in folders)
-          folder.where((e) => e.offlineEp != null).toList()
+          folder.where((e) => e.opensOffline).toList()
       ], current);
       _downloaded.forEach((book, reason) => book.reason = reason);
       final offline = _downloaded.isNotEmpty && !await _canConnect(all.keys);
@@ -420,7 +427,7 @@ class NextBookFinder extends ChangeNotifier {
         isOffline = true;
         _hidden = {
           for (final MapEntry(key: book, value: reason) in all.entries)
-            if (book.offlineEp == null) book: reason
+            if (!book.opensOffline) book: reason
         };
         _addAll(_downloaded);
         return;
