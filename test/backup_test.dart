@@ -631,12 +631,13 @@ void main() {
     });
 
     test('a backup that arrives during an upload is merged after it', () async {
-      final foreign = await backup('late', now + 50);
+      // Far ahead, or an upload could get this name when the tests are slow.
+      final foreign = await backup('late', now + 3600);
       appdata.settings[45] = server.config;
       server.onRequest = (request) {
         if (request.startsWith('MOVE')) {
           server.onRequest = null;
-          server.files['/${now + 50}.picadata'] = foreign;
+          server.files['/${now + 3600}.picadata'] = foreign;
         }
       };
       expect(await Webdav.uploadData(), isTrue);
@@ -644,7 +645,7 @@ void main() {
         await settle();
       }
       await settle();
-      expect(server.files['/${now + 50}.picadata'], foreign);
+      expect(server.files['/${now + 3600}.picadata'], foreign);
       expect(has('late'), isTrue);
       expect(puts(), hasLength(2));
       remove('late');
