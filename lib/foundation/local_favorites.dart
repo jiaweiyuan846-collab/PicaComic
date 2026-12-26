@@ -915,6 +915,50 @@ class LocalFavoritesManager {
     saveData();
   }
 
+  /// Folders which contain this comic.
+  List<String> foldersOf(String target, FavoriteType type) => [
+        for (final folder in folderNames)
+          if (comicExists(folder, target, type.key)) folder
+      ];
+
+  /// Moves a comic to another folder, or only removes it from [from] when [to]
+  /// already contains it. Nothing changes when this throws.
+  void moveComic(String from, String to, String target, FavoriteType type) {
+    if (from == to) return;
+    final source = from.replaceAll('"', '""');
+    final destination = to.replaceAll('"', '""');
+    // The same place as in [addComic]
+    final order = appdata.settings[53] == "0"
+        ? 'ifnull(max(display_order), 0) + 1'
+        : 'ifnull(min(display_order), 0) - 1';
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      _db.execute("""
+        insert into "$destination" (target, name, author, type, tags, cover_path, time, display_order)
+        select target, name, author, type, tags, cover_path, time,
+          (select $order from "$destination")
+        from "$source" as moved
+        where target == ? and type == ? and not exists (
+          select 1 from "$destination" as other
+          where other.target == moved.target and other.type == moved.type);
+      """, [target, type.key]);
+      if (!comicExists(to, target, type.key)) {
+        throw Exception("Comic not found");
+      }
+      _db.execute("""
+        delete from "$source"
+        where target == ? and type == ?;
+      """, [target, type.key]);
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
+    }
+    _modifiedAfterLastCache = true;
+    updateUI();
+    saveData();
+  }
+
   Future<void> clearAll() async {
     _db.dispose();
     File("${App.dataPath}/local_favorite.db").deleteSync();

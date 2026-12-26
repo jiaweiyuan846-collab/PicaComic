@@ -96,6 +96,20 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
           ),
           ListTile(
+            leading: const Icon(Icons.auto_stories_outlined),
+            title: Text("看完后显示接着看页".tl),
+            trailing: Switch(
+              value: showNextBookPage,
+              onChanged: (b) {
+                setState(() {
+                  appdata.settings[92] = b ? "1" : "0";
+                });
+                appdata.updateSettings();
+                logic.restartView();
+              },
+            ),
+          ),
+          ListTile(
             leading: const Icon(Icons.touch_app_outlined),
             title: Text("点按翻页".tl),
             trailing: Switch(

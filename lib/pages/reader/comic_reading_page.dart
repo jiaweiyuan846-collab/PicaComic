@@ -7,6 +7,7 @@ import '../../hd/client.dart';
 import '../../hd/library.dart';
 import '../../hd/panel.dart';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -21,10 +22,18 @@ import 'package:pica_comic/components/scrollable_list/src/item_positions_listene
 import 'package:pica_comic/components/scrollable_list/src/scrollable_positioned_list.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
+import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/foundation/image_loader/file_image_loader.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/library/search.dart' show normalize;
+import 'package:pica_comic/library/series.dart';
+import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/eh_network/get_gallery_id.dart';
 import 'package:pica_comic/base.dart';
@@ -33,6 +42,8 @@ import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/download_page.dart'
+    show DownloadPageLogic, ReadComic;
 import 'package:pica_comic/tools/keep_screen_on.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -41,6 +52,7 @@ import 'package:pica_comic/tools/time.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import '../../foundation/app.dart';
 import '../../foundation/ui_mode.dart';
+import '../../network/hitomi_network/hitomi_main_network.dart';
 import '../../network/hitomi_network/hitomi_models.dart';
 import '../../tools/key_down_event.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
@@ -63,6 +75,10 @@ part 'reading_chapters.dart';
 part 'tool_bar.dart';
 
 part 'auto_scroll.dart';
+
+part 'next_book.dart';
+
+part 'next_book_page.dart';
 
 part 'reading_type.dart';
 
@@ -264,29 +280,44 @@ class ComicReadingPage extends StatelessWidget {
       }
     }, dispose: (logic) {
       logic.close();
-      //清除缓存并减小最大缓存
-      BaseImageProvider.clearCache();
-      BaseImageProvider.setCacheSizeLimit(50 * 1024 * 1024);
       logic.clearPhotoViewControllers();
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
       if (logic.listenVolume != null) {
         logic.listenVolume!.stop();
       }
-      if (appdata.settings[14] == "1") {
-        cancelKeepScreenOn();
-      }
-      logic.runningAutoPageTurning = false;
-      ComicImage.clear();
-      StateController.remove<ComicReadingPageLogic>();
+      // 接着看下一本时, 新的阅读器已经打开, 只移除自己
+      logic.dispose();
       // 更新本地收藏
       if (logic.seen case final seen?) {
         final (current, _) = readingData.resolve(seen.order);
         LocalFavoritesManager()
             .onReadEnd(current.favoriteId, current.favoriteType);
       }
-      // 保存历史记录
-      _updateHistory(logic, true);
+      // 保存历史记录, 打开下一本之前已经保存过
+      if (logic.replaced) {
+        scheduleMicrotask(
+            () => StateController.findOrNull(tag: "me_page")?.update());
+      } else {
+        _updateHistory(logic, true);
+      }
+      // 更新漫画详情页面, 它显示的可能是之前看完的那本
+      if (!logic.replacing) {
+        Future.microtask(() {
+          if (history != null && BaseComicPage.tagsStack.isNotEmpty) {
+            BaseComicPage.tagsStack.last.updateHistory(history);
+          }
+        });
+      }
+      // 以下由新的阅读器继续使用
+      if (logic.replaced) return;
+      //清除缓存并减小最大缓存
+      BaseImageProvider.clearCache();
+      BaseImageProvider.setCacheSizeLimit(50 * 1024 * 1024);
+      ComicImage.clear();
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      if (appdata.settings[14] == "1") {
+        cancelKeepScreenOn();
+      }
       // 退出全屏
       if (logic.isFullScreen) {
         logic.fullscreen();
@@ -294,12 +325,6 @@ class ComicReadingPage extends StatelessWidget {
       if (!DownloadManager().isDownloading) {
         ImageManager.clearTasks();
       }
-      // 更新漫画详情页面
-      Future.microtask(() {
-        if (history != null && BaseComicPage.tagsStack.isNotEmpty) {
-          BaseComicPage.tagsStack.last.updateHistory(history);
-        }
-      });
       if (appdata.settings[76] != "0") {
         SystemChrome.setPreferredOrientations(DeviceOrientation.values);
       }
@@ -329,7 +354,7 @@ class ComicReadingPage extends StatelessWidget {
               );
             } else if (logic.urls.isNotEmpty) {
               //监听音量键
-              if (appdata.settings[7] == "1") {
+              if (appdata.settings[7] == "1" && !logic.replaced) {
                 if (logic.listenVolume == null) {
                   logic.listenVolume = ListenVolumeController(
                       () => logic.jumpToLastPage(),
@@ -370,6 +395,11 @@ class ComicReadingPage extends StatelessWidget {
                           ),
                         ),
                       ),
+
+                    if (showNextBookPage &&
+                        logic.readingMethod ==
+                            ReadingMethod.topToBottomContinuously)
+                      NextBookSheet(this, logic),
 
                     if (appdata.appSettings.showPageInfoInReader)
                       buildPageInfoText(logic, context),
@@ -623,6 +653,23 @@ class ComicReadingPage extends StatelessWidget {
     final image = await selectImage();
     if (image == null) return;
     saveImage(await _getImageFile(image));
+  }
+
+  /// 换成[next], 从它上次的位置打开. 当前漫画的进度先保存, 返回时直接退出阅读器
+  void openNext(ComicReadingPageLogic logic, ReadingData next) {
+    _updateHistory(logic, false);
+    logic.replaced = true;
+    logic.listenVolume?.stop();
+    logic.close();
+    final history = next.history;
+    App.globalOff(() {
+      final page = ComicReadingPage(
+          next, history?.page ?? 0, next.hasEp ? history?.ep ?? 0 : 1);
+      StateController.find<ComicReadingPageLogic>()
+        ..replacing = true
+        ..isFullScreen = logic.isFullScreen;
+      return page;
+    });
   }
 
   Widget? buildEpChangeButton(ComicReadingPageLogic logic) {
