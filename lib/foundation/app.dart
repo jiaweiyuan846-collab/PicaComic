@@ -66,6 +66,17 @@ class App {
     }
   }
 
+  /// Esc and the side button of the mouse. Like the back button of Android, and
+  /// unlike [globalBack], this respects a [PopScope].
+  static void userBack() {
+    final root = navigatorKey.currentState;
+    if (root != null && root.canPop()) {
+      root.maybePop();
+    } else {
+      mainNavigatorKey?.currentState?.maybePop();
+    }
+  }
+
   static off(BuildContext context, Widget Function() page) {
     LogManager.addLog(LogLevel.info, "App Status",
         "Going to Page /${page.runtimeType.toString().replaceFirst("() => ", "")}");

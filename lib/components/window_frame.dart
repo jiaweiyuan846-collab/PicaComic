@@ -191,7 +191,7 @@ class __SideBarState extends State<_SideBar>
     if (_controller.isAnimating) return;
     if (_controller.isCompleted) {
       _controller.reverse();
-    } else {
+    } else if (!BlockingDialogScope.isOpen) {
       _controller.forward();
     }
   }
