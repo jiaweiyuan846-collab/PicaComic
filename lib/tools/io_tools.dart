@@ -74,39 +74,38 @@ Directory _openComicStaging() {
   return parent.createTempSync();
 }
 
-Future<bool?> _exportComicsInteractive(
-    List<ExportComicData> comics, String suggestedName) async {
+Future<bool?> _exportComics(
+  List<ExportComicData> comics, {
+  String? outPath,
+  String suggestedName = 'comics.zip',
+}) async {
   exportMessage = null;
   if (comics.isEmpty) return false;
   Directory? staging;
   File? part;
   var usingStaging = false;
   try {
-    String? targetPath;
-    if (!App.isMobile) {
+    final mobileDialog = outPath == null && App.isMobile;
+    if (outPath == null && !mobileDialog) {
       final result = await getSaveLocation(suggestedName: suggestedName);
       if (result == null) return null;
-      targetPath = result.path;
+      outPath = result.path;
+    }
+    final bool inPlace;
+    if (mobileDialog) {
+      inPlace = false;
+    } else {
+      part = _createExportPart(outPath!);
+      inPlace = part == null;
     }
     final String to;
-    final bool inPlace;
-    if (App.isMobile) {
-      inPlace = false;
+    if (mobileDialog || inPlace) {
       usingStaging = true;
       _runningComicExports++;
       staging = _openComicStaging();
       to = '${staging.path}/$suggestedName';
     } else {
-      part = _createExportPart(targetPath!);
-      inPlace = part == null;
-      if (inPlace) {
-        usingStaging = true;
-        _runningComicExports++;
-        staging = _openComicStaging();
-        to = '${staging.path}/$suggestedName';
-      } else {
-        to = part.path;
-      }
+      to = part!.path;
     }
     final ok = await Isolate.run(() => _zipComics(comics, to));
     if (!ok) {
@@ -114,15 +113,15 @@ Future<bool?> _exportComicsInteractive(
       return false;
     }
 
-    if (App.isMobile) {
+    if (mobileDialog) {
       final saved = await FlutterFileDialog.saveFile(
         params: SaveFileDialogParams(sourceFilePath: to),
       );
       if (saved == null) return null;
     } else if (inPlace) {
-      await _writeInPlace(to, File(targetPath!), '${staging!.path}/old');
+      await _writeInPlace(to, File(outPath!), '${staging!.path}/old');
     } else {
-      await part!.rename(targetPath!);
+      await part!.rename(outPath!);
     }
     return true;
   } catch (e, s) {
@@ -157,7 +156,7 @@ Future<bool?> exportComic(String id, String name,
     epNames,
     downloadManager.getDirectory(id),
   );
-  return _exportComicsInteractive([data], '$safeName.zip');
+  return _exportComics([data], suggestedName: '$safeName.zip');
 }
 
 /// Export multiple comics to a user-chosen zip. Returns null if canceled.
@@ -174,7 +173,7 @@ Future<bool?> exportComics(List<DownloadedItem> comics) async {
         downloadManager.getDirectory(comic.id),
       ),
   ];
-  return _exportComicsInteractive(exportDatas, 'comics.zip');
+  return _exportComics(exportDatas, suggestedName: 'comics.zip');
 }
 
 Future<bool> exportPdf(String pdfPath) async {
@@ -213,57 +212,18 @@ class ExportComicData {
   ExportComicData(this.id, this.path, this.name, this.epNames, this.directory);
 }
 
-Future<bool> _exportComicsToPath(
-    List<ExportComicData> comics, String outPath) async {
-  exportMessage = null;
-  if (comics.isEmpty) return false;
-  Directory? staging;
-  File? part;
-  var usingStaging = false;
-  try {
-    part = _createExportPart(outPath);
-    final inPlace = part == null;
-    final String to;
-    if (inPlace) {
-      usingStaging = true;
-      _runningComicExports++;
-      staging = _openComicStaging();
-      to = '${staging.path}/export.zip';
-    } else {
-      to = part.path;
-    }
-    final ok = await Isolate.run(() => _zipComics(comics, to));
-    if (!ok) {
-      await part?.deleteIgnoreError();
-      return false;
-    }
-    if (inPlace) {
-      await _writeInPlace(to, File(outPath), '${staging!.path}/old');
-    } else {
-      await part!.rename(outPath);
-    }
-    return true;
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    await part?.deleteIgnoreError();
-    if (e is _OldBackupMoved) {
-      exportMessage = "$e";
-      if (e.path == '${staging?.path}/old') staging = null;
-    }
-    return false;
-  } finally {
-    await staging?.deleteIgnoreError(recursive: true);
-    if (usingStaging) _runningComicExports--;
-  }
-}
+Future<bool> runningExportComic(ExportComicData data) async =>
+    (await _exportComics([data],
+        outPath: '${data.path}/${data.name}.zip',
+        suggestedName: '${data.name}.zip')) ==
+    true;
 
-Future<bool> runningExportComic(ExportComicData data) =>
-    _exportComicsToPath([data], '${data.path}/${data.name}.zip');
-
-Future<bool> runningExportComics(List<ExportComicData> datas) =>
+Future<bool> runningExportComics(List<ExportComicData> datas) async =>
     datas.isEmpty
-        ? Future.value(false)
-        : _exportComicsToPath(datas, "${datas.first.path}/comics.zip");
+        ? false
+        : (await _exportComics(datas,
+                outPath: "${datas.first.path}/comics.zip")) ==
+            true;
 
 /// What a download writes before it has a complete file, see [DownloadingItem],
 /// [EhDownloadingItem] and [DownloadManager].
