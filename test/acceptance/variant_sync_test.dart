@@ -487,24 +487,53 @@ void main() {
       expect(File('${libDir.path}/ExpOk.zip').existsSync(), isTrue);
     });
 
-    test('runningExportComic must fail when the comic folder has no pages or has a 0-byte page', () async {
+    test('runningExportComic fails when there are no pages, and exports missing or damaged pages as-is', () async {
+      // 1. A comic folder with only cover.jpg and an empty chapter has zero pages -> must fail.
+      Directory('${libDir.path}/expEmpty/1').createSync(recursive: true);
+      File('${libDir.path}/expEmpty/cover.jpg').writeAsBytesSync(_validPngA);
+      _insertPicacgComic(
+        '${libDir.path}/download.db',
+        id: 'expEmpty',
+        title: 'ExpEmpty',
+        directory: 'expEmpty',
+        chapters: ['Ep 1'],
+        downloadedChapters: [0],
+      );
+
+      final okEmpty = await runningExportComic(
+        ExportComicData('expEmpty', libDir.path, 'ExpEmpty', ['Ep 1'], 'expEmpty'),
+      );
+      expect(okEmpty, isFalse,
+          reason: 'exporting a comic with zero pages must fail');
+      expect(File('${libDir.path}/ExpEmpty.zip').existsSync(), isFalse);
+
+      // 2. A comic with already-damaged (0-byte/truncated) or missing pages must still export as-is.
       Directory('${libDir.path}/expBroken/1').createSync(recursive: true);
-      // 0-byte page in the chapter directory.
+      Directory('${libDir.path}/expBroken/2').createSync(recursive: true);
       File('${libDir.path}/expBroken/1/0.png').writeAsBytesSync(const []);
+      File('${libDir.path}/expBroken/1/2.png').writeAsBytesSync([0x89, 0x50, 0x4e, 0x47]);
       _insertPicacgComic(
         '${libDir.path}/download.db',
         id: 'expBroken',
         title: 'ExpBroken',
         directory: 'expBroken',
-        chapters: ['Ep 1'],
-        downloadedChapters: [0],
+        chapters: ['Ep 1', 'Ep 2'],
+        downloadedChapters: [0, 1],
       );
 
-      final ok = await runningExportComic(
-        ExportComicData('expBroken', libDir.path, 'ExpBroken', ['Ep 1'], 'expBroken'),
+      final okBroken = await runningExportComic(
+        ExportComicData('expBroken', libDir.path, 'ExpBroken', ['Ep 1', 'Ep 2'], 'expBroken'),
       );
-      expect(ok, isFalse,
-          reason: 'exporting a comic with a 0-byte/damaged page must not report success');
+      expect(okBroken, isTrue,
+          reason: 'a comic that already has missing or damaged pages should still export as-is');
+      final out = root.createTempSync('cat1-exp-broken-');
+      addTearDown(() {
+        if (out.existsSync()) out.deleteSync(recursive: true);
+      });
+      await unpackZip('${libDir.path}/ExpBroken.zip', out.path);
+      expect(File('${out.path}/ExpBroken/Ep 1/0.png').lengthSync(), 0);
+      expect(File('${out.path}/ExpBroken/Ep 1/2.png').readAsBytesSync(),
+          [0x89, 0x50, 0x4e, 0x47]);
     });
 
     test('baseline: Webdav.downloadData(config) restores newest valid backup', () async {
