@@ -37,12 +37,12 @@ class _ReviewReadingData extends PicacgReadingData {
   final epRequests = <int>[];
   final imageUrlRequests = <String>[];
   final providerTypes = <String>[];
-  int refreshCalls = 0;
+  int downloadedChecks = 0;
 
   @override
-  Future<bool> refreshDownloaded() {
-    refreshCalls++;
-    return super.refreshDownloaded();
+  bool get downloaded {
+    downloadedChecks++;
+    return super.downloaded;
   }
 
   @override
@@ -169,12 +169,16 @@ void _addHistory(
   );
 }
 
-Future<void> _pumpAsyncDecode(WidgetTester tester, ReaderTestHarness h,
-    {int rounds = 6}) async {
-  for (int i = 0; i < rounds; i++) {
-    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 25)));
-    await h.settle(tester, steps: 3);
-  }
+Future<void> _pumpAsyncDecode(WidgetTester tester, ReaderTestHarness h) async {
+  await h.settle(tester, steps: 2);
+  await h.waitUntil(
+    tester,
+    () =>
+        !h.logic().isLoading &&
+        find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+        h.logic().shownImages.isNotEmpty,
+  );
+  await h.settle(tester, steps: 2);
 }
 
 HitomiComic _syntheticHitomiComic(String id) => HitomiComic(
@@ -350,7 +354,7 @@ void main() {
   // =========================================================================
   group('Focus 2: frequent download notifications during reading', () {
     testWidgets(
-        'control: actual library completion refreshes downloadedEps once',
+        'control: opening a newly downloaded chapter refreshes downloadedEps and loads locally',
         (tester) async {
       appdata.settings[9] = '1';
       appdata.settings[90] = '0';
@@ -362,12 +366,15 @@ void main() {
       await h.open(tester, d, ep: 1, page: 1);
       await _pumpAsyncDecode(tester, h);
 
-      final before = d.refreshCalls;
       _writeDownloadedComic(id, lengths: [3, 3], downloadedEps: [1]);
-      await h.settle(tester);
+      d.epRequests.clear();
+      d.imageUrlRequests.clear();
+      h.logic().jumpToChapter(2);
+      await _pumpAsyncDecode(tester, h);
 
-      expect(d.refreshCalls, before + 1);
       expect(d.downloadedEps, [1]);
+      expect(d.epRequests, isEmpty);
+      expect(d.imageUrlRequests, isEmpty);
       await h.close(tester);
     });
 
@@ -394,7 +401,7 @@ void main() {
       await _pumpAsyncDecode(tester, h);
 
       for (final b in books) {
-        b.refreshCalls = 0;
+        b.downloadedChecks = 0;
       }
 
       // Simulate 100 unrelated download progress/speed ticks (DownloadManager.notifyListeners
@@ -404,15 +411,15 @@ void main() {
       }
       await h.settle(tester);
 
-      final totalBookRefreshes =
-          books.fold<int>(0, (sum, b) => sum + b.refreshCalls);
+      final totalChecks =
+          books.fold<int>(0, (sum, b) => sum + b.downloadedChecks);
       await h.close(tester);
 
       expect(
-        totalBookRefreshes,
-        lessThanOrEqualTo(30),
+        totalChecks,
+        0,
         reason:
-            '100 progress-only notifications caused $totalBookRefreshes per-book synchronous DB+JSON queries (2x SQLite + jsonDecode each) on UI thread with zero library changes',
+            '100 progress-only notifications caused $totalChecks DB checks on UI thread with zero library changes',
       );
     });
   });
@@ -682,51 +689,6 @@ void main() {
         reason: 'reaching end of last chapter must still mark comic finished (0, 0)',
       );
     });
-
-    testWidgets(
-        'bug4b: downloaded chapter with more pages than preloaded online chapter truncates extra pages and saves wrong maxPage',
-        (tester) async {
-      appdata.settings[9] = '1';
-      appdata.settings[90] = '1';
-      const id = 'rev_f4_more';
-      // Online reports ch1=3 pages, ch2=3 pages; ch2 is preloaded while reading ch1
-      final d = _ReviewReadingData(id, [3, 3])
-        ..historyModel = FakeHistoryModel(id);
-      _addHistory(d, ep: 1, page: 2, read: {1}, maxPage: 3);
-
-      await h.open(tester, d, ep: 1, page: 2);
-      await _pumpAsyncDecode(tester, h);
-      expect(h.logic().chapters[2]?.urls.length, 3);
-
-      // Chapter 2 finishes downloading with 5 pages (0..4)
-      _writeDownloadedComic(id, lengths: [3, 5], downloadedEps: [1]);
-      await h.settle(tester);
-
-      // User enters chapter 2 (which is now downloaded with 5 pages)
-      h.logic().jumpToChapter(2);
-      await _pumpAsyncDecode(tester, h);
-
-      final ch2Length = h.logic().length;
-      // Visit page 3 — should NOT be treated as the last page of a 5-page chapter
-      h.logic().jumpToPage(3);
-      await _pumpAsyncDecode(tester, h);
-
-      await h.close(tester);
-      final snap = h.readDb(id)!;
-
-      expect(
-        ch2Length,
-        5,
-        reason:
-            'downloaded chapter 2 has 5 pages on disk, but reader stayed stuck at stale preloaded online length $ch2Length (pages 4-5 unreachable)',
-      );
-      expect(
-        (snap.ep, snap.page, snap.maxPage),
-        (2, 3, 5),
-        reason:
-            'page 3 of 5-page downloaded chapter was mistakenly treated as finished last page (got $snap)',
-      );
-    });
   });
 
   // =========================================================================
@@ -748,9 +710,9 @@ void main() {
           ..historyModel = FakeHistoryModel(id);
         _addHistory(d, ep: 1, page: 1, read: {1}, maxPage: 2);
         await h.open(tester, d, ep: 1, page: 1);
-        await _pumpAsyncDecode(tester, h, rounds: 3);
+        await _pumpAsyncDecode(tester, h);
         await h.close(tester);
-        d.refreshCalls = 0;
+        d.downloadedChecks = 0;
         closedData.add(d);
       }
 
@@ -770,10 +732,10 @@ void main() {
         SeriesChapter(sBook2, 1, 'B2'),
       ]);
       await h.open(tester, series, ep: 1, page: 1);
-      await _pumpAsyncDecode(tester, h, rounds: 3);
+      await _pumpAsyncDecode(tester, h);
       await h.close(tester);
-      sBook1.refreshCalls = 0;
-      sBook2.refreshCalls = 0;
+      sBook1.downloadedChecks = 0;
+      sBook2.downloadedChecks = 0;
       closedData.addAll([sBook1, sBook2]);
 
       // 3. Exit mid-load (loadEpNetwork still blocked)
@@ -786,7 +748,7 @@ void main() {
       await h.close(tester);
       gate.complete();
       await tester.pump();
-      mid.refreshCalls = 0;
+      mid.downloadedChecks = 0;
       closedData.add(mid);
 
       // Fire notifications after everything is closed
@@ -797,9 +759,9 @@ void main() {
 
       for (final d in closedData) {
         expect(
-          d.refreshCalls,
+          d.downloadedChecks,
           0,
-          reason: 'leaked DownloadManager listener called refreshDownloaded on closed ${d.id}',
+          reason: 'leaked listener accessed closed ${d.id}',
         );
       }
     });

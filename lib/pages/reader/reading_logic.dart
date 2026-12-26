@@ -40,26 +40,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     closeHd();
     viewId++;
     WidgetsBinding.instance.removeObserver(this);
-    DownloadManager().removeListener(_onDownloadsChanged);
     itemScrollListener.itemPositions.removeListener(_onPositionsChanged);
     chapters.close();
-  }
-
-  void _onDownloadsChanged() async {
-    if (hdClosed) return;
-    if (!await data.refreshDownloaded() || hdClosed) return;
-    if (isLoading) return;
-    if (!chapters.isEmpty) {
-      for (final target in [chapters.first.order - 1, chapters.last.order + 1]) {
-        if (chapters.errorOf(target) != null) {
-          final (book, ep) = data.resolve(target);
-          if (book.downloaded && book.checkEpDownloaded(ep)) {
-            chapters.extend(target, retry: true);
-          }
-        }
-      }
-    }
-    update();
   }
 
   @override
@@ -186,7 +168,6 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     pageController = PageController(initialPage: galleryPageOf(_index));
     order <= 0 ? order = 1 : order;
     WidgetsBinding.instance.addObserver(this);
-    DownloadManager().addListener(_onDownloadsChanged);
     itemScrollListener.itemPositions.addListener(_onPositionsChanged);
   }
 

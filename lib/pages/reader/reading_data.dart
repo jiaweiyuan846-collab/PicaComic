@@ -46,38 +46,30 @@ abstract class ReadingData {
     return _history;
   }
 
-  bool? _lastDownloaded;
-
-  /// Refreshes [downloadedEps] from [DownloadManager]. Returns whether local
-  /// availability of this comic changed.
-  Future<bool> refreshDownloaded() async {
-    final exists = downloaded;
-    final nextEps = exists && hasEp
-        ? ((await DownloadManager().getComicOrNull(downloadId))
-                ?.downloadedEps ??
-            const <int>[])
-        : const <int>[];
-    final prevExists = _lastDownloaded;
-    _lastDownloaded = exists;
-    final prevSet = downloadedEps.toSet();
-    final nextSet = nextEps.toSet();
-    final epsChanged =
-        prevSet.length != nextSet.length || !prevSet.containsAll(nextSet);
-    if (epsChanged) {
-      downloadedEps = List<int>.from(nextEps);
-    }
-    return epsChanged || (prevExists != null && prevExists != exists);
-  }
+  /// Chapters that were opened from local downloads in this session.
+  final _localEps = <int>{};
 
   bool checkEpDownloaded(int ep) {
     return !hasEp || downloadedEps.contains(ep-1);
   }
 
   Future<Res<List<String>>> loadEp(int ep) async {
-    if (_lastDownloaded == null || (downloaded && !checkEpDownloaded(ep))) {
-      await refreshDownloaded();
+    var isLocal = false;
+    try {
+      if (downloaded) {
+        downloadedEps =
+            (await DownloadManager().getComicOrNull(downloadId))
+                    ?.downloadedEps ??
+                [];
+        isLocal = checkEpDownloaded(ep);
+      } else {
+        downloadedEps = [];
+      }
+    } catch (_) {
+      downloadedEps = [];
     }
-    if (downloaded && checkEpDownloaded(ep)){
+    if (isLocal) {
+      _localEps.add(ep);
       int length;
       if(hasEp) {
         length = await DownloadManager().getEpLength(downloadId, ep);
@@ -86,24 +78,42 @@ abstract class ReadingData {
       }
       return Res(List.filled(length, ""));
     } else {
+      _localEps.remove(ep);
       return await loadEpNetwork(ep);
     }
+  }
+
+  Future<File?> _findLocalImage(int ep, int page) async {
+    try {
+      if (!downloaded) return null;
+      final comic = await DownloadManager().getComicOrNull(downloadId);
+      if (comic == null) return null;
+      if (hasEp && !comic.downloadedEps.contains(ep - 1)) return null;
+      final file = await DownloadManager()
+          .getImageAsync(downloadId, hasEp ? ep : 0, page);
+      if (await file.exists() && await file.length() > 0) {
+        return file;
+      }
+    } catch (_) {
+      // Missing file, shorter local chapter, or switching download DB.
+    }
+    return null;
   }
 
   /// Load image from local or network
   ///
   /// [page] starts from 0, [ep] starts from 1
   Stream<DownloadProgress> loadImage(int ep, int page, String url) async* {
-    if (downloaded && checkEpDownloaded(ep)) {
-      yield DownloadProgress(
-          1, 1, "", DownloadManager().getImage(downloadId, hasEp ? ep : 0, page).path);
+    final local = await _findLocalImage(ep, page);
+    if (local != null) {
+      yield DownloadProgress(1, 1, "", local.path);
     } else {
       yield* loadImageNetwork(ep, page, url);
     }
   }
 
   ImageProvider createImageProvider(int ep, int page, String url){
-    if (downloaded && checkEpDownloaded(ep)){
+    if (_localEps.contains(ep)){
       return FileImageProvider(downloadId, hasEp ? ep : 0, page);
     } else {
       return StreamImageProvider(() => loadImage(ep, page, url), buildImageKey(ep, page, url));
@@ -196,15 +206,6 @@ class SeriesReadingData extends ReadingData {
 
   @override
   FavoriteType get favoriteType => chapters.first.data.favoriteType;
-
-  @override
-  Future<bool> refreshDownloaded() async {
-    var changed = false;
-    for (final book in {for (final c in chapters) c.data}) {
-      if (await book.refreshDownloaded()) changed = true;
-    }
-    return changed;
-  }
 
   @override
   Future<Res<List<String>>> loadEp(int ep) =>
