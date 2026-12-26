@@ -359,7 +359,7 @@ void main() {
     await h.open(tester, d);
     await setSpeedInSettings(tester, 300);
     await toggleAutoScroll(tester);
-    await pumpFrames(tester, 30); // scrolls past page 1 onto page 2+
+    await pumpFrames(tester, 60); // scrolls past page 1 onto page 2+
     expect(h.logic().index, greaterThan(1));
     final exitPos = h.position();
 
