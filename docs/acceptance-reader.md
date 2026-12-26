@@ -5,13 +5,13 @@
 1. **规则 1**：没真正显示、下完、合并完的，不能记成「看过」「下完」「已合并」「成功」。
 2. **规则 2**：任何一步失败、中断或冲突，原来的漫画、备份、设置、登录都还在。
 
-测试文件简称：
+测试文件简称（括号内通过/失败数为**出题时修复前的历史记录**，不代表当前结果）：
 - `RC` = `test/reader_chapters_test.dart`（已有，87 条）
-- `PR` = `test/acceptance/reader_probes_test.dart`（13 个试验脚本转正，47 条：47 通过 / 0 失败）
-- `RG` = `test/acceptance/reader_progress_rules_test.dart`（进度与已读规则矩阵，60 条：51 通过 / 9 失败）
-- `IN` = `test/acceptance/reader_inputs_test.dart`（输入入口矩阵，26 条：25 通过 / 1 失败）
-- `MS` = `test/acceptance/reader_media_series_test.dart`（收藏保存分享/合并系列/无章节，18 条：16 通过 / 2 失败）
-- `AS` = `test/next/auto_scroll.dart`（第二批「匀速自动滚动」，9 条：0 通过 / 9 失败，未以 `_test.dart` 结尾）
+- `PR` = `test/acceptance/reader_probes_test.dart`（13 个试验脚本转正，出题时 47 条：47 通过 / 0 失败）
+- `RG` = `test/acceptance/reader_progress_rules_test.dart`（进度与已读规则矩阵，出题时 60 条：51 通过 / 9 失败）
+- `IN` = `test/acceptance/reader_inputs_test.dart`（输入入口矩阵，出题时 26 条：25 通过 / 1 失败）
+- `MS` = `test/acceptance/reader_media_series_test.dart`（收藏保存分享/合并系列/无章节，出题时 18 条：16 通过 / 2 失败）
+- `AS` = `test/next/auto_scroll.dart`（第二批「匀速自动滚动」，出题时 9 条：0 通过 / 9 失败，未以 `_test.dart` 结尾）
 - `NB` = `test/next/next_book_page.dart`（第二批「看完一本后的接着看页」，20 条：0 通过 / 20 失败，未以 `_test.dart` 结尾）
 
 ---
@@ -20,7 +20,7 @@
 
 六种阅读模式：`1` 左到右、`2` 右到左、`3` 上到下翻页、`4` 上到下连续、`5` 双页、`6` 双页反向（含 `implicitData[1]='1'` 首页单张）。每条涉及进度的用例均在退出后直连 SQLite `history.db` 复查 `ep/page/max_page/readEpisode`，并校验同章不重复请求。
 
-| 入口（含代码补查入口） | 正常基线 | 图转圈 / 地址到图未到退出 | 图片加载失败 | 章节地址失败 / 断网恢复 | 极短章 / 末章 / 退出后旧请求 | 当前状态 |
+| 入口（含代码补查入口） | 正常基线 | 图转圈 / 地址到图未到退出 | 图片加载失败 | 章节地址失败 / 断网恢复 | 极短章 / 末章 / 退出后旧请求 | 出题时状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **从详情/历史打开（首开无记录）** | `RG`: `baseline: brand-new comic records read` (1/4/5) | `RG`: `rule1: brand-new comic with held image` (1~6) | `RG`: `rule1: brand-new comic whose first image fails` (1/4/5) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | **FAIL（真问题 #1）** |
 | **从详情/历史打开（已有记录）** | `RC`: `pages, history and images agree` (5/6 含首单); `history_test.dart`（损坏行恢复） | `RC`: `when the comic is opened at another chapter` | `RG`: `rule2: reopening with existing history preserves DB` (1~6) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | PASS |
@@ -129,7 +129,9 @@
 
 ---
 
-## 4. 本次发现的真实问题（未改 `lib/`，测试保持失败）
+## 4. 出题时发现的真实问题（历史记录，修复前）
+
+以下 3 项为最初出题时记录的失败情况（后续已修复，保留此节作对照）：
 
 1. **[严重 · 违背规则 1] 首次打开无历史记录的漫画或合并系列时，图片尚未加载/加载失败就立即记已读并写进度**
    - 位置：`lib/pages/reader/reading_logic.dart:609-614`（`onChapterLoaded` 中 `if (_isFirstOpen && !_hasRecord)` 跳过图片加载直接 `markRead(order)` 并调用 `updateHistory()`）。
@@ -143,3 +145,9 @@
    - 位置：`lib/pages/reader/touch_control.dart:318-324`（`case "4":` 未调用 `updatePageWithSetting`，直接写死 `jumpToNextPage()`/`jumpToLastPage()`）。
    - 重现：`IN` 中 `reversed tap setting (settings[70]=1) flips zones in paged and continuous modes`（模式 1/2/3 通过，模式 4 失败）。
    - 影响：用户开启「反转点按翻页」后，在最常用的上下连续模式下点按方向不会反转。
+
+---
+
+## 5. 已知限制
+
+- **单页跨章转场动画尚未落稳时的短暂选图窗口**（终审报告第 11 节）：在单页翻页模式（模式 1/2/3）跨章拖动/动画滑过一半、下一章第 1 页仍在转圈加载的短暂瞬间，`image_view.dart` 的 `loadingBuilder` 按当前章加图库序号登记状态，而 `visibleImages`/`shownImages` 按下一章下标查询，导致若此时触发收藏/保存/分享，候选列表可能短暂包含未加载完成的占位项。该现象仅在动画中途触发时复现，页面落稳后无此问题，当前作为低频已知限制保留，暂不修改。
