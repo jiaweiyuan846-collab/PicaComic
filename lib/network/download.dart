@@ -825,7 +825,24 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///当一个下载任务完成时, 调用此函数
   void _onFinish() async {
     var task = downloading.removeFirst();
-    _addToDb(await task.toDownloadedItem(), task.directory!);
+    final dir = task.directory!;
+    await FolderWork.add(task.path, () async {
+      final item = await task.toDownloadedItem();
+      if (_db == null) return;
+      if (task.haveEps && isExists(task.id)) {
+        final current = _getComicWithDb(task.id)?.downloadedEps;
+        if (current != null) {
+          final added = {
+            for (final ep in task.links?.keys ?? const <int>[]) ep - 1
+          };
+          item.downloadedEps.retainWhere((ep) =>
+              current.contains(ep) ||
+              (added.contains(ep) &&
+                  Directory("$path/$dir/${ep + 1}").existsSync()));
+        }
+      }
+      _addToDb(item, dir);
+    }());
     await _saveInfo(flush: true);
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
@@ -988,13 +1005,47 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///删除已下载的漫画
   Future<void> delete(List<String> ids) async {
+    final targets = ids.toSet();
+    final activePaths = <String, Set<String>>{};
+    for (final item in downloading) {
+      if (targets.contains(item.id) && item.directory != null) {
+        (activePaths[item.id] ??= {}).add(item.path);
+      }
+    }
+    // Remove non-first matching tasks first so canceling the first won't start another target.
+    if (downloading.length > 1) {
+      final first = downloading.first;
+      final before = downloading.length;
+      downloading.removeWhere((e) {
+        if (identical(e, first) || !targets.contains(e.id)) return false;
+        e.pause();
+        return true;
+      });
+      if (downloading.length != before) {
+        notifyListeners();
+        _saveInfo(flush: true);
+      }
+    }
+    if (downloading.firstOrNull case final first?
+        when targets.contains(first.id)) {
+      cancel(first.id);
+    }
+
     final failed = <String, Object>{};
     for (var id in ids) {
       if (!isExists(id)) continue;
       String? staged;
       try {
-        // 先原子改名验证未被占用, 改名成功后立即删记录, 再尽力删目录
         final dirName = getDirectory(id);
+        final folders = <String>{
+          "$path/$dirName",
+          ...?activePaths[id],
+        };
+        for (final folder in folders) {
+          await FolderWork.of(folder);
+        }
+        if (!isExists(id)) continue;
+        // 先原子改名验证未被占用, 改名成功后立即删记录, 再尽力删目录
         staged = _stageDirectoryForDelete(id, Directory("$path/$dirName"), dirName);
         _deleteFromDb(id);
         _DownloadDb._cache.remove(id);
