@@ -236,6 +236,7 @@ void main() {
           'uploadNum': 1,
         },
         'size': 1.0,
+        'pageCount': 5,
       }
     ),
   };
@@ -387,6 +388,18 @@ void main() {
       expect(await manager.getComicLength('1'), 1);
     });
 
+    test('is taken when only the page of the comic names another number',
+        () async {
+      // Like all records of Htmanga from before the images were counted.
+      final (id, json) = records['htmanga']!;
+      insert(id, 'book', {...json}..remove('pageCount'));
+      write('book/0.png');
+      await exportDataToFile(true, backup);
+      FileSelectorPlatform.instance = _Picker(backup);
+      expect(await importData(), isTrue, reason: importMessage);
+      expect(await manager.getComicLength(id), 1);
+    });
+
     test('only registered leftovers are removed', () async {
       insert('src-book', 'book', custom('src-book'));
       write('book/0.png');
@@ -487,6 +500,32 @@ void main() {
       addTearDown(kept.deleteSync);
       expect('$error', contains('saved.picadata.bak'));
       expect(kept.readAsBytesSync(), before);
+    });
+
+    test('a chapter that is deleted meanwhile is not missing in the backup',
+        () async {
+      insert('src-book', 'book', custom('src-book', [1, 2]));
+      write('book/1/0.png');
+      write('book/2/0.png');
+      await exportDataToFile(true, out.path);
+      before = out.readAsBytesSync();
+      // Packed first, so that the chapter is deleted before the pages are.
+      final source = File('${root.path}/comic_source/large.data')
+        ..writeAsBytesSync([
+          for (int i = 0; i < 4 << 20; i++) (i * 73 + (i >> 8)) & 0xff
+        ]);
+      addTearDown(source.deleteSync);
+      final export = expectLater(
+          exportDataToFile(true, out.path), throwsA(anything));
+      expect(
+          await manager.deleteEpisode(
+              (await manager.getComicOrNull('src-book'))!, 1),
+          isNull);
+      await export;
+      expect(out.readAsBytesSync(), before);
+      // It works again, without what is gone.
+      await exportDataToFile(true, out.path);
+      expect(out.readAsBytesSync(), isNot(before));
     });
 
     test('nothing is left of a new file when the disk is full', () async {

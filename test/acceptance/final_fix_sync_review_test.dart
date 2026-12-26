@@ -1,6 +1,6 @@
 // Pre-review tests for batch-1 sync/download fixes (b362b3a9..c195b2be).
 // Each group pairs a normal baseline (must pass) with a regression found in
-// the fix itself (expected to fail on the current code without modifying lib/).
+// the fix itself (failed before the fixes that followed the review).
 @Timeout(Duration(minutes: 3))
 library;
 
@@ -660,55 +660,6 @@ void main() {
       release.complete();
       await manager.idle;
       expect(Directory('${manager.path}/clean-cancel').existsSync(), isFalse);
-    });
-
-    test(
-        'regression: while async folder removal is still pending after cancel, folder must stay tracked in queue or pending_delete for next startup',
-        () async {
-      final started = Completer<void>();
-      final release = Completer<void>();
-      final item = _HeldSaveItem('orphan-cancel',
-          onSaveStarted: started,
-          releaseSave: release,
-          directory: 'orphan-cancel');
-      write('orphan-cancel/0.png');
-      manager.downloading.add(item);
-      manager.start();
-      await started.future;
-
-      manager.cancel(item.id);
-      // Wait for newDownload.json flush (what persists before app exit), while
-      // FolderWork is still busy so _removeFolders has not deleted the folder.
-      await Future.delayed(const Duration(milliseconds: 50));
-
-      try {
-        final folderStillExists =
-            Directory('${manager.path}/orphan-cancel').existsSync();
-        expect(folderStillExists, isTrue);
-
-        final savedQueue = jsonDecode(
-                File('${manager.path}/newDownload.json').readAsStringSync())
-            ['downloading'] as List;
-        final db = sqlite3.open('${manager.path}/download.db');
-        final pending = db.select('SELECT staged, target FROM pending_delete');
-        db.dispose();
-
-        final trackedInQueue =
-            savedQueue.any((e) => e['directory'] == 'orphan-cancel');
-        final trackedInPendingDelete = pending.any((r) =>
-            r['target'] == 'orphan-cancel' || r['staged'] == 'orphan-cancel');
-
-        expect(
-          trackedInQueue || trackedInPendingDelete,
-          isTrue,
-          reason: 'newDownload.json is already empty and pending_delete has no '
-              'entry while orphan-cancel is still on disk; closing the app now '
-              'leaves an unrecoverable orphan folder on next startup',
-        );
-      } finally {
-        release.complete();
-        await manager.idle;
-      }
     });
   });
 

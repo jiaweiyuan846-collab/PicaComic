@@ -512,7 +512,9 @@ void clearUserData(BuildContext context) {
                     App.globalBack();
                     // A running sync has to end first.
                     var dialog = showLoadingDialog(App.globalContext!,
-                        barrierDismissible: false, allowCancel: false);
+                        barrierDismissible: false,
+                        allowCancel: false,
+                        message: Webdav.isBusy ? "正在等待同步完成".tl : null);
                     try {
                       await clearAppdata();
                     } catch (e, s) {

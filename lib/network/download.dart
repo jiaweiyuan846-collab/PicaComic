@@ -720,7 +720,8 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   /// Copy the index and the queue to [target], as they are at this moment.
-  /// Returns the folders of the finished comics that no download is changing.
+  /// Returns the folders of the finished comics that no download is changing,
+  /// and those of their chapters.
   Set<String> copyIndex(Directory target) {
     final index = File("$path/download.db");
     if (index.existsSync()) index.copySync("${target.path}/download.db");
@@ -732,16 +733,22 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
     queue.writeAsStringSync(_encodeQueue(downloading));
     final folders = {
-      for (final row in _db!.select("SELECT directory FROM download"))
-        sanitizeFileName(row["directory"])
+      for (final row in _db!.select("SELECT * FROM download")) ...[
+        sanitizeFileName(row["directory"]),
+        for (final ep in _DownloadDb._fromRow(row)?.downloadedEps ?? const [])
+          "${sanitizeFileName(row["directory"])}/${ep + 1}"
+      ]
     };
     for (final item in downloading) {
       // Not known before the first start, more chapters of a comic use its own.
       final folder =
           item.directory ?? (isExists(item.id) ? getDirectory(item.id) : null);
-      if (folder != null) folders.remove(sanitizeFileName(folder));
+      if (folder == null) continue;
+      final name = sanitizeFileName(folder);
+      folders.removeWhere((e) => e == name || e.startsWith("$name/"));
     }
-    return folders;
+    // What was already missing can not get lost.
+    return folders..retainWhere((e) => Directory("$path/$e").existsSync());
   }
 
   Timer? _saveTimer;
