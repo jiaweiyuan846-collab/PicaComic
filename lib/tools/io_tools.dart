@@ -42,53 +42,45 @@ String _comicStagingRoot() {
   }
 }
 
-/// Write [source] into [outPath] without destroying an existing file on failure.
-Future<void> _placeExportedFile(
-    String source, String outPath, Directory staging) async {
-  File? part;
-  var inPlace = false;
+/// Create a fresh staging `.part` next to [outPath], or null if its folder is
+/// not writable.
+File? _createExportPart(String outPath) {
   for (var i = 0; i < 8; i++) {
     final candidate = File('$outPath.${Random.secure().nextInt(1 << 32)}.part');
     if (candidate.existsSync()) continue;
     try {
       candidate.createSync(exclusive: true);
-      part = candidate;
-      break;
+      return candidate;
     } on PathExistsException {
       continue;
     } on FileSystemException {
       // The user only gave access to the chosen file, not to its folder.
-      inPlace = true;
-      break;
+      return null;
     }
   }
-  if (!inPlace && part == null) inPlace = true;
-  if (inPlace) {
-    await _writeInPlace(source, File(outPath), '${staging.path}/old');
-    return;
-  }
-  try {
-    await _overwrite(part!, source);
-    await part.rename(outPath);
-  } catch (_) {
-    await part!.deleteIgnoreError();
-    rethrow;
-  }
+  return null;
 }
 
-Future<bool?> _exportComicsInteractive(
-    List<ExportComicData> comics, String suggestedName) async {
-  exportMessage = null;
-  if (comics.isEmpty) return false;
+Directory _openComicStaging() {
   final parent = Directory(_comicStagingRoot());
-  if (_runningComicExports++ == 0 && parent.existsSync()) {
+  if (_runningComicExports == 1 && parent.existsSync()) {
     try {
       parent.deleteSync(recursive: true);
     } on FileSystemException {
       // Every export uses its own subfolder.
     }
   }
+  parent.createSync(recursive: true);
+  return parent.createTempSync();
+}
+
+Future<bool?> _exportComicsInteractive(
+    List<ExportComicData> comics, String suggestedName) async {
+  exportMessage = null;
+  if (comics.isEmpty) return false;
   Directory? staging;
+  File? part;
+  var usingStaging = false;
   try {
     String? targetPath;
     if (!App.isMobile) {
@@ -96,23 +88,46 @@ Future<bool?> _exportComicsInteractive(
       if (result == null) return null;
       targetPath = result.path;
     }
-    parent.createSync(recursive: true);
-    staging = parent.createTempSync();
-    final tempZip = '${staging.path}/$suggestedName';
-    final ok = await Isolate.run(() => _zipComics(comics, tempZip));
-    if (!ok) return false;
+    final String to;
+    final bool inPlace;
+    if (App.isMobile) {
+      inPlace = false;
+      usingStaging = true;
+      _runningComicExports++;
+      staging = _openComicStaging();
+      to = '${staging.path}/$suggestedName';
+    } else {
+      part = _createExportPart(targetPath!);
+      inPlace = part == null;
+      if (inPlace) {
+        usingStaging = true;
+        _runningComicExports++;
+        staging = _openComicStaging();
+        to = '${staging.path}/$suggestedName';
+      } else {
+        to = part.path;
+      }
+    }
+    final ok = await Isolate.run(() => _zipComics(comics, to));
+    if (!ok) {
+      await part?.deleteIgnoreError();
+      return false;
+    }
 
     if (App.isMobile) {
       final saved = await FlutterFileDialog.saveFile(
-        params: SaveFileDialogParams(sourceFilePath: tempZip),
+        params: SaveFileDialogParams(sourceFilePath: to),
       );
       if (saved == null) return null;
+    } else if (inPlace) {
+      await _writeInPlace(to, File(targetPath!), '${staging!.path}/old');
     } else {
-      await _placeExportedFile(tempZip, targetPath!, staging);
+      await part!.rename(targetPath!);
     }
     return true;
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    await part?.deleteIgnoreError();
     if (e is _OldBackupMoved) {
       exportMessage = "$e";
       if (e.path == '${staging?.path}/old') staging = null;
@@ -120,7 +135,7 @@ Future<bool?> _exportComicsInteractive(
     return false;
   } finally {
     await staging?.deleteIgnoreError(recursive: true);
-    _runningComicExports--;
+    if (usingStaging) _runningComicExports--;
   }
 }
 
@@ -200,26 +215,37 @@ class ExportComicData {
 
 Future<bool> _exportComicsToPath(
     List<ExportComicData> comics, String outPath) async {
+  exportMessage = null;
   if (comics.isEmpty) return false;
-  final parent = Directory(_comicStagingRoot());
-  if (_runningComicExports++ == 0 && parent.existsSync()) {
-    try {
-      parent.deleteSync(recursive: true);
-    } on FileSystemException {
-      // Every export uses its own subfolder.
-    }
-  }
   Directory? staging;
+  File? part;
+  var usingStaging = false;
   try {
-    parent.createSync(recursive: true);
-    staging = parent.createTempSync();
-    final tempZip = '${staging.path}/export.zip';
-    final ok = await Isolate.run(() => _zipComics(comics, tempZip));
-    if (!ok) return false;
-    await _placeExportedFile(tempZip, outPath, staging);
+    part = _createExportPart(outPath);
+    final inPlace = part == null;
+    final String to;
+    if (inPlace) {
+      usingStaging = true;
+      _runningComicExports++;
+      staging = _openComicStaging();
+      to = '${staging.path}/export.zip';
+    } else {
+      to = part.path;
+    }
+    final ok = await Isolate.run(() => _zipComics(comics, to));
+    if (!ok) {
+      await part?.deleteIgnoreError();
+      return false;
+    }
+    if (inPlace) {
+      await _writeInPlace(to, File(outPath), '${staging!.path}/old');
+    } else {
+      await part!.rename(outPath);
+    }
     return true;
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    await part?.deleteIgnoreError();
     if (e is _OldBackupMoved) {
       exportMessage = "$e";
       if (e.path == '${staging?.path}/old') staging = null;
@@ -227,7 +253,7 @@ Future<bool> _exportComicsToPath(
     return false;
   } finally {
     await staging?.deleteIgnoreError(recursive: true);
-    _runningComicExports--;
+    if (usingStaging) _runningComicExports--;
   }
 }
 
@@ -267,6 +293,12 @@ String _uniqueZipSegment(Set<String> usedLower, String raw, String fallback) {
 bool _zipComics(List<ExportComicData> comics, String fileName) {
   try {
     if (comics.isEmpty) return false;
+    final outName = File(fileName).name.toLowerCase();
+    bool isOwn(FileSystemEntity entry) =>
+        entry is File &&
+        entry.name.toLowerCase() == outName &&
+        File(fileName).existsSync() &&
+        FileSystemEntity.identicalSync(entry.path, fileName);
     var totalPages = 0;
     final usedComics = <String>{};
     final zipFile = ZipFile.open(fileName);
@@ -281,7 +313,7 @@ bool _zipComics(List<ExportComicData> comics, String fileName) {
         final chapters = <(int, Directory)>[];
         for (final entry in rootDir.listSync()) {
           // More chapters of it may be downloading right now.
-          if (_isUnfinished(entry)) continue;
+          if (_isUnfinished(entry) || isOwn(entry)) continue;
           if (entry is Directory) {
             chapters.add((int.parse(entry.name), entry));
           } else if (entry is File) {
@@ -297,7 +329,7 @@ bool _zipComics(List<ExportComicData> comics, String fileName) {
         void addChapterFiles(Directory dir, String prefix) {
           final usedHere = <String>{};
           for (final entry in dir.listSync()) {
-            if (_isUnfinished(entry)) continue;
+            if (_isUnfinished(entry) || isOwn(entry)) continue;
             if (entry is Directory) {
               final sub = _uniqueZipSegment(usedHere, entry.name, entry.name);
               addChapterFiles(entry, '$prefix/$sub');
