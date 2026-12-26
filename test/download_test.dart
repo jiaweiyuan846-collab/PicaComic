@@ -235,13 +235,15 @@ void main() {
     await settle();
     final logic = StateController.find<ComicReadingPageLogic>();
     expect((logic.order, logic.urls.length), (2, 2));
-    logic.index = 2;
+    logic.jumpToPage(2);
+    await settle();
     expect(HistoryManager().findSync('a')!.ep, 3);
     expect(HistoryManager().findSync('a')!.page, 2);
     logic.jumpToNextChapter();
     await settle();
     expect((logic.order, logic.urls.length), (3, 2));
-    logic.index = 2;
+    logic.jumpToPage(2);
+    await settle();
     expect(HistoryManager().findSync('b')!.page, 2);
     expect(HistoryManager().findSync('a')!.page, 2);
     App.navigatorKey.currentState!.pop();

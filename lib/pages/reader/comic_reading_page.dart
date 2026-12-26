@@ -174,14 +174,14 @@ class ComicReadingPage extends StatelessWidget {
   }
 
   /// Each comic of a series keeps its own history.
-  void _updateSeriesHistory(ComicReadingPageLogic logic, bool updateMePage) {
-    final (data, ep) = readingData.resolve(logic.order);
+  void _updateSeriesHistory(SeenPosition seen, bool updateMePage) {
+    final (data, ep) = readingData.resolve(seen.order);
     final history = data.ensureHistory();
     if (history == null) return;
     history.ep = ep;
-    history.page = logic.index.clamp(1, logic.length);
-    history.maxPage = logic.length;
-    if (logic.order == readingData.eps!.length && logic.isLastPage) {
+    history.page = seen.page;
+    history.maxPage = seen.length;
+    if (seen.order == readingData.eps!.length && seen.isLast) {
       history.ep = 0;
       history.page = 0;
     }
@@ -189,9 +189,9 @@ class ComicReadingPage extends StatelessWidget {
   }
 
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
-    // The chapter is still loading, or failed to load. Keep the position in the
-    // chapter which was shown before.
-    if (logic!.urls.isEmpty) {
+    // No image was shown yet. Keep the position of the last time.
+    final seen = logic!.seen;
+    if (seen == null) {
       if (updateMePage) {
         scheduleMicrotask(
             () => StateController.findOrNull(tag: "me_page")?.update());
@@ -199,33 +199,33 @@ class ComicReadingPage extends StatelessWidget {
       return;
     }
     if (readingData is SeriesReadingData) {
-      _updateSeriesHistory(logic, updateMePage);
+      _updateSeriesHistory(seen, updateMePage);
       return;
     }
     if (history == null) return;
     if (readingData.hasEp) {
-      if (logic.order == 1 && logic.index == 1) {
+      if (seen.order == 1 && seen.page == 1) {
         history?.ep = 0;
         history?.page = 0;
       } else {
-        if (logic.order == readingData.eps?.length && logic.isLastPage) {
+        if (seen.order == readingData.eps?.length && seen.isLast) {
           history?.ep = 0;
           history?.page = 0;
         } else {
-          history?.ep = logic.order;
-          history?.page = logic.index;
+          history?.ep = seen.order;
+          history?.page = seen.page;
         }
       }
     } else {
-      if (logic.index == 1) {
+      if (seen.page == 1) {
         history?.ep = 0;
         history?.page = 0;
       } else {
         history?.ep = 1;
-        history?.page = logic.index;
+        history?.page = seen.page;
       }
     }
-    history!.maxPage = logic.length;
+    history!.maxPage = seen.length;
     HistoryManager().saveReadHistory(history!, updateMePage);
   }
 
@@ -276,7 +276,7 @@ class ComicReadingPage extends StatelessWidget {
       ComicImage.clear();
       StateController.remove<ComicReadingPageLogic>();
       // 更新本地收藏
-      final (current, _) = readingData.resolve(logic.shownOrder ?? logic.order);
+      final (current, _) = readingData.resolve(logic.seen?.order ?? logic.order);
       LocalFavoritesManager().onReadEnd(current.favoriteId, current.favoriteType);
       // 保存历史记录
       _updateHistory(logic, true);

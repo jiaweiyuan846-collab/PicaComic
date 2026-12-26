@@ -419,3 +419,40 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     description.add(DiagnosticsProperty<bool>('wasSynchronouslyLoaded', _wasSynchronouslyLoaded));
   }
 }
+
+/// Reports [status] while [child] is there. For the parts of [PhotoView] which
+/// are shown instead of the image, it does not tell when the image is shown.
+class ImageStatusReporter extends StatefulWidget {
+  ImageStatusReporter(
+      {required this.status,
+      required this.onStatusChanged,
+      required this.child})
+      : super(key: ValueKey(status));
+
+  final ComicImageStatus status;
+
+  /// See [ComicImage.onStatusChanged]
+  final void Function(Object owner, ComicImageStatus? status) onStatusChanged;
+
+  final Widget child;
+
+  @override
+  State<ImageStatusReporter> createState() => _ImageStatusReporterState();
+}
+
+class _ImageStatusReporterState extends State<ImageStatusReporter> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onStatusChanged(this, widget.status);
+  }
+
+  @override
+  void dispose() {
+    widget.onStatusChanged(this, null);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

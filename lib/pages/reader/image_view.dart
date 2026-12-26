@@ -142,6 +142,7 @@ extension ImageExt on ComicReadingPage {
     }
 
     Widget buildType123() {
+      final view = logic.viewId;
       PhotoViewGalleryPageOptions buildPage(
           BuildContext context, ReaderChapter chapter, int index) {
         final isCurrent = chapter == current;
@@ -170,50 +171,55 @@ extension ImageExt on ComicReadingPage {
           fit: getFit(),
           controller: isCurrent ? logic.photoViewControllers[index] : null,
           errorBuilder: (_, error, s, retry) {
-            return Center(
-              child: SizedBox(
-                height: 300,
-                width: 400,
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: Center(
-                        child: Text(
-                          error.toString(),
-                          style: TextStyle(
-                              color: appdata.appSettings.useDarkBackground
-                                  ? Colors.white
-                                  : null),
-                          maxLines: 3,
+            return ImageStatusReporter(
+              status: ComicImageStatus.failed,
+              onStatusChanged: (owner, status) => logic.setImageStatus(
+                  view, chapter.start + index - 1, owner, status),
+              child: Center(
+                child: SizedBox(
+                  height: 300,
+                  width: 400,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Center(
+                          child: Text(
+                            error.toString(),
+                            style: TextStyle(
+                                color: appdata.appSettings.useDarkBackground
+                                    ? Colors.white
+                                    : null),
+                            maxLines: 3,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(
-                      height: 4,
-                    ),
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: Listener(
-                        onPointerDown: (details) {
-                          TapController.ignoreNextTap = true;
-                          retry();
-                        },
-                        child: const SizedBox(
-                          width: 84,
-                          height: 36,
-                          child: Center(
-                            child: Text(
-                              "Retry",
-                              style: TextStyle(color: Colors.blue),
+                      const SizedBox(
+                        height: 4,
+                      ),
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: Listener(
+                          onPointerDown: (details) {
+                            TapController.ignoreNextTap = true;
+                            retry();
+                          },
+                          child: const SizedBox(
+                            width: 84,
+                            height: 36,
+                            child: Center(
+                              child: Text(
+                                "Retry",
+                                style: TextStyle(color: Colors.blue),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(
-                      height: 16,
-                    ),
-                  ],
+                      const SizedBox(
+                        height: 16,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -242,18 +248,28 @@ extension ImageExt on ComicReadingPage {
           return buildPage(context, current, index);
         },
         pageController: logic.pageController,
-        loadingBuilder: (context, event) => Center(
-          child: SizedBox(
-            width: 20.0,
-            height: 20.0,
-            child: CircularProgressIndicator(
-              backgroundColor: context.colorScheme.surfaceContainerHigh,
-              value: event == null || event.expectedTotalBytes == null
-                  ? null
-                  : event.cumulativeBytesLoaded / event.expectedTotalBytes!,
+        loadingBuilder: (context, event) {
+          // The gallery uses the index of the page as its key.
+          final key = context.findAncestorWidgetOfExactType<PhotoView>()!.key;
+          final page = (key as ObjectKey).value as int;
+          return ImageStatusReporter(
+            status: ComicImageStatus.loading,
+            onStatusChanged: (owner, status) => logic.setImageStatus(
+                view, current.start + page - 1, owner, status),
+            child: Center(
+              child: SizedBox(
+                width: 20.0,
+                height: 20.0,
+                child: CircularProgressIndicator(
+                  backgroundColor: context.colorScheme.surfaceContainerHigh,
+                  value: event == null || event.expectedTotalBytes == null
+                      ? null
+                      : event.cumulativeBytesLoaded / event.expectedTotalBytes!,
+                ),
+              ),
             ),
-          ),
-        ),
+          );
+        },
         onPageChanged: (i) {
           if (!onTransitionPage(i)) {
             logic.index = i;
@@ -264,7 +280,8 @@ extension ImageExt on ComicReadingPage {
     }
 
     Widget buildComicImageOrEmpty(
-        {required ReaderChapter chapter,
+        {required int view,
+        required ReaderChapter chapter,
         required int imageIndex,
         required BoxFit fit,
         required Alignment alignment}) {
@@ -277,10 +294,13 @@ extension ImageExt on ComicReadingPage {
         image: createImageProvider(logic, chapter, imageIndex),
         fit: fit,
         alignment: alignment,
+        onStatusChanged: (owner, status) => logic.setImageStatus(
+            view, chapter.start + imageIndex, owner, status),
       );
     }
 
     Widget buildType56() {
+      final view = logic.viewId;
       PhotoViewGalleryPageOptions buildPage(
           BuildContext context, ReaderChapter chapter, int index) {
         final isCurrent = chapter == current;
@@ -308,6 +328,7 @@ extension ImageExt on ComicReadingPage {
               children: [
                 Expanded(
                   child: buildComicImageOrEmpty(
+                    view: view,
                     chapter: chapter,
                     imageIndex: images[0],
                     fit: BoxFit.contain,
@@ -316,6 +337,7 @@ extension ImageExt on ComicReadingPage {
                 ),
                 Expanded(
                   child: buildComicImageOrEmpty(
+                    view: view,
                     chapter: chapter,
                     imageIndex: images[1],
                     fit: BoxFit.contain,
@@ -406,6 +428,7 @@ extension ImageExt on ComicReadingPage {
                 position: controller.position -
                     Offset(0, pointerSignal.scrollDelta.dy));
           } else if (!App.isMacOS) {
+            logic.leaveGoal();
             logic.scrollController.smoothTo(pointerSignal.scrollDelta.dy);
           }
         }
@@ -420,6 +443,7 @@ extension ImageExt on ComicReadingPage {
           if (event.kind == PointerDeviceKind.trackpad &&
               logic.readingMethod == ReadingMethod.topToBottomContinuously) {
             if (event.scale == 1.0) {
+              logic.leaveGoal();
               logic.scrollController.smoothTo(0 - event.panDelta.dy * 1.2);
             }
           }
@@ -437,7 +461,7 @@ extension ImageExt on ComicReadingPage {
             }
             if (notification is! ScrollUpdateNotification) return false;
             TapController.lastScrollTime = DateTime.now();
-            logic.onScroll();
+            logic.onScroll(byUser: notification.dragDetails != null);
             // update floating button
             var length = logic.data.eps?.length ?? 1;
             if (!logic.scrollController.hasClients) return false;

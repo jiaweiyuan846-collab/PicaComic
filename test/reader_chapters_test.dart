@@ -22,6 +22,7 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:sqlite3/open.dart';
+import 'package:sqlite3/sqlite3.dart' show sqlite3;
 
 late ui.Image _picture;
 
@@ -38,6 +39,17 @@ class FakeImage extends ImageProvider<FakeImage> {
   /// Names of the images which cannot be loaded.
   static final broken = <String>{};
 
+  /// Images whose name begins like this are not loaded before [release].
+  static final held = <String>{};
+
+  static Completer<void>? _gate;
+
+  static void release() {
+    held.clear();
+    _gate?.complete();
+    _gate = null;
+  }
+
   @override
   Future<FakeImage> obtainKey(ImageConfiguration configuration) =>
       SynchronousFuture(this);
@@ -45,6 +57,10 @@ class FakeImage extends ImageProvider<FakeImage> {
   @override
   ImageStreamCompleter loadImage(FakeImage key, ImageDecoderCallback decode) {
     loads++;
+    if (held.any(name.startsWith)) {
+      return OneFrameImageStreamCompleter((_gate ??= Completer()).future.then(
+          (_) => ImageInfo(image: _picture.clone(), debugLabel: name)));
+    }
     if (broken.contains(name)) {
       return OneFrameImageStreamCompleter(
           Future.delayed(delay ?? Duration.zero, () {
@@ -174,6 +190,7 @@ void main() {
     appdata.implicitData[1] = '0';
     FakeImage.loads = 0;
     FakeImage.broken.clear();
+    FakeImage.release();
     PaintingBinding.instance.imageCache.clear();
   });
 
@@ -1236,6 +1253,229 @@ void main() {
       await close(tester);
       expectSaved(data, 2, 2, 4, {2});
     });
+
+    /// Images of the chapter which is entered are still loading.
+    void hold(FakeData data, [Object page = '']) =>
+        FakeImage.held.add('${data.id}/2/$page');
+
+    /// Images which are loaded now must not change anything any more.
+    Future<void> loadLate(WidgetTester tester) async {
+      FakeImage.release();
+      await settle(tester);
+    }
+
+    /// How often [data] was written to the database after this call.
+    int Function() countWrites(FakeData data) {
+      final db = sqlite3.open('${App.dataPath}/history.db');
+      db.execute('create table writes (target text);');
+      db.execute('create trigger count_writes after update on history '
+          'begin insert into writes values (new.target); end;');
+      addTearDown(() {
+        db.execute('drop trigger count_writes;');
+        db.execute('drop table writes;');
+        db.dispose();
+      });
+      return () => db.select('select count(*) as n from writes '
+          'where target = ?;', [data.id]).first['n'] as int;
+    }
+
+    for (final mode in ['1', '4', '5']) {
+      testWidgets('until the image of a chosen chapter is shown: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        final data = comic([6, 5, 3]);
+        hold(data);
+        await open_(tester, data, page: 3, ep: 1);
+        expectSaved(data, 1, 3, 6, {1});
+        logic().openEpsView();
+        await settle(tester);
+        await tester.tap(find.text('第2话').last);
+        // The reader does not wait.
+        await tester.pump();
+        expect(position(), (2, 1));
+        await settle(tester);
+        expect(position(), (2, 1));
+        expect(find.byType(CircularProgressIndicator), findsWidgets);
+        expectSaved(data, 1, 3, 6, {1});
+        await close(tester);
+        expectSaved(data, 1, 3, 6, {1});
+        await loadLate(tester);
+        expectSaved(data, 1, 3, 6, {1});
+      });
+
+      testWidgets('while the image fails, then changed once: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        var data = comic([6, 1, 5]);
+        FakeImage.broken.add('${data.id}/2/1');
+        Future<void> choose() async {
+          logic().jumpToChapter(2);
+          await settle(tester);
+          // reported by the one who loads images in advance
+          tester.takeException();
+          expect(position(), (2, 1));
+          expect(find.text('Retry'), findsOneWidget);
+          expectSaved(data, 1, 3, 6, {1});
+        }
+
+        await open_(tester, data, page: 3, ep: 1);
+        tester.takeException();
+        await choose();
+        await close(tester);
+        expectSaved(data, 1, 3, 6, {1});
+
+        // Everything is read again from the database.
+        data = FakeData(data.id, data.lengths);
+        await open_(tester, data, page: saved(data).page, ep: saved(data).ep);
+        tester.takeException();
+        expect(position(), (1, 3));
+        await choose();
+        final writes = countWrites(data);
+        FakeImage.broken.clear();
+        hold(data);
+        await tester.tap(find.text('Retry'));
+        await settle(tester);
+        expectSaved(data, 1, 3, 6, {1});
+        expect(writes(), 0);
+        FakeImage.release();
+        await settle(tester);
+        await settle(tester);
+        expect(find.text('Retry'), findsNothing);
+        expectSaved(data, 2, 1, 1, {1, 2});
+        expect(writes(), 1);
+        await close(tester);
+        expectSaved(data, 2, 1, 1, {1, 2});
+      });
+    }
+
+    for (final mode in ['1', '4']) {
+      testWidgets('when another chapter is chosen before: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        final data = comic([6, 5, 3]);
+        hold(data);
+        await open_(tester, data, page: 3, ep: 1);
+        logic().jumpToChapter(2);
+        await settle(tester);
+        logic().jumpToChapter(3);
+        await settle(tester);
+        expect(position(), (3, 1));
+        expectSaved(data, 3, 1, 3, {1, 3});
+        await loadLate(tester);
+        expectSaved(data, 3, 1, 3, {1, 3});
+        await close(tester);
+        expectSaved(data, 3, 1, 3, {1, 3});
+      });
+    }
+
+    testWidgets('until an image is shown after scrolling to it',
+        (tester) async {
+      var data = comic([5, 6, 2]);
+      hold(data);
+      await open_(tester, data, page: 4, ep: 1);
+      for (int i = 0; i < 6; i++) {
+        await scroll(tester, 320);
+      }
+      await settle(tester);
+      expect(position(), (2, 2));
+      expectSaved(data, 1, 5, 5, {1});
+      await close(tester);
+      expectSaved(data, 1, 5, 5, {1});
+      await loadLate(tester);
+      expectSaved(data, 1, 5, 5, {1});
+
+      data = FakeData(data.id, data.lengths);
+      await open_(tester, data, page: saved(data).page, ep: saved(data).ep);
+      expect(position(), (1, 5));
+      await scrollUntil(tester, () => logic().order == 2);
+      expectSaved(data, 2, 1, 6, {1, 2});
+      await close(tester);
+    });
+
+    for (final (mode, last, forward) in [
+      ('1', 4, const Offset(-400, 0)),
+      ('5', 3, const Offset(-400, 0)),
+      ('6', 3, const Offset(400, 0)),
+    ]) {
+      testWidgets('until an image is shown after turning to it: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        final data = comic([4, 4]);
+        hold(data);
+        Future<void> turn() async {
+          await tester.fling(find.byType(PhotoViewGallery), forward, 1500);
+          await settle(tester);
+          await settle(tester);
+          expect(position(), (2, 1));
+        }
+
+        await open_(tester, data, page: 4, ep: 1);
+        expectSaved(data, 1, last, 4, {1});
+        await turn();
+        expectSaved(data, 1, last, 4, {1});
+        await close(tester);
+        expectSaved(data, 1, last, 4, {1});
+        await loadLate(tester);
+        expectSaved(data, 1, last, 4, {1});
+
+        await open_(tester, data, page: last, ep: 1);
+        await turn();
+        expectSaved(data, 2, 1, 4, {1, 2});
+        await close(tester);
+      });
+    }
+
+    testWidgets('although a short chapter cannot reach the top',
+        (tester) async {
+      final data = comic([6, 1]);
+      hold(data);
+      for (final wait in [false, true]) {
+        await open_(tester, data, page: 3, ep: 1);
+        logic().jumpToChapter(2);
+        await settle(tester);
+        // The last page of the first chapter is above it.
+        expect(tester.getTopLeft(pageImage(data, 2, 1)).dy, greaterThan(0));
+        expectSaved(data, 1, 3, 6, {1});
+        expect(position(), (2, 1));
+        if (wait) {
+          final writes = countWrites(data);
+          FakeImage.release();
+          await settle(tester);
+          expect(position(), (2, 1));
+          // This was the last page of the comic.
+          expectSaved(data, 0, 0, 1, {1, 2});
+          expect(writes(), 1);
+        }
+        await close(tester);
+      }
+      expectSaved(data, 0, 0, 1, {1, 2});
+    });
+
+    testWidgets('when the comic is opened at another chapter', (tester) async {
+      final data = comic([6, 5, 3]);
+      await open_(tester, data, page: 3, ep: 1);
+      await close(tester);
+      hold(data);
+      await open_(tester, data, ep: 2);
+      expect(position(), (2, 1));
+      expectSaved(data, 1, 3, 6, {1});
+      await close(tester);
+      expectSaved(data, 1, 3, 6, {1});
+    });
+
+    testWidgets('until both of the last two pages are shown', (tester) async {
+      appdata.settings[9] = '5';
+      final data = comic([2, 4]);
+      hold(data, 4);
+      await open_(tester, data, ep: 2);
+      logic().jumpToNextPage();
+      await settle(tester);
+      expectSaved(data, 2, 3, 4, {2});
+      FakeImage.release();
+      await settle(tester);
+      expectSaved(data, 0, 0, 4, {2});
+      await close(tester);
+    });
   });
 
   for (final mode in ['1', '4', '5']) {
@@ -1666,6 +1906,61 @@ void main() {
       await close(tester);
       expectSaved(comics, first, {0});
       expect(reopen(comics).resume, (1, 1));
+    });
+
+    for (final mode in ['1', '4']) {
+      testWidgets('but not the next one while it is loading: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        final comics = [
+          comic([5]),
+          comic([8]),
+          comic([3])
+        ];
+        FakeImage.held.add('${comics[1].id}/');
+        await open_(tester, series(comics), page: 5, ep: 1);
+        if (mode == '1') {
+          await tester.fling(
+              find.byType(PhotoViewGallery), const Offset(-400, 0), 1500);
+          await settle(tester);
+        } else {
+          for (int i = 0; i < 4; i++) {
+            await scroll(tester, 320);
+          }
+        }
+        await settle(tester);
+        expect(logic().order, 2);
+        final first = [(1, 5, 5), (0, 0, null), (0, 0, null)];
+        expectSaved(comics, first, {0});
+        await close(tester);
+        expectSaved(comics, first, {0});
+        expect(reopen(comics).resume, (1, 5));
+        FakeImage.release();
+        await settle(tester);
+        expectSaved(comics, first, {0});
+      });
+    }
+
+    testWidgets('and goes on with a passed one while the next one is loading',
+        (tester) async {
+      await usePicture(tester, 10, 6);
+      final comics = [
+        comic([6]),
+        comic([1]),
+        comic([3])
+      ];
+      FakeImage.held.add('${comics[2].id}/');
+      await open_(tester, series(comics), page: 6, ep: 1);
+      // The second one is not at the top at any time.
+      final controller = logic().scrollController;
+      controller.jumpTo(controller.offset + 800);
+      await settle(tester);
+      expect(position(), (3, 1));
+      final positions = [(1, 6, 6), (1, 1, 1), (0, 0, null)];
+      expectSaved(comics, positions, {0, 1});
+      await close(tester);
+      expectSaved(comics, positions, {0, 1});
+      expect(reopen(comics).resume, (2, 1));
     });
   });
 }
