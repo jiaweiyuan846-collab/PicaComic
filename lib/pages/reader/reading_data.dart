@@ -46,15 +46,36 @@ abstract class ReadingData {
     return _history;
   }
 
+  bool? _lastDownloaded;
+
+  /// Refreshes [downloadedEps] from [DownloadManager]. Returns whether local
+  /// availability of this comic changed.
+  Future<bool> refreshDownloaded() async {
+    final exists = downloaded;
+    final nextEps = exists && hasEp
+        ? ((await DownloadManager().getComicOrNull(downloadId))
+                ?.downloadedEps ??
+            const <int>[])
+        : const <int>[];
+    final prevExists = _lastDownloaded;
+    _lastDownloaded = exists;
+    final prevSet = downloadedEps.toSet();
+    final nextSet = nextEps.toSet();
+    final epsChanged =
+        prevSet.length != nextSet.length || !prevSet.containsAll(nextSet);
+    if (epsChanged) {
+      downloadedEps = List<int>.from(nextEps);
+    }
+    return epsChanged || (prevExists != null && prevExists != exists);
+  }
+
   bool checkEpDownloaded(int ep) {
     return !hasEp || downloadedEps.contains(ep-1);
   }
 
   Future<Res<List<String>>> loadEp(int ep) async {
-    if (downloaded && !checkEpDownloaded(ep)) {
-      downloadedEps =
-          (await DownloadManager().getComicOrNull(downloadId))?.downloadedEps ??
-              downloadedEps;
+    if (_lastDownloaded == null || (downloaded && !checkEpDownloaded(ep))) {
+      await refreshDownloaded();
     }
     if (downloaded && checkEpDownloaded(ep)){
       int length;
@@ -175,6 +196,15 @@ class SeriesReadingData extends ReadingData {
 
   @override
   FavoriteType get favoriteType => chapters.first.data.favoriteType;
+
+  @override
+  Future<bool> refreshDownloaded() async {
+    var changed = false;
+    for (final book in {for (final c in chapters) c.data}) {
+      if (await book.refreshDownloaded()) changed = true;
+    }
+    return changed;
+  }
 
   @override
   Future<Res<List<String>>> loadEp(int ep) =>
