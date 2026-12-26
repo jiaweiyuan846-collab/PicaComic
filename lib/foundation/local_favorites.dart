@@ -448,12 +448,20 @@ class LocalFavoritesManager {
   static String _foldName(String name) => name.replaceAllMapped(
       RegExp('[A-Z]+'), (match) => match[0]!.toLowerCase());
 
+  static bool _isReservedTableName(String name) {
+    final folded = _foldName(name);
+    return folded == 'folder_sync' || folded == 'folder_order';
+  }
+
   /// Whether a folder can not be created because of an existing one.
   bool _isNameUsed(String name) =>
+      _isReservedTableName(name) ||
       folderNames.any((folder) => _foldName(folder) == _foldName(name));
 
-  /// Add what does not exist yet, either everything or nothing.
-  void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
+  /// Stage backup favorites inside a transaction so callers can commit only
+  /// after every other persistence step succeeds, or roll back cleanly.
+  ({void Function() commit, void Function() rollback}) beginMergeBackup(
+      List<FavoriteItemWithFolderInfo> comics) {
     _db.execute("BEGIN IMMEDIATE;");
     try {
       // "Art" and "art" are the same folder, the name on this device is kept.
@@ -482,13 +490,42 @@ class LocalFavoritesManager {
               : minValue(table) - 1,
         ]);
       }
-      _db.execute("COMMIT;");
     } catch (_) {
       _db.execute("ROLLBACK;");
-      rethrow;
-    } finally {
       _modifiedAfterLastCache = true;
+      rethrow;
     }
+    var settled = false;
+    return (
+      commit: () {
+        if (settled) return;
+        settled = true;
+        try {
+          _db.execute("COMMIT;");
+        } catch (_) {
+          try {
+            _db.execute("ROLLBACK;");
+          } catch (_) {}
+          rethrow;
+        } finally {
+          _modifiedAfterLastCache = true;
+        }
+      },
+      rollback: () {
+        if (settled) return;
+        settled = true;
+        try {
+          _db.execute("ROLLBACK;");
+        } finally {
+          _modifiedAfterLastCache = true;
+        }
+      },
+    );
+  }
+
+  /// Add what does not exist yet, either everything or nothing.
+  void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
+    beginMergeBackup(comics).commit();
   }
 
   /// read data from json file or temp db.
@@ -619,11 +656,18 @@ class LocalFavoritesManager {
   }
 
   void updateOrder(Map<String, int> order) {
-    for (var folder in order.keys) {
-      _db.execute("""
-        insert or replace into folder_order (folder_name, order_value)
-        values (?, ?);
-      """, [folder, order[folder]]);
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      for (var folder in order.keys) {
+        _db.execute("""
+          insert or replace into folder_order (folder_name, order_value)
+          values (?, ?);
+        """, [folder, order[folder]]);
+      }
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
     }
   }
 
@@ -719,6 +763,13 @@ class LocalFavoritesManager {
         throw "name is empty!";
       }
     }
+    if (name.contains('"')) {
+      if (renameWhenInvalidName) {
+        name = name.replaceAll('"', '_');
+      } else {
+        throw "Invalid name";
+      }
+    }
     if (_isNameUsed(name)) {
       if (renameWhenInvalidName) {
         var prevName = name;
@@ -779,10 +830,11 @@ class LocalFavoritesManager {
     if (!folderNames.contains(folder)) {
       throw Exception("Folder does not exists");
     }
-    var res = _db.select("""
-      select * from "$folder"
-      where target == '${comic.target}';
-    """);
+    final table = folder.replaceAll('"', '""');
+    var res = _db.select(
+      'select 1 from "$table" where target == ? and type == ?;',
+      [comic.target, comic.type.key],
+    );
     if (res.isNotEmpty) {
       return;
     }
@@ -859,13 +911,18 @@ class LocalFavoritesManager {
 
   /// delete a folder
   void deleteFolder(String name) {
+    final table = name.replaceAll('"', '""');
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      _db.execute('drop table "$table";');
+      _db.execute("delete from folder_sync where folder_name = ?;", [name]);
+      _db.execute("delete from folder_order where folder_name = ?;", [name]);
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
+    }
     _modifiedAfterLastCache = true;
-    _db.execute("""
-      delete from folder_sync where folder_name == ?;
-    """, [name]);
-    _db.execute("""
-      drop table "$name";
-    """);
   }
 
   void checkAndDeleteCover(FavoriteItem item) async {
@@ -896,36 +953,84 @@ class LocalFavoritesManager {
     saveData();
   }
 
-  void reorder(List<FavoriteItem> newFolder, String folder) async {
+  void reorder(List<FavoriteItem> newFolder, String folder) {
     if (!folderNames.contains(folder)) {
       throw Exception("Failed to reorder: folder not found");
     }
-    deleteFolder(folder);
-    createFolder(folder);
-    for (int i = 0; i < newFolder.length; i++) {
-      addComic(folder, newFolder[i], i);
+    final table = folder.replaceAll('"', '""');
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      final stmt = _db.prepare(
+        'UPDATE "$table" SET display_order = ? WHERE target = ? AND type = ?;',
+      );
+      try {
+        for (int i = 0; i < newFolder.length; i++) {
+          final comic = newFolder[i];
+          stmt.execute([i, comic.target, comic.type.key]);
+        }
+      } finally {
+        stmt.dispose();
+      }
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
     }
+    _modifiedAfterLastCache = true;
     updateUI();
+    saveData();
   }
 
   void rename(String before, String after) {
-    if (folderNames.contains(after)) {
-      throw "Name already exists!";
+    final existingFolders = folderNames;
+    if (!existingFolders.contains(before)) {
+      throw Exception("Folder not found: $before");
     }
-    if (after.contains('"')) {
+    if (after.isEmpty || after.contains('"') || _isReservedTableName(after)) {
       throw "Invalid name";
     }
-    _db.execute("""
-      ALTER TABLE "$before"
-      RENAME TO "$after";
-    """);
-    if (folderSync.isNotEmpty) {
-      _db.execute("""
-      UPDATE folder_sync
-      set folder_name = ?
-      where folder_name == ?
-    """, [after, before]);
+    if (before == after) {
+      throw "Name already exists!";
     }
+    final conflict = existingFolders.firstWhereOrNull(
+      (f) => f != before && _foldName(f) == _foldName(after),
+    );
+    if (conflict != null) {
+      if (conflict == after) {
+        throw "Name already exists!";
+      }
+      throw 'Name conflicts with existing folder "$conflict" (case-insensitive)!';
+    }
+    final beforeEsc = before.replaceAll('"', '""');
+    final afterEsc = after.replaceAll('"', '""');
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      if (_foldName(before) == _foldName(after)) {
+        // SQLite treats ASCII table names case-insensitively, so rename via a
+        // unique temporary name inside the same transaction.
+        var temp = "__pica_rename_${DateTime.now().microsecondsSinceEpoch}";
+        while (existingFolders.any((f) => _foldName(f) == _foldName(temp))) {
+          temp = "${temp}_";
+        }
+        _db.execute('ALTER TABLE "$beforeEsc" RENAME TO "$temp";');
+        _db.execute('ALTER TABLE "$temp" RENAME TO "$afterEsc";');
+      } else {
+        _db.execute('ALTER TABLE "$beforeEsc" RENAME TO "$afterEsc";');
+      }
+      _db.execute(
+        "UPDATE folder_sync SET folder_name = ? WHERE folder_name = ?;",
+        [after, before],
+      );
+      _db.execute(
+        "UPDATE folder_order SET folder_name = ? WHERE folder_name = ?;",
+        [after, before],
+      );
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
+    }
+    _modifiedAfterLastCache = true;
     saveData();
   }
 

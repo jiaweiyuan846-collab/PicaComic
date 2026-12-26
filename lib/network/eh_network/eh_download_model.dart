@@ -346,7 +346,7 @@ class _IsolateDownloader{
 
   late ReceivePort port;
 
-  late SendPort sendPort;
+  SendPort? sendPort;
 
   final void Function(int current, int total, int speed) updateInfo;
 
@@ -374,7 +374,12 @@ class _IsolateDownloader{
 
   void stop(){
     _stopped = true;
-    sendPort.send("stop");
+    final sp = sendPort;
+    if (sp != null) {
+      sp.send("stop");
+    } else {
+      isolate?.kill(priority: Isolate.immediate);
+    }
     isolate = null;
     port.close();
   }
@@ -385,12 +390,22 @@ class _IsolateDownloader{
 
   void start() async{
     port = ReceivePort();
-    isolate = await Isolate.spawn<_DownloadData>(run, _DownloadData(
+    final spawned = await Isolate.spawn<_DownloadData>(run, _DownloadData(
         port.sendPort, url, savePath, await getProxy()));
+    if (_stopped) {
+      spawned.kill(priority: Isolate.immediate);
+      port.close();
+      return;
+    }
+    isolate = spawned;
     var total = 0;
     port.listen((message) async {
       if(message is SendPort){
         sendPort = message;
+        if (_stopped) {
+          message.send("stop");
+          port.close();
+        }
       } else if(message is DownloadingStatus){
         updateInfo(message.downloadedBytes, message.totalBytes+1, message.bytesPerSecond);
         total = message.totalBytes;
