@@ -1189,8 +1189,9 @@ Future<Map<String, dynamic>> importBackup(String file,
       onNotice?.call("${"无法识别的历史记录已跳过".tl}: $unreadable");
     }
 
-    final hasOpenReader = StateController.findAll<ComicReadingPageLogic>()
-        .any((reader) => !reader.hdClosed);
+    final openReaders = StateController.findAll<ComicReadingPageLogic>()
+        .where((reader) => !reader.hdClosed)
+        .toList();
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
@@ -1207,11 +1208,21 @@ Future<Map<String, dynamic>> importBackup(String file,
       // Another device may use a different address, or have sync turned off.
       json["settings"][45] = appdata.settings[45];
     }
-    if (!manual && !restore && hasOpenReader && json["settings"] is List) {
+    if (!manual &&
+        !restore &&
+        openReaders.isNotEmpty &&
+        json["settings"] is List) {
       // Keep active reader layout/progress settings (reading mode, auto next
-      // chapter, next book page) so sync never jumps pages or stops tracking.
+      // chapter, next book page, and auto-scroll speed while scrolling) so sync
+      // never jumps pages, stops tracking, or disrupts active auto-scroll.
       final incoming = json["settings"] as List;
-      for (final i in const [9, 90, 92]) {
+      final keepIndices = [
+        9,
+        90,
+        92,
+        if (openReaders.any((reader) => reader.autoScrolling)) 91,
+      ];
+      for (final i in keepIndices) {
         if (i < incoming.length && i < appdata.settings.length) {
           incoming[i] = appdata.settings[i];
         }
