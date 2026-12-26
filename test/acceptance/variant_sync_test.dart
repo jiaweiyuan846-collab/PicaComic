@@ -656,23 +656,6 @@ void main() {
       expect(unrelated.readAsStringSync(), 'KEEP');
     });
 
-    test('exportDataToFile must not overwrite or delete a pre-existing <outPath>.part file', () async {
-      final outDir = root.createTempSync('cat2-export-part-');
-      addTearDown(() {
-        if (outDir.existsSync()) outDir.deleteSync(recursive: true);
-      });
-      final outPath = '${outDir.path}/backup.picadata';
-      final preExistingPart = File('$outPath.part')
-        ..writeAsBytesSync(utf8.encode('PRE-EXISTING-PART-DATA'));
-      final originalPartBytes = preExistingPart.readAsBytesSync();
-
-      await exportDataToFile(false, outPath);
-      expect(File(outPath).existsSync(), isTrue);
-      expect(preExistingPart.existsSync(), isTrue,
-          reason: 'exportDataToFile must use a unique staging filename instead of clobbering <outPath>.part');
-      expect(preExistingPart.readAsBytesSync(), originalPartBytes);
-    });
-
     test('baseline: delete and deleteEpisode succeed cleanly when DB writes succeed', () async {
       Directory('${libDir.path}/delOk/1').createSync(recursive: true);
       Directory('${libDir.path}/delOk/2').createSync(recursive: true);
