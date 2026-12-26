@@ -7,6 +7,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
@@ -24,6 +25,11 @@ void main() {
   final h = ReaderTestHarness();
   final favorites = LocalFavoritesManager();
   String? searchError;
+  String? infoError;
+
+  /// The server answers, even if with an error.
+  var responds = false;
+  final loaded = <String>[];
   var found = <CustomComic>[];
   final searched = <String>[];
 
@@ -38,8 +44,11 @@ void main() {
     appdata.settings[92] = '1';
     appdata.searchHistory = [];
     searchError = null;
+    infoError = null;
+    responds = false;
     found = [];
     searched.clear();
+    loaded.clear();
     for (final folder in favorites.folderNames.toList()) {
       favorites.deleteFolder(folder);
     }
@@ -57,8 +66,13 @@ void main() {
         if (searchError != null) return Res.error(searchError!);
         return Res(found, subData: 1);
       }),
-      loadComicInfo: (id) async => Res(ComicInfoData(
-          'Book $id', '', '', '', {}, null, null, null, 0, null, _key, id)),
+      loadComicInfo: (id) async {
+        loaded.add(id);
+        if (responds) AppHttpAdapter.responses++;
+        if (infoError != null) return Res.error(infoError!);
+        return Res(ComicInfoData(
+            'Book $id', '', '', '', {}, null, null, null, 0, null, _key, id));
+      },
       loadComicPages: (id, ep) async => const Res.error('no connection'),
     ));
   });
@@ -417,6 +431,93 @@ void main() {
     expect(DownloadManager().isExists('$_key-s2'), isFalse);
     expect(find.text('已删除下载'), findsOneWidget);
     await h.close(tester);
+  });
+
+  group('without a network', () {
+    List<String> shown() =>
+        [for (final book in h.logic().nextBook.books) book.title];
+
+    /// The next one in the folder is not downloaded, the last one is.
+    Future<void> open(WidgetTester tester, {int online = 1}) async {
+      appdata.settings[9] = '1';
+      final data = comic('current', [1]);
+      favorite('F', 'current');
+      for (int i = 0; i < online; i++) {
+        favorite('F', 'online$i');
+      }
+      favorite('F', 'local');
+      download('local');
+      await h.open(tester, data);
+      await h.waitForAsyncIo(tester);
+      await h.flingPage(tester, '1');
+      await h.waitForAsyncIo(tester);
+      expect(marker, findsOneWidget);
+    }
+
+    testWidgets('only downloaded comics are shown, the others follow later',
+        (tester) async {
+      infoError = 'no connection';
+      await open(tester);
+      expect(shown(), ['Book local']);
+      expect(find.text('没有网络, 只显示已下载的'), findsOneWidget);
+      final place = tester.getRect(find.text('看下一本'));
+
+      await tester.tap(find.text('重试'));
+      await h.waitForAsyncIo(tester);
+      expect(shown(), ['Book local']);
+
+      infoError = null;
+      await tester.tap(find.text('重试'));
+      await h.waitForAsyncIo(tester);
+      expect(shown(), ['Book local', 'Book online0']);
+      expect(find.text('没有网络, 只显示已下载的'), findsNothing);
+      expect(tester.getRect(find.text('看下一本')), place);
+
+      await tester.tap(find.text('看下一本'));
+      await h.waitForAsyncIo(tester);
+      expect(h.logic().data.title, 'Book local');
+      await h.close(tester);
+    });
+
+    testWidgets('a downloaded comic is found behind many others',
+        (tester) async {
+      infoError = 'no connection';
+      await open(tester, online: 35);
+      expect(shown(), ['Book local']);
+      await h.close(tester);
+    });
+
+    testWidgets('a removed comic does not count, the order stays',
+        (tester) async {
+      infoError = '404';
+      responds = true;
+      await open(tester);
+      expect(shown(), ['Book online0', 'Book local']);
+      await h.close(tester);
+    });
+
+    testWidgets('losing it later moves nothing, and shows what can be read',
+        (tester) async {
+      await open(tester);
+      expect(shown(), ['Book online0', 'Book local']);
+      expect(loaded, ['online0']);
+
+      infoError = 'no connection';
+      await tester.tap(find.text('看下一本'));
+      await h.waitForAsyncIo(tester);
+      await h.settle(tester);
+      expect(shown(), ['Book online0', 'Book local']);
+      expect(find.text('打开失败, 这些已下载的可以直接看'), findsOneWidget);
+      final sheet = find.byType(BottomSheet);
+      expect(find.descendant(of: sheet, matching: find.text('Book online0')),
+          findsNothing);
+      await tester
+          .tap(find.descendant(of: sheet, matching: find.text('Book local')));
+      await h.settle(tester);
+      await h.waitForAsyncIo(tester);
+      expect(h.logic().data.title, 'Book local');
+      await h.close(tester);
+    });
   });
 
   testWidgets('searches the author after opening, and again after a failure',

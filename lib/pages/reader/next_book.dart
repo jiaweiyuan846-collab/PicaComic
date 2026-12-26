@@ -192,7 +192,9 @@ class _FavoriteHistory with HistoryMixin {
 
 /// 查找接着看的漫画: 先是本机已有的同系列, 同收藏夹和同作者, 再搜索作者.
 ///
-/// 后找到的只加在[books]末尾, 已经显示的不会移动
+/// 后找到的只加在[books]末尾, 已经显示的不会移动.
+///
+/// 最推荐的一本没有下载时先确认能连上网, 连不上则只推荐已下载的
 class NextBookFinder extends ChangeNotifier {
   NextBookFinder(this.data);
 
@@ -219,6 +221,18 @@ class NextBookFinder extends ChangeNotifier {
 
   final _known = <String>{};
 
+  /// 本机能直接打开的
+  Map<NextBook, NextBookReason> _downloaded = const {};
+
+  /// 因为没有网络而没有显示的
+  Map<NextBook, NextBookReason> _hidden = const {};
+
+  bool get isOffline => _hidden.isNotEmpty;
+
+  /// 已下载的推荐, 打开失败时改看这些
+  List<NextBook> get downloaded =>
+      {...books.where((e) => e.isDownloaded), ..._downloaded.keys}.toList();
+
   bool _closed = false;
 
   /// 刚看完的一本, 合并阅读时为其中的最后一本
@@ -240,7 +254,7 @@ class NextBookFinder extends ChangeNotifier {
 
   Future<void>? _local;
 
-  /// 最后一页显示后就可以调用, 只读取本机的数据
+  /// 最后一页显示后就可以调用, 只读取本机的数据. 需要确认网络时会加载最推荐的一本
   Future<void> loadLocal() => _local ??= () async {
         try {
           await _loadLocal();
@@ -259,11 +273,23 @@ class NextBookFinder extends ChangeNotifier {
     if (_started) return;
     _started = true;
     await loadLocal();
-    if (!_closed) await searchAuthor();
+    if (!_closed && !isOffline) await searchAuthor();
   }
 
-  void _add(NextBook book, NextBookReason reason) {
-    if (_known.add(book.id)) books.add(book..reason = reason);
+  void _addAll(Map<NextBook, NextBookReason> found) {
+    found.forEach((book, reason) {
+      if (_known.add(book.id)) books.add(book..reason = reason);
+    });
+  }
+
+  /// 能否连上网. 服务器回应了但打不开, 例如漫画已下架时, 仍然是有网络
+  Future<bool> _canConnect(NextBook book) async {
+    final responses = AppHttpAdapter.responses;
+    final res = await runZoned(book.load,
+            zoneValues: {CachedNetwork.skipCache: true})
+        .timeout(const Duration(seconds: 5),
+            onTimeout: () => const Res.error("timeout"));
+    return !res.error || AppHttpAdapter.responses != responses;
   }
 
   Future<void> _loadLocal() async {
@@ -297,41 +323,73 @@ class NextBookFinder extends ChangeNotifier {
           watch.reset();
         }
       }
-      if (comics.any((e) => e.id == current.downloadId)) folders.add(comics);
+      final at = comics.indexWhere((e) => e.id == current.downloadId);
+      if (at != -1) folders.add([...comics.skip(at + 1), ...comics.take(at)]);
     }
     if (_closed) return;
 
-    for (final book in _findSeries(pool, current)) {
-      _add(book, NextBookReason.series);
+    final all = _recommend(pool, folders, current);
+    if (all.isNotEmpty && !all.keys.first.isDownloaded) {
+      // 重新查找, 排在后面的可能因为数量限制不在其中
+      _downloaded = _recommend({
+        for (final book in pool.values)
+          if (book.isDownloaded) book.id: book
+      }, [
+        for (final folder in folders)
+          folder.where((e) => e.isDownloaded).toList()
+      ], current);
+      _downloaded.forEach((book, reason) => book.reason = reason);
+      if (_downloaded.isNotEmpty && !await _canConnect(all.keys.first)) {
+        _hidden = {
+          for (final MapEntry(key: book, value: reason) in all.entries)
+            if (!book.isDownloaded) book: reason
+        };
+        _addAll(_downloaded);
+        return;
+      }
     }
+    _addAll(all);
+  }
+
+  /// 按推荐的顺序
+  Map<NextBook, NextBookReason> _recommend(Map<String, NextBook> pool,
+      List<List<NextBook>> folders, ReadingData current) {
+    final found = <NextBook, NextBookReason>{};
+    void add(Iterable<NextBook> books, NextBookReason reason) {
+      for (final book in books) {
+        if (!_known.contains(book.id)) found.putIfAbsent(book, () => reason);
+      }
+    }
+
+    Iterable<NextBook> remaining(Iterable<NextBook> books) => books
+        .where((e) => !_known.contains(e.id) && !found.containsKey(e));
+
+    add(_findSeries(pool, current), NextBookReason.series);
     for (final folder in folders) {
-      final at = folder.indexWhere((e) => e.id == current.downloadId);
-      _addUnreadFirst(folder.skip(at + 1).followedBy(folder.take(at)),
-          NextBookReason.folder, _maxInFolder);
+      add(_unreadFirst(remaining(folder), _maxInFolder), NextBookReason.folder);
     }
     if (author.isNotEmpty) {
       final name = normalize(author);
-      _addUnreadFirst(pool.values.where((e) => normalize(e.author) == name),
-          NextBookReason.author, _maxByAuthor);
+      add(
+          _unreadFirst(
+              remaining(pool.values.where((e) => normalize(e.author) == name)),
+              _maxByAuthor),
+          NextBookReason.author);
     }
+    return found;
   }
 
-  void _addUnreadFirst(
-      Iterable<NextBook> candidates, NextBookReason reason, int limit) {
-    final read = <NextBook>[];
+  List<NextBook> _unreadFirst(Iterable<NextBook> candidates, int limit) {
+    final unread = <NextBook>[], read = <NextBook>[];
     for (final book in candidates) {
-      if (limit <= 0) return;
-      if (_known.contains(book.id)) continue;
-      if (book.isRead) {
-        if (read.length < limit) read.add(book);
-      } else {
-        _add(book, reason);
-        limit--;
+      if (unread.length >= limit) break;
+      if (!book.isRead) {
+        unread.add(book);
+      } else if (read.length < limit) {
+        read.add(book);
       }
     }
-    for (final book in read.take(limit)) {
-      _add(book, reason);
-    }
+    return [...unread, ...read.take(limit - unread.length)];
   }
 
   /// 与已下载页面识别系列的规则相同. 先是之后的各卷, 再是之前没看过的
@@ -374,13 +432,20 @@ class NextBookFinder extends ChangeNotifier {
     ];
   }
 
-  /// 失败后可以再次调用
+  /// 失败后可以再次调用. 之前没有网络时, 连上后先在末尾加上没有显示的
   Future<void> searchAuthor() async {
-    if (isSearching || !canSearchAuthor) return;
+    if (isSearching || !canSearchAuthor && !isOffline) return;
     isSearching = true;
     authorError = null;
     _notify();
     try {
+      if (isOffline) {
+        if (!await _canConnect(_hidden.keys.first) || _closed) return;
+        _addAll(_hidden);
+        _hidden = const {};
+        _notify();
+        if (!canSearchAuthor) return;
+      }
       final comics =
           await _search(author).timeout(const Duration(seconds: 20));
       if (_closed) return;
@@ -402,8 +467,12 @@ class NextBookFinder extends ChangeNotifier {
               titles[e]!.compareTo(parsed) > 0)
           .toList()
         ..sort((a, b) => titles[a]!.compareTo(titles[b]!));
-      _addUnreadFirst(
-          {...following, ...found}, NextBookReason.author, _maxByAuthor);
+      final known = {..._known};
+      final candidates = {...following, ...found}.where((e) => known.add(e.id));
+      _addAll({
+        for (final book in _unreadFirst(candidates, _maxByAuthor))
+          book: NextBookReason.author
+      });
     } on TimeoutException {
       authorError = "超时".tl;
     } catch (e, s) {
