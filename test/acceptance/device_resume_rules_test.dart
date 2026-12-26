@@ -691,6 +691,33 @@ void main() {
     });
   });
 
+  test('without any clock only an entry that was not read gets a position',
+      () async {
+    late String file;
+    await onA(() async {
+      await read('opened', 7, ep: 3, episodes: {1, 3});
+      await read('read', 7, ep: 3, episodes: {1, 3});
+      forgetClocks();
+      file = await export('older');
+    });
+    await onB(() async {
+      await HistoryManager().addHistory(
+          makeHistory('opened', ep: 0, page: 0, readEpisode: {}));
+      await HistoryManager()
+          .addHistory(makeHistory('read', ep: 2, page: 4, readEpisode: {2}));
+      forgetClocks();
+      await merge(file);
+      for (final (target, ep, page, episodes) in [
+        ('opened', 3, 7, {1, 3}),
+        ('read', 2, 4, {1, 2, 3}),
+      ]) {
+        final history = HistoryManager().findSync(target)!;
+        expect((history.ep, history.page), (ep, page), reason: target);
+        expect(history.readEpisode, episodes, reason: target);
+      }
+    });
+  }, skip: zipMissing);
+
   test('a backup of an older version does not cover others', () async {
     await onA(() async {
       await read('book', 9);
