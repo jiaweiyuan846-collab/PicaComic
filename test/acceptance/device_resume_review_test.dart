@@ -455,6 +455,8 @@ void main() {
         expect((updated['seen'] as Map).containsKey(v2Name), isTrue);
         updated.remove('clock');
         syncJson.writeAsStringSync(jsonEncode(updated));
+        // The restart: without it the state in memory is used, not this file.
+        Webdav.reset();
         expect(v2Bytes.isNotEmpty, isTrue);
       });
 
