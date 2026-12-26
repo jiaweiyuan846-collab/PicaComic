@@ -23,6 +23,7 @@ import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/pages/logs_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/ios_files_backup.dart';
 import 'package:url_launcher/url_launcher_string.dart';
