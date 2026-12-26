@@ -11,6 +11,8 @@ import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
+import 'package:pica_comic/tools/image_check.dart';
+import 'package:pica_comic/tools/save_image.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
@@ -246,11 +248,24 @@ class _ImageProvider extends BaseImageProvider<_ImageProvider> {
   @override
   String get key => "${image.id}/${image.ep}/${image.page}";
 
+  /// Pages of downloaded chapters have no address. An old file name is only
+  /// safe when nothing else uses it, it could be the page of another comic.
+  bool get _canReadLocal =>
+      hasImageOwner(image.imagePath) ||
+      ((image.otherInfo["url"] ?? "") == "" &&
+          image.otherInfo["gallery"] == null &&
+          image.otherInfo["hitomi"] == null &&
+          !ImageFavoriteManager.isImageShared(image));
+
   @override
   Future<Uint8List> load(StreamController<ImageChunkEvent> chunkEvents) async {
-    if (File(image.imagePath).existsSync()) {
-      return await File("${App.dataPath}/images/${image.imagePath}")
-          .readAsBytes();
+    var file2 = File("${App.dataPath}/images/${image.imagePath}");
+    Uint8List? saved;
+    if (_canReadLocal && file2.existsSync()) {
+      saved = await file2.readAsBytes();
+    }
+    if (saved != null && await isUsableImage(saved)) {
+      return saved;
     } else {
       var type = image.id.split("-")[0];
       Stream<DownloadProgress> stream;
@@ -281,11 +296,13 @@ class _ImageProvider extends BaseImageProvider<_ImageProvider> {
       }
       var file = finishProgress!.getFile();
       var data = await file.readAsBytes();
-      var file2 = File("${App.dataPath}/images/${image.imagePath}");
-      if (!file2.existsSync()) {
-        await file2.create(recursive: true);
+      // An old file may be the only copy of another favorite.
+      if (hasImageOwner(image.imagePath)) {
+        if (!file2.existsSync()) {
+          await file2.create(recursive: true);
+        }
+        await file2.writeAsBytes(data);
       }
-      await file2.writeAsBytes(data);
       return data;
     }
   }
