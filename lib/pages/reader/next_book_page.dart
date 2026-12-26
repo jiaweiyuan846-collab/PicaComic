@@ -55,9 +55,10 @@ class _NextBookViewState extends State<NextBookView> {
     if (_opening != null || logic.hdClosed) return;
     setState(() => _opening = book);
     final res = await book.load();
-    // 加载时已翻回去或退出
+    // 加载时已翻回去或退出. 翻回去的动画结束前, 这个页面仍然存在
     if (!mounted || logic.hdClosed) return;
     setState(() => _opening = null);
+    if (!logic.isAtNextBook) return;
     if (ModalRoute.of(context)?.isCurrent == false) return;
     if (res.error) {
       _show("${"打开失败".tl}: ${res.errorMessage}", failed: true);

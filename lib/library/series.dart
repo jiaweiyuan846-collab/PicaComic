@@ -11,7 +11,8 @@ class SeriesTitle {
   /// Taken from a leading `[author]` tag, empty when unknown.
   final String author;
 
-  /// Numbers of the volume marker, `[]` when the title has none.
+  /// Numbers of the volume marker, `[]` when the title has none. A part follows
+  /// its volume: `[1, 3]` for "第1卷 下".
   final List<double> order;
 
   static final _bracket =
@@ -33,6 +34,9 @@ class SeriesTitle {
       '(?:\\s*[-~+&]\\s*\\d+(?:\\.\\d+)?\\s*(?:$_unit)?)?\$');
   static final _word = RegExp(
       r'(?:[\s\-_:]+(上|中|下|前|后|後|ii|iii|iv|v|vi|vii|viii|ix|x)|'
+      r'(上|中|下|前|后|後)(?:篇|编|編|卷|巻|册|冊))$');
+  /// The part of a numbered volume, in what follows the number.
+  static final _part = RegExp(r'(?:(?:^|[\s\-_:]+)(上|中|下|前|后|後)|'
       r'(上|中|下|前|后|後)(?:篇|编|編|卷|巻|册|冊))$');
   static const _words = {
     '上': 1, '前': 1, '中': 2, '下': 3, '后': 3, '後': 3, //
@@ -88,6 +92,10 @@ class SeriesTitle {
       order.add(_number((m[1] ?? m[2] ?? m[3])!));
     }
     if (order.isNotEmpty) {
+      final rest = core.substring(_explicit.allMatches(core).last.end);
+      if (_part.firstMatch(rest) case final part?) {
+        order.add(_words[part[1] ?? part[2]]!.toDouble());
+      }
       core = _trim(core.substring(0, _explicit.firstMatch(core)!.start));
     } else {
       final tail = _tail.firstMatch(core), word = _word.firstMatch(core);

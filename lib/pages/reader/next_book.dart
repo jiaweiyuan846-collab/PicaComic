@@ -79,28 +79,40 @@ class NextBook {
     return RegExp(r"\(([^()]+)\)$").firstMatch(author)?[1]?.trim() ?? author;
   }
 
-  History? get history {
+  /// 阅读记录, 以及是否看完过
+  (History?, bool) get _record {
     final item = this.item;
+    final data = download?.readingData;
     // Hitomi的收藏保存的是链接, 历史记录保存的是编号
     final target = item == null
-        ? download!.readingData.id
+        ? data!.id
         : item.type == FavoriteType.hitomi
             ? id.replaceFirst("hitomi", "")
             : item.target;
-    return HistoryManager().findSync(target);
+    final chapters = data != null
+        ? data.chapterCount
+        : switch (item!.type.comicType) {
+            ComicType.ehentai ||
+            ComicType.hitomi ||
+            ComicType.htManga ||
+            ComicType.nhentai =>
+              0,
+            // 收藏没有保存章节数
+            _ => null,
+          };
+    final history = HistoryManager().findSync(target);
+    return (history, history?.isFinished(chapters) ?? false);
   }
 
-  static bool _isRead(History? history) =>
-      history != null && history.readEpisode.isNotEmpty && history.ep == 0;
-
-  bool get isRead => _isRead(history);
+  bool get isRead => _record.$2;
 
   String get progress {
-    final history = this.history;
+    final (history, isRead) = _record;
     if (history == null || history.readEpisode.isEmpty) return "还没看过".tl;
-    if (_isRead(history)) return "看过".tl;
+    if (isRead) return "看过".tl;
     if (history.ep <= 1) {
-      return "看到第@page页".tlParams({"page": history.page.toString()});
+      // 停在第一页时保存的是0
+      return "看到第@page页".tlParams({"page": "${max(1, history.page)}"});
     }
     return "看到第@ep话 第@page页".tlParams({
       "ep": history.ep.toString(),

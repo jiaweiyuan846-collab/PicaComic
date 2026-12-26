@@ -65,7 +65,8 @@ void main() {
   void store(String target, String values) {
     db
       ..execute('delete from history')
-      ..execute("insert into history values "
+      ..execute("insert into history (target, title, subtitle, cover, "
+          "time, type, ep, page, readEpisode, max_page) values "
           "('$target', 'old title', '', '', $values)");
     HistoryManager().updateCache();
   }
@@ -159,5 +160,50 @@ void main() {
     expect((history.ep, history.page), (0, 0));
     expect(stored('new')['title'], 'new title');
     expect(HistoryManager().count(), 1);
+  });
+
+  test('whether a comic was finished is only concluded when it is certain', () {
+    bool finished(int ep, int page, int? maxPage, Set<int> read, int? chapters) =>
+        History(HistoryType.picacg, DateTime.now(), '', '', '', ep, page, 'id',
+                read, maxPage)
+            .isFinished(chapters);
+    // Without chapters
+    expect(finished(1, 9, 9, {1}, 0), isTrue);
+    expect(finished(1, 8, 9, {1}, 0), isFalse);
+    expect(finished(1, 9, null, {1}, 0), isFalse);
+    expect(finished(0, 0, 9, {1}, 0), isFalse);
+    expect(finished(0, 0, 1, {1}, 0), isTrue);
+    // Finished, or at the first page
+    expect(finished(0, 0, 9, {1, 2}, 2), isTrue);
+    expect(finished(0, 0, 9, {1}, 2), isFalse);
+    expect(finished(0, 0, 9, {1}, 1), isFalse);
+    // The last page of the first chapter
+    expect(finished(1, 9, 9, {1}, 2), isFalse);
+    // The number of chapters is not known
+    expect(finished(0, 0, 9, {1, 2}, null), isFalse);
+    expect(finished(1, 9, 9, {1}, null), isFalse);
+    // Only opened its page
+    expect(finished(0, 0, 1, {}, 0), isFalse);
+  });
+
+  test('a database of an earlier version gets the new column', () async {
+    db
+      ..execute('drop table history')
+      ..execute('create table history (target text primary key, title text, '
+          'subtitle text, cover text, time int, type int, ep int, page int, '
+          'readEpisode text, max_page int)')
+      ..execute("insert into history values "
+          "('old', 'title', '', '', 1, 0, 0, 0, '1,2,3', 9)");
+    await HistoryManager().init();
+    HistoryManager().updateCache();
+    expect(HistoryManager().findSync('old')!.finished, isNull);
+
+    // The comic has three chapters, and is opened at its beginning again
+    final history = open('old').history!;
+    expect(history.finished, isTrue);
+    history.ep = history.page = 1;
+    await HistoryManager().saveReadHistory(history, false);
+    expect(stored('old')['finished'], 1);
+    expect((stored('old')['ep'], stored('old')['title']), (1, 'title'));
   });
 }
