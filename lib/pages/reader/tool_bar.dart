@@ -124,9 +124,11 @@ extension ToolBar on ComicReadingPage {
                                 readingData.resolve(chapter.order);
                             final id =
                                 "${data.sourceKey}-${data.id}";
+                            final owner = jsonEncode(
+                                [data.sourceKey, data.id, ep, page]);
                             var image = await persistentCurrentImage(
-                                await _getImageFile(selected), "$id-$ep");
-                            image = image.split("/").last;
+                                await _getImageFile(selected), owner);
+                            image = image.split(RegExp(r'[/\\]')).last;
                             var otherInfo = <String, dynamic>{};
                             if (data.type == ReadingType.ehentai) {
                               otherInfo["gallery"] =

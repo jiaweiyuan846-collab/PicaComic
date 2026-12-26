@@ -40,12 +40,12 @@ void saveImage(File file) async {
   }
 }
 
-/// [owner] identifies the comic and its chapter. Downloaded images are only named
-/// by their page, without it one chapter would show the images of another.
+/// [owner] identifies the comic, its chapter and page. Downloaded images are
+/// only named by their page, without it one chapter or page could overwrite
+/// another.
 Future<String> persistentCurrentImage(File file, String owner) async {
   final prefix = md5.convert(utf8.encode(owner)).toString();
-  var newFile = File(
-      "${App.dataPath}/images/$prefix-${file.path.split('/').last})}");
+  var newFile = File("${App.dataPath}/images/$prefix-${file.name}");
   if (!(await newFile.exists())) {
     newFile.createSync(recursive: true);
     newFile.writeAsBytesSync(await file.readAsBytes());

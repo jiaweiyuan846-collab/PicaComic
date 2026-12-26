@@ -419,21 +419,30 @@ class HistoryManager {
   ///退出阅读器时调用此函数, 修改阅读位置
   Future<void> saveReadHistory(History history,
       [bool updateMePage = true, DateTime? time]) async {
+    final savedTime = time ?? DateTime.now();
+    history.time = savedTime;
     final latest = findSync(history.target);
     if (latest != null) {
       history.readEpisode = {...latest.readEpisode, ...history.readEpisode};
+      _db.execute("""
+          update history
+          set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+          where target == ?;
+      """, [
+        savedTime.millisecondsSinceEpoch,
+        history.ep,
+        history.page,
+        history.readEpisode.join(','),
+        history.maxPage,
+        history.target
+      ]);
+    } else {
+      _db.execute("""
+          insert or replace into history (${_columns.join(', ')})
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      """, toRow(history));
+      _cachedHistory?[history.target] = true;
     }
-    _db.execute("""
-        update history
-        set time = ${(time ?? DateTime.now()).millisecondsSinceEpoch}, ep = ?, page = ?, readEpisode = ?, max_page = ?
-        where target == ?;
-    """, [
-      history.ep,
-      history.page,
-      history.readEpisode.join(','),
-      history.maxPage,
-      history.target
-    ]);
     if (updateMePage) {
       scheduleMicrotask(() {
         StateController.findOrNull(tag: "me_page")?.update();
