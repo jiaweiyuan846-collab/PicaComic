@@ -389,7 +389,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           comic.name,
           "${staged.path}/$folder",
           chapters,
-          comic.eps.length,
+          _rawEpCount(comic),
           chapters == null ? comic.pageCount : null,
         ));
       }
@@ -437,8 +437,8 @@ class DownloadManager with _DownloadDb implements Listenable {
         final name = chapters == null ? "" : "${chapter + 1}/";
         final directory = Directory("$comicPath/$name");
         if (!directory.existsSync()) {
-          // Old versions also counted blank names as chapters.
-          if (chapter >= epCount) continue;
+          // Old records can contain chapter indices outside the raw chapter list.
+          if (chapter < 0 || chapter >= epCount) continue;
           return name;
         }
         // Numbered without gaps, starting with 0. That the last ones are
