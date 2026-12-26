@@ -436,15 +436,20 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _nextBookTimer = null;
   }
 
-  /// 自动滚动在漫画末尾停下后, 留出看完这一屏的时间, 再展开接着看页. 期间触摸屏幕则取消
+  /// 自动滚动在漫画末尾停下后, 留出看完这一屏的时间, 再展开接着看页. 期间触摸屏幕或
+  /// 旋转屏幕则取消
   void _openNextBookLater() {
     _cancelNextBookTimer();
     if (_nextBookOpen || !_canOpenNextBook) return;
     final seconds =
         scrollController.position.viewportDimension / autoScrollSpeed;
+    // 不包含状态栏和安全区的变化
+    Size screen() => View.of(App.globalContext!).physicalSize;
+    final size = screen();
     _nextBookTimer =
         Timer(Duration(milliseconds: (seconds.clamp(3, 8) * 1000).round()), () {
-      if (!tools) _openNextBook(const Duration(milliseconds: 800));
+      if (tools || screen() != size) return;
+      _openNextBook(const Duration(milliseconds: 800));
     });
   }
 
@@ -888,6 +893,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   void jumpToPage(int i, [bool updateWidget = false]) {
     i = firstImageOf(galleryPageOf(i.clamp(1, length)), length);
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
+      if (_nextBookOpen) _hideNextBook?.call();
       // 最后一页可能无法到达屏幕顶部
       _scrolled = i == length;
       leaveGoal();

@@ -85,7 +85,7 @@ init → Dart 内置源 + QuickJS 脚本 → ComicSource.sources
 - `ComicReadingPage` 构造时注册 `ComicReadingPageLogic`。`loadInfo` 等待 `ReadingData.loadEp(logic.order)`，成功后更新 `logic.urls`，失败则设置 `errorMessage`。`reading_logic.dart` 管翻页、跳章、键盘和自动翻页，`auto_scroll.dart` 管上下连续模式的匀速自动滚动，`next_book.dart` 和 `next_book_page.dart` 管看完后的接着看页，`touch_control.dart` 管触控，`tool_bar.dart` 和 `eps_view.dart` 管工具栏与选章。
 - `reading_data.dart` 先查 `downloadId` 是否入库，再按章判断。命中时由 `getEpLength` 或 `getComicLength` 统计文件数，返回等长空字符串列表，`createImageProvider` 选 `FileImageProvider`，最终调用 `getImageAsync`。有空 URL 可能正是本地路径生效。未下载章节调用 `loadEpNetwork`，再由 `StreamImageProvider` 消费网络图片流。哔咔通过 `getComicContent` 加载页列表，自定义源用 `loadComicPages`。
 - `reading_type.dart` 定义左右、上下、连续和双页模式。`image_view.dart` 使用 `ScrollablePositionedList.builder` 或 `PhotoViewGallery.builder`，按 `settings[28]` 预加载。阅读器进入和退出时清理 `BaseImageProvider` 缓存并分别将上限设为 100 MiB 和 50 MiB。
-- `logic.index` 变化触发 `_updateHistory`，通过 `HistoryManager.saveReadHistory` 保存。章节漫画的首章首页和末章末页会把进度写为 `(0, 0)`，无章节漫画首页也归零。入口通过 `findSync(readingData.id)` 查历史，更新处强制解包 `history!`，新阅读入口需要先确保历史存在。
+- `logic.index` 变化触发 `_updateHistory`，通过 `HistoryManager.saveReadHistory` 保存。章节漫画的首章首页和末章末页会把进度写为 `(0, 0)`，无章节漫画首页也归零，是否看完过另记在 `finished` 列，旧记录为空，用 `History.isFinished` 判断。入口通过 `findSync(readingData.id)` 查历史，更新处强制解包 `history!`，新阅读入口需要先确保历史存在。
 
 | 场景 | 编号约定 |
 | --- | --- |

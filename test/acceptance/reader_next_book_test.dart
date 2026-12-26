@@ -67,8 +67,9 @@ void main() {
 
   tearDownAll(h.tearDownAll);
 
-  _Data comic(String id, List<int> lengths, {String author = '', String? title}) {
-    final data = _Data(id, lengths, title ?? 'Book $id', author);
+  _Data comic(String id, List<int> lengths,
+      {String author = '', String? title, bool chapters = true}) {
+    final data = _Data(id, lengths, title ?? 'Book $id', author, chapters);
     HistoryManager().addHistory(History(HistoryType(_key.hashCode),
         DateTime.now(), data.title, author, '', 0, 0, id, {}, null));
     return data;
@@ -215,6 +216,55 @@ void main() {
       expect(h.readDb('auto2'), isNull);
     });
 
+    testWidgets('a change of the safe area does not keep it from opening',
+        (tester) async {
+      await h.open(tester, comic('inset', [4]));
+      h.logic().toggleAutoScroll();
+      for (int i = 0; i < 400 && h.logic().autoScrolling; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      tester.view.padding = const FakeViewPadding(bottom: 30);
+      await tester.pump(const Duration(seconds: 4));
+      await h.settle(tester, steps: 12);
+      expect(h.logic().isAtNextBook, isTrue);
+      await h.close(tester);
+    });
+
+    testWidgets('auto scroll waiting for the next chapter keeps the last page',
+        (tester) async {
+      final d = comic('wait', [2, 3]);
+      FakeImage.hold('wait/2/');
+      await h.open(tester, d);
+      await h.scroll(tester, 620);
+      await h.settle(tester);
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      expect(h.position(), (1, 1));
+      h.logic().toggleAutoScroll();
+      await h.settle(tester);
+      await h.close(tester);
+      h.expectDb(d, ep: 1, page: 2, maxPage: 2, readEpisode: {1});
+    });
+
+    testWidgets('and the comic before a short one, too', (tester) async {
+      await h.usePicture(tester, 50, 25);
+      final books = [comic('b1', [4]), comic('b2', [1]), comic('b3', [3])];
+      FakeImage.hold('b3/');
+      await h.open(
+          tester,
+          SeriesReadingData('Series',
+              [for (final book in books) SeriesChapter(book, 1, book.id)]));
+      h.logic().toggleAutoScroll();
+      for (int i = 0; i < 200; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await h.close(tester);
+      h.expectDb(books[0], ep: 1, page: 4, maxPage: 4, readEpisode: {1});
+      h.expectDb(books[1], ep: 1, page: 1, maxPage: 1, readEpisode: {1});
+      expect(h.saved(books[0])!.finished, isTrue);
+      expect(h.saved(books[1])!.finished, isTrue);
+      expect(h.saved(books[2])!.readEpisode, isEmpty);
+    });
+
     testWidgets('a touch after auto scroll keeps the last page',
         (tester) async {
       final d = comic('touch', [4]);
@@ -278,6 +328,47 @@ void main() {
     expect(next == null || next.readEpisode.isEmpty && next.page == 0, isTrue,
         reason: '$next');
   });
+
+  for (final (name, mode, chapters, pages) in [
+    ('one chapter', '1', true, 3),
+    ('no chapters in two-page mode', '5', false, 4),
+  ]) {
+    testWidgets('only a comic whose end was seen is called read: $name',
+        (tester) async {
+      appdata.settings[9] = mode;
+      final id = 'seen$mode';
+      favorite('A', '${id}now');
+      favorite('A', id);
+      final book = comic(id, [pages], chapters: chapters);
+
+      Future<void> expectProgress(String text) async {
+        final now = comic('${id}now', [1]);
+        await h.open(tester, now);
+        await h.flingPage(tester, mode);
+        await h.waitForAsyncIo(tester);
+        expect(find.text('Book $id'), findsOneWidget);
+        expect(find.text(text), findsOneWidget);
+        await h.close(tester);
+      }
+
+      await h.open(tester, book);
+      await h.close(tester);
+      await expectProgress('看到第1页');
+
+      final again = _Data(id, [pages], book.title, '', chapters);
+      await h.open(tester, again);
+      for (int page = 1; page < (mode == '5' ? pages ~/ 2 : pages); page++) {
+        await h.flingPage(tester, mode);
+      }
+      await h.close(tester);
+      await expectProgress('看过');
+
+      // Having looked at its first page again does not take it back
+      await h.open(tester, _Data(id, [pages], book.title, '', chapters));
+      await h.close(tester);
+      await expectProgress('看过');
+    });
+  }
 
   testWidgets('moves out of the chosen folder only', (tester) async {
     appdata.settings[9] = '1';
@@ -356,8 +447,8 @@ void main() {
 }
 
 class _Data extends FakeReadingData {
-  _Data(super.id, super.lengths, String title, this.author)
-      : super(comicTitle: title) {
+  _Data(super.id, super.lengths, String title, this.author, bool chapters)
+      : super(comicTitle: title, chapters: chapters) {
     historyModel = _Model(id, title, author);
   }
 

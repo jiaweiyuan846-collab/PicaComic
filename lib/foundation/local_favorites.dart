@@ -924,7 +924,8 @@ class LocalFavoritesManager {
   /// Moves a comic to another folder, or only removes it from [from] when [to]
   /// already contains it. Nothing changes when this throws.
   void moveComic(String from, String to, String target, FavoriteType type) {
-    if (from == to) return;
+    // SQLite ignores the case, it would be the same table
+    if (_foldName(from) == _foldName(to)) return;
     final source = from.replaceAll('"', '""');
     final destination = to.replaceAll('"', '""');
     // The same place as in [addComic]
