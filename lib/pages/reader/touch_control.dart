@@ -303,19 +303,12 @@ class TapController {
               : flag2 = true;
           break;
         case "3":
+        case "4":
           detail.position.dy > MediaQuery.of(context).size.height * (1 - range)
               ? updatePageWithSetting(true)
               : flag = true;
           detail.position.dy < MediaQuery.of(context).size.height * range
               ? updatePageWithSetting(false)
-              : flag2 = true;
-          break;
-        case "4":
-          detail.position.dy > MediaQuery.of(context).size.height * (1 - range)
-              ? logic.jumpToNextPage()
-              : flag = true;
-          detail.position.dy < MediaQuery.of(context).size.height * range
-              ? logic.jumpToLastPage()
               : flag2 = true;
           break;
       }

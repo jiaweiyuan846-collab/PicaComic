@@ -491,6 +491,10 @@ class ComicReadingPageLogic extends StateController {
     ];
   }
 
+  /// 屏幕上已经显示出来的图片, 用于收藏, 保存和分享
+  List<(ReaderChapter, int)> get shownImages =>
+      visibleImages.where((e) => _isShown(e.$1, e.$2)).toList();
+
   /// 是否停在章节之间的过渡页
   bool get isBetweenChapters {
     if (readingMethod == ReadingMethod.topToBottomContinuously ||
@@ -584,29 +588,8 @@ class ComicReadingPageLogic extends StateController {
     final page = firstImageOf(galleryPageOf(_index.clamp(1, length)), length);
     _resetView(page);
     index = page;
-    if (_isFirstOpen && !_hasRecord) {
-      // 首次打开漫画, 没有需要保留的记录, 不等待图片
-      markRead(order);
-      seen = (order: order, page: page, length: length, isLast: isLastPage);
-      updateHistory();
-    }
-    _isFirstOpen = false;
     update();
   }
-
-  /// 进入阅读器后尚未显示过章节, 也没有选择其它章节
-  bool _isFirstOpen = true;
-
-  /// 漫画已有阅读记录, 合并阅读时为其中任意一部
-  bool get _hasRecord => {
-        for (int i = 1; i <= chapterCount; i++) data.resolve(i).$1
-      }.any((e) {
-        final history = e.history;
-        return history != null &&
-            (history.ep > 0 ||
-                history.page > 0 ||
-                history.readEpisode.isNotEmpty);
-      });
 
   final void Function() updateHistory;
 
@@ -779,7 +762,6 @@ class ComicReadingPageLogic extends StateController {
 
   /// 历史记录在图片显示后才改变, 见[_updateSeen]
   void _openChapter(int target) {
-    _isFirstOpen = false;
     order = target;
     urls = [];
     isLoading = true;

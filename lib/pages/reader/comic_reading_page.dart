@@ -532,13 +532,18 @@ class ComicReadingPage extends StatelessWidget {
   /// The image to share, save or collect.
   ///
   /// Asks when there are several images on the screen, they may belong to
-  /// different chapters. Null if there is none, e.g. at a chapter which could
-  /// not be loaded.
+  /// different chapters. Only images which are shown count. Null if there is
+  /// none, e.g. at a chapter which could not be loaded or while the images are
+  /// still loading.
   Future<(ReaderChapter, int)?> selectImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
-    final items = logic.visibleImages;
+    final items = logic.shownImages;
     if (items.isEmpty) {
-      showToast(message: "屏幕上没有图片".tl);
+      showToast(
+          message: (logic.visibleImages.isEmpty
+                  ? "屏幕上没有图片"
+                  : "图片还没有显示出来")
+              .tl);
       return null;
     }
     if (items.length == 1) return items.first;

@@ -628,6 +628,7 @@
     "自动接续下一章": "自動接續下一章",
     "已读完": "已讀完",
     "屏幕上没有图片": "屏幕上沒有圖片",
+    "图片还没有显示出来": "圖片還沒有顯示出來",
     "下一章加载失败": "下一章載入失敗",
     "上一章加载失败": "上一章載入失敗",
     "章节中没有图片": "章節中沒有圖片"
@@ -1265,6 +1266,7 @@
     "自动接续下一章": "Continue to the next chapter automatically",
     "已读完": "The end",
     "屏幕上没有图片": "There is no image on the screen",
+    "图片还没有显示出来": "The image is not shown yet",
     "下一章加载失败": "Failed to load the next chapter",
     "上一章加载失败": "Failed to load the previous chapter",
     "章节中没有图片": "No images in this chapter"

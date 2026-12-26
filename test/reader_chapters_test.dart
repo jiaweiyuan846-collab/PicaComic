@@ -1694,7 +1694,8 @@ void main() {
         expect(logic().scrollController.position.maxScrollExtent, 0);
         expect(position(), (1, 1));
         expect(logic().isFinished, isFalse);
-        expect(saved(data).readEpisode, {1});
+        // Nothing was shown yet.
+        expect(saved(data).readEpisode, isEmpty);
 
         for (int i = 0; i < 4; i++) {
           await settle(tester);
@@ -1726,7 +1727,7 @@ void main() {
       final data = comic([1, 1], delay: delay);
       await open_(tester, data);
       expect(position(), (1, 1));
-      expect(saved(data).readEpisode, {1});
+      expect(saved(data).readEpisode, isEmpty);
       for (int i = 0; i < 4; i++) {
         await settle(tester);
       }
@@ -1753,9 +1754,11 @@ void main() {
         // reported by the one who loads images in advance
         expect(tester.takeException(), anyOf(isNull, 'broken image'));
         expect(position(), (1, 1));
-        expect(saved(data).readEpisode, {1});
+        // A chapter whose image failed was not seen.
+        final read = failed == 1 ? <int>{} : {1};
+        expect(saved(data).readEpisode, read);
         await close(tester);
-        expect(saved(data).readEpisode, {1});
+        expect(saved(data).readEpisode, read);
 
         await open_(tester, data);
         for (int i = 0; i < 4; i++) {
@@ -1780,7 +1783,7 @@ void main() {
         await scroll(tester, 450);
       }
       expect(find.byType(CircularProgressIndicator), findsWidgets);
-      expect(saved(data).readEpisode, {1});
+      expect(saved(data).readEpisode, isEmpty);
       for (int i = 0; i < 6; i++) {
         await settle(tester);
       }
@@ -1897,8 +1900,9 @@ void main() {
       await open_(tester, series(comics), size: const Size(500, 1300));
       // All placeholders are on the screen.
       expect(logic().scrollController.position.maxScrollExtent, 0);
+      // Nothing was shown yet.
+      expectSaved(comics, [(0, 0, null), (0, 0, null), (0, 0, null)], {});
       final first = [(1, 1, 1), (0, 0, null), (0, 0, null)];
-      expectSaved(comics, first, {0});
       for (int i = 0; i < 4; i++) {
         await settle(tester);
       }
