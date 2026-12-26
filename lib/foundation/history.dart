@@ -137,17 +137,31 @@ base class History extends LinkedListEntry<History> {
   History.fromRow(Row row)
       : type = HistoryType(row["type"]),
         time = DateTime.fromMillisecondsSinceEpoch(row["time"]),
-        title = row["title"],
-        subtitle = row["subtitle"],
-        cover = row["cover"],
+        title = row["title"] ?? "",
+        subtitle = row["subtitle"] ?? "",
+        cover = row["cover"] ?? "",
         ep = row["ep"],
         page = row["page"],
         target = row["target"],
-        readEpisode = Set<int>.from((row["readEpisode"] as String)
-            .split(',')
-            .where((element) => element != "")
-            .map((e) => int.parse(e))),
+        readEpisode = _parseEpisodes(row["readEpisode"]) ?? {},
         maxPage = row["max_page"];
+
+  /// Reads "1,2", and "[1, 2]" of other versions. Null if it is neither.
+  static Set<int>? _parseEpisodes(Object? value) {
+    if (value == null) return {};
+    var text = value.toString().trim();
+    if (text.startsWith('[') && text.endsWith(']')) {
+      text = text.substring(1, text.length - 1);
+    }
+    final res = <int>{};
+    for (final item in text.split(',')) {
+      if (item.trim().isEmpty) continue;
+      final episode = int.tryParse(item.trim());
+      if (episode == null) return null;
+      res.add(episode);
+    }
+    return res;
+  }
 
   static Future<History> findOrCreate(
     HistoryMixin model, {
@@ -193,21 +207,23 @@ class HistoryManager {
     'readEpisode', 'max_page'
   ];
 
+  /// How many entries the last [getAll] could not read.
+  int unreadable = 0;
+
   /// Read a history database from a backup. Throws if it is not usable.
   ///
-  /// The rows are not parsed, a single odd one does not make it unusable.
-  static (List<List<Object?>>, List<ImageFavorite>) readBackup(File file) {
+  /// Also returns how many rows were left out because they are not readable,
+  /// a single odd one does not make the backup unusable.
+  static (List<List<Object?>>, List<ImageFavorite>, int) readBackup(File file) {
     // An empty file is exported when there was no database.
-    if (!file.existsSync() || file.lengthSync() == 0) return ([], []);
+    if (!file.existsSync() || file.lengthSync() == 0) return ([], [], 0);
     var db = sqlite3.open(file.path);
     try {
       if (db.select("PRAGMA quick_check(1);").first.columnAt(0) != "ok") {
         throw const FormatException("Damaged history database");
       }
-      var history = db
-          .select("select * from history order by time DESC;")
-          .map((row) => [for (var name in _columns) row[name]])
-          .toList();
+      var rows = db.select("select * from history order by time DESC;");
+      var history = rows.map(_normalize).whereType<List<Object?>>().toList();
       var hasImages = db
           .select("SELECT 1 FROM sqlite_master WHERE name = 'image_favorites';")
           .isNotEmpty;
@@ -217,10 +233,40 @@ class HistoryManager {
             ImageFavorite(e["id"], e["cover"], e["title"], e["ep"], e["page"],
                 jsonDecode(e["other"]))
       ];
-      return (history, images);
+      return (history, images, rows.length - history.length);
     } finally {
       db.dispose();
     }
+  }
+
+  /// The values that [_insert] needs, or null if the app can not read [row].
+  static List<Object?>? _normalize(Row row) {
+    const texts = ['title', 'subtitle', 'cover'];
+    if (row['target'] is! String ||
+        texts.any((name) => row[name] is! String?) ||
+        ['type', 'ep', 'page'].any((name) => row[name] is! int) ||
+        (row['max_page'] is! int?) ||
+        History._parseEpisodes(row['readEpisode']) == null) {
+      return null;
+    }
+    try {
+      return toRow(History.fromRow(row));
+    } catch (_) {
+      return null; // The time is not valid.
+    }
+  }
+
+  /// Skips what can not be read, so that the other entries stay available.
+  static List<History> _readRows(ResultSet rows) {
+    final res = <History>[];
+    for (final row in rows) {
+      try {
+        res.add(History.fromRow(row));
+      } catch (_) {
+        // counted by [getAll]
+      }
+    }
+    return res;
   }
 
   /// Add what does not exist yet, either everything or nothing.
@@ -401,10 +447,7 @@ class HistoryManager {
       select * from history
       where target == ?;
     """, [target]);
-    if (res.isEmpty) {
-      return null;
-    }
-    return History.fromRow(res.first);
+    return _readRows(res).firstOrNull;
   }
 
   List<History> getAll() {
@@ -412,7 +455,9 @@ class HistoryManager {
       select * from history
       order by time DESC;
     """);
-    return res.map((element) => History.fromRow(element)).toList();
+    var history = _readRows(res);
+    unreadable = res.length - history.length;
+    return history;
   }
 
   void vacuum() {
@@ -430,8 +475,11 @@ class HistoryManager {
     """);
     var data = List<int>.filled(days, 0);
     for (var element in res) {
-      var time = DateTime.fromMillisecondsSinceEpoch(element["time"] as int);
-      data[DateTime.now().difference(time).inDays]++;
+      if (element["time"] is! int) continue;
+      var age = DateTime.now().millisecondsSinceEpoch - (element["time"] as int);
+      var day = age ~/ Duration.millisecondsPerDay;
+      // The clock of another device can be ahead.
+      if (day >= 0 && day < days) data[day]++;
     }
     return data.reversed.toList();
   }
@@ -443,7 +491,7 @@ class HistoryManager {
       order by time DESC
       limit 20;
     """);
-    return res.map((element) => History.fromRow(element)).toList();
+    return _readRows(res);
   }
 
   /// 获取历史记录的数量

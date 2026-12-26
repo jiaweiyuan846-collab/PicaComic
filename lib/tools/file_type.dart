@@ -13,6 +13,11 @@ FileType detectFileType(List<int> data) {
   var mime = lookupMimeType('no-file', headerBytes: data);
   if (mime == null && data.length > 12) {
     // not known to the package
+    if (data[0] == 0x42 &&
+        data[1] == 0x4d &&
+        data.getRange(6, 10).every((e) => e == 0)) {
+      return const FileType('.bmp', 'image/bmp');
+    }
     var brand = String.fromCharCodes(data, 4, 12);
     if (brand == 'ftypavif' || brand == 'ftypavis') {
       return const FileType('.avif', 'image/avif');

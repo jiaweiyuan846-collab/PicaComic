@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -18,8 +19,8 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
+import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/zip_check.dart';
-import 'package:sqlite3/sqlite3.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 import '../foundation/app.dart';
@@ -230,6 +231,28 @@ Future<void> eraseCache() async {
 /// The verified copy is complete.
 class OriginalsLostException implements Exception {}
 
+/// Copying failed, and some of the new [files] may be used by something else.
+class CopyLeftovers implements Exception {
+  final String reason;
+  final List<String> files;
+
+  const CopyLeftovers(this.reason, this.files);
+
+  @override
+  String toString() => reason;
+}
+
+/// Returns false if [from] does not exist. Never replaces anything.
+bool moveItem(String from, String to) {
+  final type = FileSystemEntity.typeSync(from, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return false;
+  if (_exists(File(to))) throw FileSystemException('目标已有同名文件或目录', to);
+  type == FileSystemEntityType.directory
+      ? Directory(from).renameSync(to)
+      : File(from).renameSync(to);
+  return true;
+}
+
 bool _exists(FileSystemEntity entity) =>
     FileSystemEntity.typeSync(entity.path, followLinks: false) !=
     FileSystemEntityType.notFound;
@@ -259,6 +282,24 @@ bool _sameContent(File a, File b) {
   }
 }
 
+Digest _digest(File file) {
+  late final Digest result;
+  final sink = sha256.startChunkedConversion(
+      ChunkedConversionSink.withCallback((digests) => result = digests.single));
+  final input = file.openSync();
+  try {
+    while (true) {
+      final data = input.readSync(1 << 20);
+      if (data.isEmpty) break;
+      sink.add(data);
+    }
+  } finally {
+    input.closeSync();
+  }
+  sink.close();
+  return result;
+}
+
 Future<bool> sameContent(File a, File b) =>
     Isolate.run(() => _sameContent(a, b));
 
@@ -267,20 +308,46 @@ Future<bool> sameContent(File a, File b) =>
 class DirectoryCopy {
   final _entries = <(FileSystemEntity, FileSystemEntity)>[];
 
-  /// Undo the copy. A copy that differs from its original is kept.
-  Future<void> discard() => Isolate.run(() => _discard(false));
+  /// What was written for originals that the app may change at any time, by
+  /// their path.
+  final _written = <String, Digest>{};
 
-  void _discard(bool unfinished) {
+  /// Undo the copy. Files that are neither like their originals nor like what
+  /// was written may have been changed by something else. They are kept and
+  /// returned.
+  Future<List<String>> discard() => Isolate.run(() => _discard());
+
+  List<String> _discard() {
+    final kept = <String>[];
     for (final (original, copy) in _entries.reversed) {
+      if (!_exists(copy)) continue;
       try {
         if (copy is! File ||
-            unfinished ||
-            _sameContent(original as File, copy)) {
-          copy.deleteSync();
+            _sameContent(original as File, copy) ||
+            _written[original.path] == _digest(copy)) {
+          copy.deleteSync(); // Fails for directories that are not empty.
+        } else {
+          kept.add(copy.path);
         }
       } catch (_) {
-        // Something else is using the file or was added to the directory.
+        if (copy is File) kept.add(copy.path);
       }
+    }
+    return kept;
+  }
+
+  /// Move everything from [temp] to [to] without replacing anything there.
+  void _commit(Directory temp, Directory to) {
+    for (int i = 0; i < _entries.length; i++) {
+      final (original, copy) = _entries[i];
+      final path = '${to.path}/${copy.path.substring(temp.path.length + 1)}';
+      if (original.parent.path == _entries.first.$1.parent.path) {
+        if (!moveItem(copy.path, path)) {
+          throw FileSystemException('副本在转移时消失了', copy.path);
+        }
+      }
+      // The content of a directory follows it, and was moved together with it.
+      _entries[i] = (original, copy is File ? File(path) : Directory(path));
     }
   }
 
@@ -370,7 +437,13 @@ bool overlapsAppData(String path) {
           _containsDirectory(dir, path));
 }
 
-Future<DirectoryCopy> copyDirectory(Directory source, Directory destination) {
+/// [indexes] are files in the top directory that the app may change meanwhile.
+///
+/// [onCopied] is called in the isolate when everything is in the temporary
+/// directory, before it is compared.
+Future<DirectoryCopy> copyDirectory(Directory source, Directory destination,
+    {Set<String> indexes = const {},
+    @visibleForTesting void Function(Directory temp)? onCopied}) {
   return Isolate.run(() {
     final from = Directory(source.resolveSymbolicLinksSync());
     final to = Directory(destination.resolveSymbolicLinksSync());
@@ -378,39 +451,65 @@ Future<DirectoryCopy> copyDirectory(Directory source, Directory destination) {
         _containsDirectory(to.path, from.path)) {
       throw const FileSystemException('下载目录不能相同或互相包含');
     }
+    for (final item in from.listSync(followLinks: false)) {
+      if (_exists(File('${to.path}/${item.name}'))) {
+        throw FileSystemException('目标已有同名文件或目录', '${to.path}/${item.name}');
+      }
+    }
     final copy = DirectoryCopy();
+    // Only this copy uses it, so nothing else is mixed with unfinished files.
+    final temp = to.createTempSync('.pica-move-');
     void walk(Directory dir, Directory dest) {
       for (final item in dir.listSync(followLinks: false)) {
         final next = '${dest.path}/${item.name}';
-        if (FileSystemEntity.typeSync(next, followLinks: false) !=
-            FileSystemEntityType.notFound) {
-          throw FileSystemException('目标已有同名文件或目录', next);
-        }
         if (item is Directory) {
           final child = Directory(next)..createSync();
           copy._entries.add((item, child));
           walk(item, child);
         } else if (item is File) {
-          final file = File(next)..createSync(exclusive: true);
-          copy._entries.add((item, file));
-          item.copySync(next);
+          try {
+            item.copySync(next);
+          } catch (_) {
+            // Not finished, some systems leave a part of the file.
+            if (_exists(File(next))) File(next).deleteSync();
+            rethrow;
+          }
+          copy._entries.add((item, File(next)));
+          if (dir == from && indexes.contains(item.name)) {
+            copy._written[item.path] = _digest(File(next));
+          }
         } else {
           throw FileSystemException('不能转移链接', item.path);
         }
       }
     }
 
+    void removeTemp() {
+      try {
+        temp.deleteSync();
+      } catch (_) {
+        // There is something in it that is kept.
+      }
+    }
+
     try {
-      walk(from, to);
+      walk(from, temp);
+      onCopied?.call(temp);
       for (final (original, target) in copy._entries) {
         if (original is File && !_sameContent(original, target as File)) {
           throw FileSystemException('复制校验失败', original.path);
         }
       }
+      copy._commit(temp, to);
+      removeTemp();
       return copy;
-    } catch (_) {
-      copy._discard(true);
-      rethrow;
+    } catch (e) {
+      final kept = copy._discard();
+      removeTemp();
+      if (kept.isEmpty) rethrow;
+      throw CopyLeftovers(
+          e is FileSystemException ? e.osError?.message ?? e.message : '$e',
+          kept);
     }
   });
 }
@@ -548,11 +647,16 @@ Future<bool> runExportData(bool includeDownload) async {
   return true;
 }
 
+/// Why the last [importData] failed, or what it had to leave out.
+String? importMessage;
+
 /// Import a file that the user picks, or [filePath].
 ///
 /// Without [filePath] everything including the downloads is replaced.
 /// [restore] applies the settings even if they are not newer.
 Future<bool> importData([String? filePath, bool restore = false]) async {
+  importMessage = null;
+  final notices = <String>{};
   final manual = filePath == null;
   if (filePath == null) {
     if (App.isMobile) {
@@ -574,13 +678,21 @@ Future<bool> importData([String? filePath, bool restore = false]) async {
   final file = filePath;
   try {
     if (manual) {
-      await Webdav.exclusive(() => importBackup(file, manual: true));
+      await Webdav.exclusive(
+          () => importBackup(file, manual: true, onNotice: notices.add));
     } else {
-      await importBackup(file, restore: restore);
+      await importBackup(file, restore: restore, onNotice: notices.add);
     }
+    if (notices.isNotEmpty) importMessage = notices.join("\n");
     return true;
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
+    importMessage = switch (e) {
+      UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
+      FormatException() => "文件已损坏, 当前的数据未改动".tl,
+      StateError() => e.message,
+      _ => null,
+    };
     return false;
   }
 }
@@ -595,10 +707,13 @@ Future<bool> importData([String? filePath, bool restore = false]) async {
 /// * [restore]: apply the settings even if they are not newer.
 /// * [keepSettings]: only merge favorites, history and tags.
 /// * [manual]: replace all settings and, if there are any, the downloads.
+///   Throws an [UnusableLibrary] if those are not complete.
+/// * [onNotice]: gets what the user should know about a successful import.
 Future<Map<String, dynamic>> importBackup(String file,
     {bool restore = false,
     bool keepSettings = false,
-    bool manual = false}) async {
+    bool manual = false,
+    void Function(String)? onNotice}) async {
   final path = App.dataPath;
   // Only used here. The library is never allowed inside the data directory.
   final parent = Directory('$path/import_staging');
@@ -610,6 +725,7 @@ Future<Map<String, dynamic>> importBackup(String file,
   final staging = parent.createTempSync().path;
   final settings = List.of(appdata.settings);
   Future<void> Function(bool success)? finishLibrary;
+  void Function()? undoCookies;
   try {
     // Read everything before changing anything.
     final Map<String, dynamic> json;
@@ -618,6 +734,8 @@ Future<Map<String, dynamic>> importBackup(String file,
     final List<ImageFavorite> images;
     final List<FavoriteItemWithFolderInfo> favorites;
     var library = Directory('$staging/download');
+    final cookies = File('$staging/cookies.db');
+    var unreadable = 0;
     try {
       await Isolate.run(() => extractZip(file, staging));
       for (final item in Directory(staging).listSync()) {
@@ -632,24 +750,23 @@ Future<Map<String, dynamic>> importBackup(String file,
       List<String>.from(json["firstUse"]);
       version = int.parse(
           List<String>.from(json["settings"]).elementAtOrNull(46) ?? "1");
-      final (rows, favoriteImages) =
+      final (rows, favoriteImages, skipped) =
           HistoryManager.readBackup(File('$staging/history.db'));
-      history = [
-        ...rows,
-        for (final h in json.remove("history") as List? ?? [])
-          HistoryManager.toRow(History.fromMap(h)),
-      ];
+      unreadable = skipped;
+      history = rows;
+      for (final h in json.remove("history") as List? ?? []) {
+        try {
+          history.add(HistoryManager.toRow(History.fromMap(h)));
+        } catch (_) {
+          unreadable++;
+        }
+      }
       images = favoriteImages;
       final old = File('$staging/localFavorite');
       favorites = LocalFavoritesManager.readBackup(
           old.existsSync() ? old : File('$staging/local_favorite.db'));
-      if (manual && File('${library.path}/download.db').existsSync()) {
-        final db = sqlite3.open('${library.path}/download.db');
-        try {
-          db.select('SELECT id, json, directory FROM download');
-        } finally {
-          db.dispose();
-        }
+      if (cookies.existsSync() && cookies.lengthSync() > 0) {
+        CookieJarSql.check(cookies);
       }
     } on FormatException {
       rethrow;
@@ -657,24 +774,28 @@ Future<Map<String, dynamic>> importBackup(String file,
       throw FormatException('Damaged backup: $e');
     }
 
+    var useLibrary = manual && library.existsSync();
+    if (useLibrary && !await DownloadManager.checkLibrary(library)) {
+      useLibrary = false;
+      onNotice?.call("备份中没有已下载的漫画, 已保留当前的下载内容".tl);
+    }
+    if (unreadable > 0) {
+      Log.warning("importData", "Skipped $unreadable history entries");
+      onNotice?.call("${"无法识别的历史记录已跳过".tl}: $unreadable");
+    }
+
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
     HistoryManager().mergeBackup(history, images);
     LocalFavoritesManager().mergeBackup(favorites);
-    if (manual && library.existsSync()) {
+    if (useLibrary) {
       finishLibrary = await DownloadManager().replaceLibrary(library);
     }
     final sourcesChanged = _importSources(
         Directory('$staging/comic_source'), staging, useSettings);
-    final cookies = File('$staging/cookies.db');
     if (useSettings && cookies.existsSync() && cookies.lengthSync() > 0) {
-      SingleInstanceCookieJar.instance?.dispose();
-      try {
-        cookies.copySync('$path/cookies.db');
-      } finally {
-        SingleInstanceCookieJar.instance?.init();
-      }
+      undoCookies = _replaceCookies(cookies, staging);
     }
     if (!manual && (json["settings"] as List).length > 45) {
       // Another device may use a different address, or have sync turned off.
@@ -699,6 +820,11 @@ Future<Map<String, dynamic>> importBackup(String file,
   } catch (_) {
     // Including the version, so that this backup is tried again.
     appdata.settings = settings;
+    try {
+      undoCookies?.call();
+    } catch (e) {
+      Log.error("importData", "Could not restore the cookies (${e.runtimeType})");
+    }
     final sources = Directory('$staging/old_sources');
     if (sources.existsSync()) {
       final current = Directory('$path/comic_source');
@@ -710,6 +836,38 @@ Future<Map<String, dynamic>> importBackup(String file,
     await finishLibrary?.call(false);
     await Directory(staging).deleteIgnoreError(recursive: true);
   }
+}
+
+/// Replace the cookies with a checked database. The returned function puts the
+/// previous ones back, which are in [staging] until then.
+void Function() _replaceCookies(File checked, String staging) {
+  final live = File('${App.dataPath}/cookies.db');
+  final previous = File('$staging/previous_cookies.db');
+  final existed = live.existsSync();
+  final jar = SingleInstanceCookieJar.instance;
+  var replaced = false;
+  void undo() {
+    jar?.dispose();
+    try {
+      if (replaced) {
+        existed ? previous.renameSync(live.path) : live.deleteSync();
+      }
+    } finally {
+      jar?.init();
+    }
+  }
+
+  jar?.dispose();
+  try {
+    if (existed) live.copySync(previous.path);
+    checked.renameSync(live.path); // There is always a complete database.
+    replaced = true;
+    jar?.init();
+  } catch (_) {
+    undo();
+    rethrow;
+  }
+  return undo;
 }
 
 /// Replace the comic sources, or only add missing ones.

@@ -43,9 +43,18 @@ Directory createLibrary() {
 }
 
 /// After the download manager was disposed.
-void deleteLibraries() {
+Future<void> deleteLibraries() async {
   for (final library in _libraries) {
-    library.deleteSync(recursive: true);
+    for (int i = 0; library.existsSync(); i++) {
+      try {
+        library.deleteSync(recursive: true);
+      } on FileSystemException {
+        // The download queue is saved a second after the start, and that may
+        // be going on right now.
+        if (i == 20) rethrow;
+        await Future.delayed(const Duration(milliseconds: 50));
+      }
+    }
   }
   _libraries.clear();
 }
@@ -90,6 +99,9 @@ class FakeWebdav {
   /// offline, denied, put, short, move, conflict, verify, delete, get or
   /// corrupt
   String failure = '';
+
+  /// Servers do not have to tell these.
+  bool sizes = true, tags = true;
   late HttpServer _server;
 
   String get url => 'http://127.0.0.1:${_server.port}';
@@ -111,8 +123,10 @@ class FakeWebdav {
   String _prop(String name) => '<d:response><d:href>$name</d:href>'
       '<d:propstat><d:prop><d:resourcetype>'
       '${name == '/' || directories.contains(name) ? '<d:collection/>' : ''}'
-      '</d:resourcetype><d:getetag>${_tag(name)}</d:getetag>'
-      '<d:getcontentlength>${files[name]?.length ?? 0}</d:getcontentlength>'
+      '</d:resourcetype>'
+      '${tags ? '<d:getetag>${_tag(name)}</d:getetag>' : ''}'
+      '${sizes ? '<d:getcontentlength>${files[name]?.length ?? 0}'
+          '</d:getcontentlength>' : ''}'
       '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>';
 
   Future<void> _handle(HttpRequest request) async {

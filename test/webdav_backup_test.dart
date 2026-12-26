@@ -7,6 +7,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:webdav_client/webdav_client.dart' as dav;
 
 import 'fake_webdav.dart';
@@ -47,7 +48,8 @@ void main() {
   }
 
   /// The names of the backups that were imported.
-  Future<List<String>> download({bool restore = false}) async {
+  Future<List<String>> download(
+      {bool restore = false, bool older = false}) async {
     final imported = <String>[];
     result = await backups.pull((path) async {
       if (!listEquals(File(path).readAsBytesSync(), zip)) {
@@ -55,7 +57,7 @@ void main() {
       }
       imported.add(server.requests.last);
       return {};
-    }, restore: restore, local: '${root.path}/download');
+    }, restore: restore, older: older, local: '${root.path}/download');
     return imported;
   }
 
@@ -128,6 +130,40 @@ void main() {
       await backups.publish(now, export);
       expect(server.files[last], [2]);
     });
+
+    for (final tags in [true, false]) {
+      group('without the size of files${tags ? '' : ' or tags'}', () {
+        setUp(() {
+          server.sizes = false;
+          server.tags = tags;
+        });
+
+        test('a complete backup is uploaded', () async {
+          expect(await backups.publish(now, export), (now + 1, true));
+          expect(server.files, {old: zip, next: zip});
+          expect(await download(), ['GET $old']);
+          expect((await backups.publish(now, export)).$2, isFalse);
+        });
+
+        test('an incomplete one does not get its name', () async {
+          server.failure = 'short';
+          await expectLater(
+              backups.publish(now, export), throwsFormatException);
+          expect(server.files.containsKey(next), isFalse);
+          expect(server.requests.where((r) => r.startsWith('MOVE')), isEmpty);
+          expect(server.files[old], zip);
+        });
+
+        test('damaged ones are skipped, others merged once', () async {
+          server.files[next] = zip.sublist(0, 9);
+          server.files['/1700000002.picadata'] = [];
+          expect(await download(), ['GET $old']);
+          expect(result, PullResult.ok);
+          expect(backups.usedOlder, isTrue);
+          expect(await download(), isEmpty);
+        });
+      });
+    }
 
     test('content that the server damaged does not replace anything', () async {
       server.files.clear();
@@ -212,8 +248,52 @@ void main() {
       server.files['/1600000000.picadata'] = zip;
       server.files['/${now - 60}.picadata'] = zip;
       expect(await download(), ['GET $old', 'GET /${now - 60}.picadata']);
+      expect(backups.newlyDeferred, 1);
       expect(await download(), isEmpty);
+      expect(backups.newlyDeferred, 0);
       expect(server.files, hasLength(3));
+      // Nothing says that its data was merged.
+      expect(state.deferred.keys, ['1600000000.picadata']);
+      expect(state.seen.keys, isNot(contains('1600000000.picadata')));
+      final saved = SyncState(state.file)..select('test');
+      expect(saved.deferred, state.deferred);
+      expect(await download(older: true), ['GET /1600000000.picadata']);
+      expect(state.deferred, isEmpty);
+      expect(state.seen.keys, contains('1600000000.picadata'));
+      expect(await download(older: true), isEmpty);
+    });
+
+    test('an older backup that can not be merged stays deferred', () async {
+      server.files['/1600000000.picadata'] = [1];
+      expect(await download(), ['GET $old']);
+      expect(await download(older: true), isEmpty);
+      expect(state.deferred.keys, ['1600000000.picadata']);
+      // The only one that is left is used.
+      server.files
+        ..remove(old)
+        ..['/1600000000.picadata'] = zip;
+      expect(await download(), ['GET /1600000000.picadata']);
+      expect(state.deferred, isEmpty);
+    });
+
+    test('a newer backup can contain an older one', () async {
+      server.files['/1600000000.picadata'] = zip;
+      await download();
+      final merged = Map.of(state.deferred);
+      server.files[next] = zip;
+      await backups.pull((_) async => {'merged': merged},
+          local: '${root.path}/download');
+      expect(state.deferred, isEmpty);
+      expect(state.seen.keys, contains('1600000000.picadata'));
+    });
+
+    test('a state without deferred backups can be read', () {
+      state.file.writeAsStringSync('{"location":"","seen":{"a":"b"},'
+          '"own":{},"parts":[],"pending":true}');
+      final read = SyncState(state.file);
+      expect(read.seen, {'a': 'b'});
+      expect(read.deferred, isEmpty);
+      expect(read.pending, isTrue);
     });
   });
 
@@ -268,6 +348,33 @@ void main() {
       // Unless the user chooses to upload.
       expect(await Webdav.uploadData(server.config), isTrue);
       expect(server.files.keys, containsAll([old, next]));
+    });
+
+    test('older backups do not cause more and more uploads', () async {
+      server.files['/1600000000.picadata'] = zip;
+      expect(await Webdav.uploadData(), isTrue);
+      expect(syncProblem, contains('较早的备份未合并'));
+      await Future.delayed(const Duration(milliseconds: 300));
+      expect(imported, ['GET $old']);
+      expect(server.requests.where((r) => r.startsWith('PUT')), hasLength(1));
+      expect(Webdav.state.deferred, hasLength(1));
+    });
+
+    testWidgets('older backups are shown and can be merged', (tester) async {
+      server.files['/1600000000.picadata'] = zip;
+      await tester.runAsync(Webdav.downloadData);
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          home: const Scaffold(body: OlderBackups())));
+      expect(find.text('未合并的较早备份: 1'), findsOneWidget);
+      expect(find.text('合并'), findsOneWidget);
+      await tester.runAsync(Webdav.mergeOlder);
+      expect(imported, ['GET $old', 'GET /1600000000.picadata']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          home: const Scaffold(body: OlderBackups())));
+      expect(find.byType(ListTile), findsNothing);
     });
 
     test('changes at the same time are uploaded once more, not each', () async {

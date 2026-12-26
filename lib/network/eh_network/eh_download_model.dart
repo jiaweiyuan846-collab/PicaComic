@@ -8,7 +8,9 @@ import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/file_downloader.dart';
 import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/tools/file_type.dart';
 import 'package:pica_comic/tools/image_check.dart';
+import 'package:pica_comic/tools/page_files.dart';
 import 'package:pica_comic/tools/zip_check.dart';
 import 'dart:io';
 import '../../tools/io_tools.dart';
@@ -176,6 +178,13 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       await onStart();
       _stop = false;
+      // Paused while the pages were unpacked, wait for that to end.
+      final unpacked = await _downloader?.unpacking ?? false;
+      if (_stop) return;
+      if (unpacked) {
+        finish();
+        return;
+      }
       try{
         await downloadCover();
         if(gallery.auth?["archiveDownload"] == null){
@@ -238,6 +247,7 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _stop = true;
       _downloader?.stop();
+      await _downloader?.unpacking;
       var directory = Directory(path);
       if(await directory.exists()) {
         await directory.delete(recursive: true);
@@ -266,10 +276,21 @@ class EhDownloadingItem extends DownloadingItem{
 
 /// Turn temp.zip into numbered pages. It is only deleted when it is damaged,
 /// so that it gets downloaded again, or when all pages are there.
-Future<void> _unpackArchive(String savePath) =>
-    Isolate.run(() => _unpack(savePath));
+Future<void> _unpackArchive(String savePath) async {
+  final pages = await Isolate.run(() => _extractPages(savePath));
+  for (final (path, whole) in pages) {
+    // Only works here, not in another isolate.
+    if (whole || await canDecode(await File(path).readAsBytes())) continue;
+    await File("$savePath/temp.zip").delete();
+    throw FormatException('Damaged page in the archive: ${File(path).name}');
+  }
+  final paths = [for (final (path, _) in pages) path];
+  await Isolate.run(() => _savePages(savePath, paths));
+}
 
-void _unpack(String savePath) {
+/// The images in the archive in their order. The structure of some does not
+/// tell whether they are complete.
+List<(String, bool)> _extractPages(String savePath) {
   final zip = File("$savePath/temp.zip");
   // Not directly, a page may have the same name as an original file.
   final extracted = Directory("$savePath/.archive");
@@ -280,21 +301,42 @@ void _unpack(String savePath) {
     zip.deleteSync();
     rethrow;
   }
-  final files = extracted
-      .listSync(recursive: true)
-      .whereType<File>()
-      .where((file) => isWholeImage(file.readAsBytesSync()) != null)
-      .toList();
-  if (files.isEmpty) {
+  final pages = <(String, bool)>[];
+  for (final file in extracted.listSync(recursive: true).whereType<File>()) {
+    final whole = isWholeImage(file.readAsBytesSync());
+    if (whole == false) {
+      zip.deleteSync();
+      throw FormatException('Damaged page in the archive: ${file.name}');
+    }
+    // Other files, like a text about the gallery, are not needed.
+    if (whole == null && !isImageName(file.name)) continue;
+    pages.add((file.path, whole ?? false));
+  }
+  if (pages.isEmpty) {
     zip.deleteSync();
     throw const FormatException('No images in the archive');
   }
-  files.sort((a, b) => a.path.compareTo(b.path));
-  for (int i = 0; i < files.length; i++) {
-    files[i].renameSync("$savePath/$i.${files[i].path.split(".").last}");
+  return pages..sort((a, b) => a.$1.compareTo(b.$1));
+}
+
+void _savePages(String savePath, List<String> pages) {
+  final old = Directory(savePath).listSync().whereType<File>().toList();
+  for (int i = 0; i < pages.length; i++) {
+    final page = File(pages[i]);
+    var ext = detectFileType(page.readAsBytesSync()).ext;
+    if (ext == ".") ext = ".${page.name.split(".").last}";
+    final name = "$i$ext";
+    page.renameSync("$savePath/$name");
+    // The same page of an earlier attempt can have another type.
+    for (final file in old) {
+      if (pageNumber(file.name) == i &&
+          file.name.toLowerCase() != name.toLowerCase()) {
+        file.deleteSync();
+      }
+    }
   }
-  extracted.deleteSync(recursive: true);
-  zip.deleteSync();
+  Directory("$savePath/.archive").deleteSync(recursive: true);
+  File("$savePath/temp.zip").deleteSync();
 }
 
 class _IsolateDownloader{
@@ -315,7 +357,23 @@ class _IsolateDownloader{
 
   Isolate? isolate;
 
+  bool _stopped = false;
+
+  /// Whether all pages were saved. It never fails.
+  Future<bool>? unpacking;
+
+  Future<bool> _unpack() async {
+    try {
+      await _unpackArchive(savePath);
+      return true;
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "Download", "$e\n$s");
+      return false;
+    }
+  }
+
   void stop(){
+    _stopped = true;
     sendPort.send("stop");
     isolate = null;
     port.close();
@@ -330,7 +388,7 @@ class _IsolateDownloader{
     isolate = await Isolate.spawn<_DownloadData>(run, _DownloadData(
         port.sendPort, url, savePath, await getProxy()));
     var total = 0;
-    port.listen((message) {
+    port.listen((message) async {
       if(message is SendPort){
         sendPort = message;
       } else if(message is DownloadingStatus){
@@ -339,7 +397,13 @@ class _IsolateDownloader{
       } else if(message == "finish"){
         isolate?.kill(priority: Isolate.immediate);
         isolate = null;
-        updateInfo(total+1, total+1, 0);
+        final unpacked = await (unpacking = _unpack());
+        if (_stopped) return;
+        if (unpacked) {
+          updateInfo(total+1, total+1, 0);
+        } else {
+          onError();
+        }
       } else if(message is _DownloadException){
         isolate?.kill(priority: Isolate.immediate);
         isolate = null;
@@ -375,7 +439,6 @@ class _IsolateDownloader{
         await for (var status in task!.start()) {
           sendPort.send(status);
         }
-        await _unpackArchive(savePath);
         sendPort.send("finish");
       }
       catch(e, s){

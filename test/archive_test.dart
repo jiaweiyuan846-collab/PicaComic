@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
+import 'package:pica_comic/tools/page_files.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
 import 'fake_webdav.dart';
@@ -21,18 +22,23 @@ void main() {
       '$name.png': [...png, i],
   };
 
-  setUpAll(() async {
-    root = await initTestApp();
-    HttpOverrides.global = null;
-    if (zipMissing != null) return;
-    final zip = ZipFile.open('${root.path}/archive.zip');
-    images.forEach((name, data) {
+  Uint8List pack(Map<String, List<int>> files) {
+    final file = File('${root.path}/archive.zip');
+    if (file.existsSync()) file.deleteSync();
+    final zip = ZipFile.open(file.path);
+    files.forEach((name, data) {
       zip.addFileFromBytes(name, Uint8List.fromList(data));
     });
     zip.close();
-    archive = File('${root.path}/archive.zip').readAsBytesSync();
+    return file.readAsBytesSync();
+  }
+
+  setUpAll(() async {
+    root = await initTestApp();
+    HttpOverrides.global = null;
   });
   setUp(() async {
+    if (zipMissing == null) archive = pack(images);
     appdata.settings[8] = '';
     appdata.settings[22] = createLibrary().path;
     await manager.init();
@@ -55,7 +61,7 @@ void main() {
     await server.close(force: true);
     manager.downloading.clear();
     manager.dispose();
-    deleteLibraries();
+    await deleteLibraries();
   });
 
   /// Whether the download finished, and the content of its files.
@@ -125,6 +131,43 @@ void main() {
       final (finished, files) = await download();
       expect(finished, isTrue);
       expect(files, hasLength(6));
+    });
+
+    for (final (name, data) in [
+      ('cut off', png.sublist(0, 12)),
+      ('of an unknown format', [0xff, 0x0a, 1, 2, 3]),
+    ]) {
+      test('a page that is $name does not complete the download', () async {
+        // The zip itself is fine.
+        archive = pack({...images, '2.png': data});
+        final (finished, files) = await download();
+        expect(finished, isFalse);
+        // It would fail again, so it is not used anymore.
+        expect(files.keys, isNot(contains('temp.zip')));
+        expect(files.keys.where((name) => name.endsWith('.png')), isEmpty);
+        manager.downloading.clear();
+        archive = pack(images);
+        expect((await download()).$1, isTrue);
+      });
+    }
+
+    test('other files are neither pages nor a problem', () async {
+      archive = pack({...images, 'info.txt': 'about it'.codeUnits});
+      final folder = Directory('${manager.path}/book')..createSync();
+      final note = File('${folder.path}/note.txt')..writeAsStringSync('mine');
+      // Page 1 of an earlier attempt.
+      File('${folder.path}/1.jpg').writeAsBytesSync(png);
+      final (finished, files) = await download();
+      expect(finished, isTrue);
+      expect(note.readAsStringSync(), 'mine');
+      expect(
+          files.keys,
+          unorderedEquals([
+            'cover.jpg',
+            'note.txt',
+            for (int i = 0; i < 5; i++) '$i.png',
+          ]));
+      expect(pageFiles(folder), hasLength(5));
     });
 
     test('an archive that is cut off does not complete the download', () async {

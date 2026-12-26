@@ -9,6 +9,12 @@ import 'package:pica_comic/tools/io_tools.dart';
 
 import 'fake_webdav.dart';
 
+/// Runs in another isolate, so it must not use anything of a test.
+void Function(Directory) _write(String name, String data, [String? path]) =>
+    (temp) => File('${path ?? temp.path}/$name')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(data);
+
 void main() {
   late Directory root, source, target;
   final manager = DownloadManager();
@@ -20,9 +26,9 @@ void main() {
     appdata.settings[22] = source.path;
     await manager.init();
   });
-  tearDown(() {
+  tearDown(() async {
     manager.dispose();
-    deleteLibraries();
+    await deleteLibraries();
   });
   tearDownAll(() => root.deleteSync(recursive: true));
 
@@ -243,6 +249,100 @@ void main() {
     expectUnchanged(original);
     expect(manager.seriesNames['book'], 'series');
     expect(target.listSync(), isEmpty);
+  });
+
+  group('a target that is used during the copy', () {
+    setUp(() {
+      // Nothing opens the database of these.
+      source = createLibrary();
+      target = createLibrary();
+      for (final name in ['a', 'b', 'c']) {
+        page(source, '$name/0.png');
+      }
+    });
+
+    void expectOriginals() {
+      for (final name in ['a', 'b', 'c']) {
+        expect(File('${source.path}/$name/0.png').readAsStringSync(),
+            'original');
+      }
+    }
+
+    test('never loses a file that was changed there', () async {
+      await expectLater(
+          copyDirectory(source, target,
+              onCopied: _write('b/0.png', 'changed!')),
+          throwsA(isA<CopyLeftovers>()
+              .having((e) => e.files, 'files', hasLength(1))));
+      // Everything else that was copied is removed.
+      final file = target.listSync(recursive: true).whereType<File>().single;
+      expect(file.readAsStringSync(), 'changed!');
+      expectOriginals();
+    });
+
+    test('only gets rid of an index that nothing else changed', () async {
+      final index = page(source, 'index');
+      Future<void> copy(void Function(Directory) change) => expectLater(
+          copyDirectory(source, target, indexes: {'index'}, onCopied: change),
+          throwsA(anything));
+      // The app changed its own file during the copy.
+      await copy(_write('index', 'newer', source.path));
+      expect(index.readAsStringSync(), 'newer');
+      expect(target.listSync(), isEmpty);
+      // Something else changed the copy.
+      await copy(_write('index', 'other'));
+      final file = target.listSync(recursive: true).whereType<File>().single;
+      expect(file.readAsStringSync(), 'other');
+      expectOriginals();
+    });
+
+    test('is not overwritten', () async {
+      await expectLater(
+          copyDirectory(source, target,
+              onCopied: _write('c/0.png', 'other', target.path)),
+          throwsA(isA<FileSystemException>()));
+      expect(File('${target.path}/c/0.png').readAsStringSync(), 'other');
+      expect(target.listSync(), hasLength(1));
+      expectOriginals();
+    });
+  });
+
+  test('undoing a copy keeps and returns what was changed', () async {
+    source = createLibrary();
+    target = createLibrary();
+    page(source, 'a/0.png');
+    page(source, 'b/0.png');
+    final copy = await copyDirectory(source, target);
+    expect(target.listSync(), hasLength(2));
+    final changed = page(target, 'b/0.png', 'changed!');
+    final added = page(target, 'b/new.png', 'new');
+    final kept = await copy.discard();
+    expect(kept.single.replaceAll('\\', '/'), endsWith('/b/0.png'));
+    expect(changed.readAsStringSync(), 'changed!');
+    expect(added.readAsStringSync(), 'new');
+    expect(Directory('${target.path}/a').existsSync(), isFalse);
+    expect(File('${source.path}/b/0.png').readAsStringSync(), 'original');
+  });
+
+  test('the user is told about files that were kept', () async {
+    final original = page(source, 'a/0.png');
+    File('${source.path}/c.bin').writeAsBytesSync(Uint8List(32 << 20));
+    final moving = manager.updatePath(target.path);
+    // First in a temporary directory, on a busy computer maybe already moved.
+    for (var changed = false; !changed;) {
+      await Future.delayed(const Duration(milliseconds: 1));
+      for (final dir in [target, ...target.listSync().whereType<Directory>()]) {
+        final copy = File('${dir.path}/a/0.png');
+        if (changed || !copy.existsSync()) continue;
+        if (!File('${dir.path}/c.bin').existsSync()) continue;
+        copy.writeAsStringSync('changed!');
+        changed = true;
+      }
+    }
+    expect(await moving, contains('无法确认的文件'));
+    expectUnchanged(original);
+    final file = target.listSync(recursive: true).whereType<File>().single;
+    expect(file.readAsStringSync(), 'changed!');
   });
 
   test('a transfer saves the path and opens the copied database', () async {

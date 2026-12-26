@@ -26,6 +26,16 @@ class _HistoryPageState extends State<HistoryPage> {
   bool isModified = false;
 
   @override
+  void initState() {
+    super.initState();
+    final unreadable = HistoryManager().unreadable;
+    if (unreadable > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) =>
+          showToast(message: "${"无法识别的历史记录已跳过".tl}: $unreadable"));
+    }
+  }
+
+  @override
   void dispose() {
     if (isModified) {
       appdata.history.saveData();

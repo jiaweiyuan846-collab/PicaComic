@@ -444,14 +444,27 @@ class LocalFavoritesManager {
     }
   }
 
+  /// SQLite ignores the case of ASCII letters in table names, and only of them.
+  static String _foldName(String name) => name.replaceAllMapped(
+      RegExp('[A-Z]+'), (match) => match[0]!.toLowerCase());
+
+  /// Whether a folder can not be created because of an existing one.
+  bool _isNameUsed(String name) =>
+      folderNames.any((folder) => _foldName(folder) == _foldName(name));
+
   /// Add what does not exist yet, either everything or nothing.
   void mergeBackup(List<FavoriteItemWithFolderInfo> comics) {
     _db.execute("BEGIN IMMEDIATE;");
     try {
-      final existing = folderNames.toSet();
+      // "Art" and "art" are the same folder, the name on this device is kept.
+      final existing = {
+        for (final folder in folderNames) _foldName(folder): folder
+      };
       for (final FavoriteItemWithFolderInfo(:comic, :folder) in comics) {
-        final table = folder.replaceAll('"', '""');
-        if (existing.add(folder)) _createTable(table);
+        final table = existing.putIfAbsent(_foldName(folder), () {
+          _createTable(folder.replaceAll('"', '""'));
+          return folder;
+        }).replaceAll('"', '""');
         if (comicExists(table, comic.target, comic.type.key)) continue;
         _db.execute("""
           insert into "$table" (target, name, author, type, tags, cover_path, time, display_order)
@@ -706,11 +719,11 @@ class LocalFavoritesManager {
         throw "name is empty!";
       }
     }
-    if (folderNames.contains(name)) {
+    if (_isNameUsed(name)) {
       if (renameWhenInvalidName) {
         var prevName = name;
         int i = 0;
-        while (folderNames.contains(i.toString())) {
+        while (_isNameUsed(prevName + i.toString())) {
           i++;
         }
         name = prevName + i.toString();
@@ -979,7 +992,7 @@ class LocalFavoritesManager {
       final name_ = data["name"] as String;
       var name = name_;
       int i = 0;
-      while (folderNames.contains(name)) {
+      while (_isNameUsed(name)) {
         name = name_ + i.toString();
         i++;
       }

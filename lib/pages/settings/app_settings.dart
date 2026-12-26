@@ -573,10 +573,11 @@ void importDataSetting(BuildContext context) {
                     var dialog = showLoadingDialog(context, allowCancel: false);
                     importData().then((v) {
                       dialog.close();
-                      if (v) {
-                        showToast(message: "成功导入".tl);
+                      final title = v ? "成功导入".tl : "导入失败".tl;
+                      if (importMessage case final message?) {
+                        showDialogMessage(App.globalContext!, title, message);
                       } else {
-                        showToast(message: "导入失败".tl);
+                        showToast(message: title);
                       }
                     });
                   },
@@ -710,11 +711,44 @@ void syncDataSettings(BuildContext context) {
                   Text("已禁用".tl)
               ],
             ),
-          )
+          ),
+          const OlderBackups(),
         ],
       ).paddingHorizontal(12),
     ),
   );
+}
+
+/// Backups in the cloud that are not merged, if there are any.
+class OlderBackups extends StatefulWidget {
+  const OlderBackups({super.key});
+
+  @override
+  State<OlderBackups> createState() => _OlderBackupsState();
+}
+
+class _OlderBackupsState extends State<OlderBackups> {
+  void merge() async {
+    final dialog = showLoadingDialog(context,
+        allowCancel: false, barrierDismissible: false);
+    final res = await Webdav.mergeOlder();
+    final problem = Webdav.problem;
+    dialog.close();
+    showToast(message: problem ?? (res ? "合并完成".tl : "同步失败，稍后可重试".tl));
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final count = Webdav.state.deferred.length;
+    if (count == 0) return const SizedBox();
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text("${"未合并的较早备份".tl}: $count"),
+      subtitle: Text("合并后, 以前删除的收藏和历史记录可能会重新出现".tl),
+      trailing: TextButton(onPressed: merge, child: Text("合并".tl)),
+    );
+  }
 }
 
 void setCacheLimit() {

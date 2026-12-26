@@ -31,6 +31,7 @@ import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/page_files.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -38,6 +39,16 @@ import 'nhentai_network/models.dart';
 import 'picacg_network/models.dart';
 
 typedef DownloadingCallback = void Function();
+
+/// The downloads in a backup cannot replace the library.
+class UnusableLibrary implements Exception {
+  final String message;
+
+  const UnusableLibrary(this.message);
+
+  @override
+  String toString() => message;
+}
 
 class DownloadManager with _DownloadDb implements Listenable {
   static DownloadManager? cache;
@@ -163,6 +174,11 @@ class DownloadManager with _DownloadDb implements Listenable {
     final oldPath = path!;
     final oldDb = _db!;
     var closed = false;
+    var kept = <String>[];
+    // Files that may have been changed are never removed by undoing the copy.
+    String leftovers() => kept.isEmpty
+        ? ""
+        : "\n${"目标目录中有无法确认的文件, 已保留".tl} (${kept.length}): ${kept.first}";
     try {
       final destination = Directory(newPath.isEmpty
           ? "${App.dataPath}/download" : newPath);
@@ -181,15 +197,17 @@ class DownloadManager with _DownloadDb implements Listenable {
       int changes() =>
           oldDb.select("SELECT total_changes()").first.columnAt(0) as int;
       final before = changes();
+      const indexes = {"download.db", "newDownload.json"};
       final copy = transform
-          ? await copyDirectory(Directory(oldPath), destination)
+          ? await copyDirectory(Directory(oldPath), destination,
+              indexes: indexes)
           : null;
       if (downloading.isNotEmpty ||
           isDownloading ||
           path != oldPath ||
           changes() != before) {
-        await copy?.discard();
-        return "请在下载任务完成后进行操作".tl;
+        kept = await copy?.discard() ?? kept;
+        return "请在下载任务完成后进行操作".tl + leftovers();
       }
 
       path = destination.path;
@@ -209,7 +227,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         appdata.saveDownloadPath(newPath);
         oldDb.dispose();
         closed = true;
-        await copy?.removeOriginals({"download.db", "newDownload.json"});
+        await copy?.removeOriginals(indexes);
       } catch (e) {
         // The new directory may already have been used, or is the only one
         // that is complete.
@@ -231,20 +249,117 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (appdata.settings[22] != oldSetting) {
           appdata.saveDownloadPath(oldSetting);
         }
-        await copy?.discard();
+        kept = await copy?.discard() ?? kept;
         rethrow;
       }
       libraryChanged();
       return "ok";
     } catch (e) {
       Log.error("IO", "Failed to change the download directory\n$e");
+      if (e is CopyLeftovers) kept = e.files;
       final reason = e is FileSystemException
           ? e.osError?.message ?? e.message
           : e.toString();
-      return "${"转移失败, 原数据和设置未改动".tl}\n$reason";
+      return "${"转移失败, 原数据和设置未改动".tl}\n$reason${leftovers()}";
     } finally {
       _changingPath = false;
     }
+  }
+
+  /// Open the unpacked library in [staged] like [init] does, and check that
+  /// every finished comic can be read. Throws an [UnusableLibrary] if not.
+  ///
+  /// Libraries of old versions without a database get one here.
+  /// Returns false if there are no finished comics.
+  static Future<bool> checkLibrary(Directory staged) async {
+    final hadIndex = File("${staged.path}/download.db").existsSync();
+    final manager = DownloadManager._create()..path = staged.path;
+    try {
+      final List<Row> rows;
+      try {
+        if (hadIndex) {
+          final db = sqlite3.open("${staged.path}/download.db");
+          try {
+            if (db.select("PRAGMA quick_check(1);").first.columnAt(0) != "ok") {
+              throw const FormatException("Damaged download database");
+            }
+            db.select("SELECT id, json, directory, time FROM download LIMIT 1");
+          } finally {
+            db.dispose();
+          }
+        }
+        await manager._initDb();
+        rows = manager._db!.select("SELECT * FROM download").toList();
+      } catch (e) {
+        Log.error("IO", "The library of a backup is not usable\n$e");
+        throw UnusableLibrary("备份的下载索引无法打开".tl);
+      }
+      if (!hadIndex) {
+        // Left there because it could not be read.
+        for (final item in staged.listSync().whereType<Directory>()) {
+          if (File("${item.path}/info.json").existsSync()) {
+            throw UnusableLibrary("${"备份中有无法识别的下载记录".tl}: ${item.name}");
+          }
+        }
+        if (rows.isEmpty) {
+          throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
+        }
+      }
+      final watch = Stopwatch()..start();
+      for (final row in rows) {
+        DownloadedItem? comic;
+        var folder = "";
+        try {
+          folder = sanitizeFileName(row["directory"]);
+          comic = _DownloadDb._fromRow(row);
+        } catch (_) {
+          // reported below
+        }
+        if (comic == null) {
+          throw UnusableLibrary(
+              "${"备份中有无法识别的下载记录".tl}: ${row["title"] ?? row["id"]}");
+        }
+        final missing = _findMissing(comic, "${staged.path}/$folder");
+        if (missing != null) {
+          throw UnusableLibrary(
+              "${"备份中的漫画缺少图片".tl}: ${comic.name} ($missing)");
+        }
+        if (watch.elapsedMilliseconds > 6) {
+          await Future.delayed(Duration.zero);
+          watch.reset();
+        }
+      }
+      return rows.isNotEmpty;
+    } finally {
+      manager._db?.dispose();
+    }
+  }
+
+  /// The first folder or page that [comic] should have in [path], but has not.
+  static String? _findMissing(DownloadedItem comic, String path) {
+    if (!Directory(path).existsSync()) return path.split("/").last;
+    final chapters = switch (comic) {
+      DownloadedComic() || DownloadedJmComic() => comic.downloadedEps,
+      CustomDownloadedItem(chapters: != null) => comic.downloadedEps,
+      _ => null,
+    };
+    var checked = 0;
+    for (final chapter in chapters ?? const [-1]) {
+      final name = chapters == null ? "" : "${chapter + 1}/";
+      final directory = Directory("$path/$name");
+      if (!directory.existsSync()) {
+        // Old versions also counted blank names as chapters.
+        if (chapter >= comic.eps.length) continue;
+        return name;
+      }
+      // Numbered without gaps, starting with 0.
+      final pages = pageFiles(directory);
+      for (int i = 0; i == 0 || i < pages.length; i++) {
+        if ((pages[i]?.lengthSync() ?? 0) == 0) return "$name${i + 1}";
+      }
+      checked++;
+    }
+    return checked == 0 ? path.split("/").last : null;
   }
 
   /// Replace the library with a checked backup in [staged].
@@ -272,10 +387,10 @@ class DownloadManager with _DownloadDb implements Listenable {
       try {
         if (closed) dispose();
         for (final name in {...added, ...moved}) {
-          _moveItem("$root/$name", "${incoming.path}/$name");
+          moveItem("$root/$name", "${incoming.path}/$name");
         }
         for (final name in moved.reversed) {
-          _moveItem("${previous.path}/$name", "$root/$name");
+          moveItem("${previous.path}/$name", "$root/$name");
         }
         await previous.deleteIgnoreError();
         await incoming.deleteIgnoreError(recursive: true);
@@ -312,10 +427,10 @@ class DownloadManager with _DownloadDb implements Listenable {
       dispose();
       await _writing;
       for (final name in {...owned, ...names}) {
-        if (_moveItem("$root/$name", "${previous.path}/$name")) moved.add(name);
+        if (moveItem("$root/$name", "${previous.path}/$name")) moved.add(name);
       }
       for (final name in names) {
-        if (_moveItem("${incoming.path}/$name", "$root/$name")) added.add(name);
+        if (moveItem("${incoming.path}/$name", "$root/$name")) added.add(name);
       }
       await init();
       _db!.select("SELECT id FROM download LIMIT 1");
@@ -337,20 +452,6 @@ class DownloadManager with _DownloadDb implements Listenable {
       // Files of the user that had the same name as a new one stay there.
       await previous.deleteIgnoreError();
     };
-  }
-
-  /// Returns false if [from] does not exist. Never replaces anything.
-  static bool _moveItem(String from, String to) {
-    final type = FileSystemEntity.typeSync(from, followLinks: false);
-    if (type == FileSystemEntityType.notFound) return false;
-    if (FileSystemEntity.typeSync(to, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      throw FileSystemException('目标已有同名文件或目录', to);
-    }
-    type == FileSystemEntityType.directory
-        ? Directory(from).renameSync(to)
-        : File(from).renameSync(to);
-    return true;
   }
 
   ///读取数据, 获取未完成的下载和已下载的漫画ID
@@ -393,7 +494,7 @@ class DownloadManager with _DownloadDb implements Listenable {
             var time = infoFile.lastModifiedSync();
             var comic = _getComicFromJson(id, json, time);
             if (comic != null) {
-              infoFile.delete();
+              infoFile.deleteSync();
               var directory = comic.name;
               int i = -1;
               while (entry is Directory) {
@@ -638,16 +739,12 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// 获取漫画章节的长度, 适用于有章节的漫画
   Future<int> getEpLength(String id, int ep) async {
-    var directory = Directory("$path/${getDirectory(id)}/$ep");
-    var files = directory.list();
-    return files.length;
+    return pageFiles(Directory("$path/${getDirectory(id)}/$ep")).length;
   }
 
   /// 获取漫画的长度, 适用于无章节的漫画
   Future<int> getComicLength(String id) async {
-    var directory = Directory("$path/${getDirectory(id)}");
-    var files = directory.list();
-    return await files.length - 1;
+    return pageFiles(Directory("$path/${getDirectory(id)}")).length;
   }
 
   ///获取图片, 对于无章节的漫画, ep参数为0
@@ -658,13 +755,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     } else {
       downloadPath = "$path/${getDirectory(id)}/$ep/";
     }
-    for (var file in Directory(downloadPath).listSync()) {
-      if (file.uri.pathSegments.last.replaceFirst(RegExp(r"\..+"), "") ==
-          index.toString()) {
-        return file as File;
-      }
-    }
-    throw Exception("File not found");
+    return pageFiles(Directory(downloadPath))[index] ??
+        (throw Exception("File not found"));
   }
 
   Future<File> getImageAsync(String id, int ep, int index) async {
@@ -676,21 +768,17 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
     var fileName  = _downloadedFileName["$id$ep$index"];
     if(fileName != null) {
-      return File(downloadPath + fileName);
+      var file = File(downloadPath + fileName);
+      if(await file.exists()) return file;
     }
-    await for (var file in Directory(downloadPath).list()) {
-      var i = file.uri.pathSegments.last.replaceFirst(RegExp(r"\..+"), "");
-      if(i.isNum) {
-        if(_downloadedFileName.length > 2000) {
-          _downloadedFileName.remove(_downloadedFileName.keys.first);
-        }
-        _downloadedFileName["$id$ep$i"] = file.name;
+    var pages = pageFiles(Directory(downloadPath));
+    for (var MapEntry(key: i, value: file) in pages.entries) {
+      if(_downloadedFileName.length > 2000) {
+        _downloadedFileName.remove(_downloadedFileName.keys.first);
       }
+      _downloadedFileName["$id$ep$i"] = file.name;
     }
-    if(_downloadedFileName["$id$ep$index"] == null) {
-      throw Exception("File not found");
-    }
-    return File(downloadPath + _downloadedFileName["$id$ep$index"]!);
+    return pages[index] ?? (throw Exception("File not found"));
   }
 
   static final _downloadedFileName = <String, String>{};

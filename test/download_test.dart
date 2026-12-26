@@ -178,6 +178,30 @@ void main() {
     HistoryManager().clearHistory();
   });
 
+  test('only pages are counted and read', () async {
+    final dir = '${manager.path}/x';
+    final extra = [
+      for (final name in ['1.part', '.1-2.part', 'notes.txt', '0.jpg'])
+        File('$dir/$name')..writeAsBytesSync([1])
+    ];
+    File('$dir/0.png').setLastModifiedSync(DateTime(2020));
+    expect(await manager.getComicLength('src-x'), 2);
+    expect(manager.getImage('src-x', 0, 0).path, endsWith('0.jpg'));
+    expect(manager.getImage('src-x', 0, 1).path, endsWith('1.png'));
+    expect((await manager.getImageAsync('src-x', 0, 1)).path,
+        endsWith('1.png'));
+    File('${manager.path}/a/3/2.part').writeAsBytesSync([1]);
+    expect(await manager.getEpLength('src-a', 3), 2);
+    for (final file in extra) {
+      expect(file.existsSync(), isTrue);
+      file.deleteSync();
+    }
+    File('${manager.path}/a/3/2.part').deleteSync();
+    // The name is remembered, but the file is gone.
+    expect(manager.getImage('src-x', 0, 0).path, endsWith('0.png'));
+    expect((await manager.getImageAsync('src-x', 0, 0)).readAsBytesSync(), png);
+  });
+
   testWidgets('the page shows, opens and deletes a series', (tester) async {
     await tester.binding.setSurfaceSize(const Size(500, 900));
     await tester.pumpWidget(MaterialApp(

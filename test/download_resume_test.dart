@@ -3,13 +3,16 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/file_downloader.dart';
+import 'package:pica_comic/tools/file_type.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/page_files.dart';
 
 import 'fake_webdav.dart';
 
@@ -79,13 +82,13 @@ void main() {
     appdata.settings[22] = createLibrary().path;
     await manager.init();
   });
-  tearDown(() {
+  tearDown(() async {
     for (final item in manager.downloading) {
       item.pause();
     }
     manager.downloading.clear();
     manager.dispose();
-    deleteLibraries();
+    await deleteLibraries();
   });
   tearDownAll(() => root.deleteSync(recursive: true));
 
@@ -148,6 +151,24 @@ void main() {
     expect(Directory('${task.path}/2').listSync(), hasLength(2));
   });
 
+  test('pages are found by their number, other files are not touched', () {
+    final dir = createLibrary();
+    File add(String name, [int length = 1]) =>
+        File('${dir.path}/$name')..writeAsBytesSync(List.filled(length, 1));
+    final names = [
+      '0.JPG', '1.', '2.png', '2.jpg', '3.part', '.4-1.part', '4.txt', //
+      'cover.jpg', '05.png', '6.png.tmp', 'info.json',
+    ];
+    names.forEach(add);
+    add('2.webp', 0);
+    File('${dir.path}/2.png').setLastModifiedSync(DateTime(2020));
+    final pages = pageFiles(dir);
+    expect(pages.keys, unorderedEquals([0, 1, 2]));
+    // The newest one that has any data.
+    expect(pages[2]!.path, endsWith('2.jpg'));
+    expect(dir.listSync(), hasLength(names.length + 1));
+  });
+
   test('a complete download is not requested again', () async {
     final task = _Resume(chapters: false);
     page(task, '0.webp');
@@ -199,21 +220,47 @@ void main() {
           isEmpty);
     });
 
-    test('are accepted when the server always sends the same', () async {
-      var failures = 0;
-      late _Resume task;
-      task = _Resume(
-          chapters: false,
-          load: (_, __) => cut,
-          onRetry: () {
-            failures++;
-            task.start();
-          });
+    for (final (name, data) in [
+      ('a JPEG', cut),
+      ('a PNG', Uint8List.sublistView(png, 0, 12)),
+    ]) {
+      test('are refused when the server always sends the same, $name',
+          () async {
+        var failures = 0;
+        late _Resume task;
+        task = _Resume(
+            chapters: false,
+            load: (_, __) => data,
+            onRetry: () {
+              ++failures == 4 ? task.result.complete(false) : task.start();
+            });
+        manager.downloading.add(task);
+        task.start();
+        expect(await task.result.future, isFalse);
+        expect(failures, 4);
+        final folder = Directory(task.path);
+        expect(folder.existsSync() ? pageFiles(folder) : const {}, isEmpty);
+      });
+    }
+
+    test('of an unknown format count if they can be shown', () async {
+      // One pixel, without the size of the file in the header.
+      final bitmap = Uint8List.fromList([
+        ...[0x42, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0],
+        ...[40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0],
+        ...[0, 0, 0, 0, 4, 0, 0, 0, ...List.filled(16, 0)],
+        ...[1, 2, 3, 0],
+      ]);
+      expect(isWholeImage(bitmap), isNull);
+      final task = _Resume(
+          chapters: false, load: (link, _) => link == 'c' ? bitmap : png);
+      final damaged = page(task, '1.jxl', [0xff, 0x0a, 1, 2, 3]);
       manager.downloading.add(task);
       task.start();
       expect(await task.result.future, isTrue);
-      expect(failures, inInclusiveRange(1, 2));
-      expect(File('${task.path}/0.jpg').readAsBytesSync(), cut);
+      expect(task.requests, unorderedEquals(['c', 'd']));
+      expect(damaged.existsSync(), isFalse);
+      expect(File('${task.path}/0.bmp').readAsBytesSync(), bitmap);
     });
 
     test('something that is not an image is refused', () async {
@@ -246,9 +293,31 @@ void main() {
         3,
         4
       ]);
-      final gif = Uint8List.fromList(
-          [...'GIF89a'.codeUnits, ...List.filled(20, 1), 0x3b]);
-      for (final image in [png, avif, webp, gif, whole]) {
+      final picture = img.Image(width: 64, height: 64);
+      for (final pixel in picture) {
+        pixel.setRgb(pixel.x * 37 % 256, pixel.y * 91 % 256, pixel.x ^ pixel.y);
+      }
+      final gif = img.encodeGif(picture);
+      final bmp = img.encodeBmp(picture);
+      final tiff = Uint8List.fromList([
+        ...[0x49, 0x49, 0x2a, 0, 8, 0, 0, 0],
+        ...[2, 0], // where the image data is, and its size
+        ...[0x11, 1, 4, 0, 1, 0, 0, 0, 38, 0, 0, 0],
+        ...[0x17, 1, 4, 0, 1, 0, 0, 0, 4, 0, 0, 0],
+        ...[0, 0, 0, 0],
+        ...[1, 2, 3, 4],
+      ]);
+      expect(detectFileType(bmp).ext, '.bmp');
+      final jpg = img.encodeJpg(picture);
+      // Some encoders leave out the end marker.
+      expect(isWholeImage(Uint8List.sublistView(jpg, 0, jpg.length - 2)),
+          isTrue);
+      expect(isWholeImage(Uint8List.sublistView(jpg, 0, jpg.length * 2 ~/ 3)),
+          isFalse);
+      expect(isWholeImage(Uint8List.sublistView(gif, 0, gif.length - 1)),
+          isNull);
+      expect(isWholeImage(Uint8List.fromList('text'.codeUnits)), isNull);
+      for (final image in [png, avif, webp, gif, bmp, tiff, whole]) {
         expect(isWholeImage(image), isTrue);
         expect(isWholeImage(Uint8List.sublistView(image, 0, image.length - 3)),
             isFalse);

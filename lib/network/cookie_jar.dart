@@ -29,6 +29,29 @@ class CookieJarSql {
     ''');
   }
 
+  /// Throws if [file] is not a database that this class can read.
+  static void check(File file) {
+    final db = sqlite3.open(file.path);
+    try {
+      if (db.select("PRAGMA quick_check(1);").first.columnAt(0) != "ok") {
+        throw const FormatException("Damaged cookie database");
+      }
+      final rows = db.select("SELECT name, value, domain, path, expires, "
+          "secure, httpOnly FROM cookies;");
+      for (final row in rows) {
+        if (row["name"] is! String ||
+            row["value"] is! String ||
+            row["domain"] is! String ||
+            row["path"] is! String ||
+            row["expires"] is! int?) {
+          throw const FormatException("Damaged cookie");
+        }
+      }
+    } finally {
+      db.dispose();
+    }
+  }
+
   void saveFromResponse(Uri uri, List<Cookie> cookies) {
     var current = loadForRequest(uri);
     for (var cookie in cookies) {

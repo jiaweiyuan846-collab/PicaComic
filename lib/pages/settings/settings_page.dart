@@ -543,6 +543,9 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry{
         ListTile(
           leading: const Icon(Icons.sync),
           title: Text("数据同步".tl),
+          subtitle: Webdav.state.deferred.isEmpty
+              ? null
+              : Text("${"未合并的较早备份".tl}: ${Webdav.state.deferred.length}"),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => syncDataSettings(context),
         ),

@@ -27,6 +27,11 @@ class SyncState {
   /// data is part of one that was.
   Map<String, String> seen = {};
 
+  /// Backups from before the first sync that were not merged. They could bring
+  /// back what was deleted since, so that is up to the user. Other devices
+  /// must not get to know them as merged.
+  Map<String, String> deferred = {};
+
   /// Backups that this device uploaded. No other file is ever deleted.
   Map<String, String> own = {};
 
@@ -43,10 +48,12 @@ class SyncState {
       pending = json['pending'] == true;
       final seen = Map<String, String>.from(json['seen']);
       final own = Map<String, String>.from(json['own']);
+      final deferred = Map<String, String>.from(json['deferred'] ?? {});
       parts = Set.from(json['parts']);
       location = json['location'];
       this.seen = seen;
       this.own = own;
+      this.deferred = deferred;
     } catch (_) {
       Log.warning('Sync', 'The sync state is not readable');
     }
@@ -58,6 +65,7 @@ class SyncState {
     location = hash;
     seen = {};
     own = {};
+    deferred = {};
     parts = {};
   }
 
@@ -69,6 +77,7 @@ class SyncState {
             'location': location,
             'seen': seen,
             'own': own,
+            'deferred': deferred,
             'parts': parts.toList(),
             'pending': pending,
           }),
@@ -109,6 +118,9 @@ class WebdavBackups {
   /// The newest backup of this device was deleted by something else.
   bool lostUpload = false;
 
+  /// How many older backups the last [pull] found and did not merge.
+  int newlyDeferred = 0;
+
   static int? _version(dav.File file) {
     if (file.isDir != false) return null;
     final match = RegExp(r'^(\d+)\.picadata$').firstMatch(file.name ?? '');
@@ -123,12 +135,23 @@ class WebdavBackups {
         ...files.where((f) => f.isDir == false && f.name == 'picadata'),
       ];
 
+  /// Null if the server did not tell. The client uses 0 then.
+  static int? _size(dav.File file) => file.size == 0 ? null : file.size;
+
   static String _identity(dav.File file) => '${file.size}|${file.eTag ?? ''}|'
       '${file.mTime?.toUtc().toIso8601String() ?? ''}';
 
   bool _isKnown(dav.File file) =>
       state.seen[file.name] == _identity(file) ||
       state.own[file.name] == _identity(file);
+
+  bool _isDeferred(dav.File file) =>
+      state.deferred[file.name] == _identity(file);
+
+  void _setSeen(dav.File file) {
+    state.seen[file.name!] = _identity(file);
+    state.deferred.remove(file.name);
+  }
 
   String _key(dav.File file) =>
       '${state.location}/${file.name}|${_identity(file)}';
@@ -140,8 +163,11 @@ class WebdavBackups {
   ///
   /// Without [restore] everything that is new gets merged. With it only the
   /// newest usable backup is imported, even if it was merged before.
+  ///
+  /// The first time only backups of the last day are merged, the others are
+  /// deferred until this is called with [older].
   Future<PullResult> pull(Future<Map<String, dynamic>> Function(String) import,
-      {bool restore = false, String? local}) async {
+      {bool restore = false, bool older = false, String? local}) async {
     final path = local ?? '${App.cachePath}/picadata';
     final files = await client.readDir(directory);
     final names = {for (final file in files) file.name};
@@ -151,6 +177,7 @@ class WebdavBackups {
     lostUpload = uploads.isNotEmpty &&
         !names.contains('${uploads.reduce(max)}.picadata');
     usedOlder = false;
+    newlyDeferred = 0;
     final backups = candidates(files);
     if (backups.isEmpty) return PullResult.empty;
     final firstSync = !backups.any(_isKnown);
@@ -163,26 +190,34 @@ class WebdavBackups {
           newest ??= file;
           continue;
         }
-        // The data of this one is part of a newer backup. On the first sync
-        // the history of the last years is not merged again, that would bring
-        // back everything that was deleted since.
-        if (newest != null &&
-            (covered[file.name] == _identity(file) ||
-                firstSync &&
-                    (_version(file) ?? 0) < (_version(newest) ?? 0) - 86400)) {
-          state.seen[file.name!] = _identity(file);
-          continue;
+        if (newest != null) {
+          // The data of this one is part of a newer backup.
+          if (covered[file.name] == _identity(file)) {
+            _setSeen(file);
+            continue;
+          }
+          if (!older && _isDeferred(file)) continue;
+          // The history of the last years would bring back everything that
+          // was deleted since.
+          if (!older &&
+              firstSync &&
+              (_version(file) ?? 0) < (_version(newest) ?? 0) - 86400) {
+            state.deferred[file.name!] = _identity(file);
+            newlyDeferred++;
+            continue;
+          }
         }
       }
-      if (restore || !_damaged.contains(_key(file))) {
+      if (restore || older || !_damaged.contains(_key(file))) {
         await client.read2File('$directory${file.name}', path);
-        if (file.size != null && file.size != File(path).lengthSync()) {
+        final size = _size(file);
+        if (size != null && size != File(path).lengthSync()) {
           throw const HttpException('Interrupted download');
         }
         try {
           final data = await import(path);
           _damaged.remove(_key(file));
-          state.seen[file.name!] = _identity(file);
+          _setSeen(file);
           if (data['merged'] case final Map merged) {
             merged.forEach((name, id) => covered['$name'] = '$id');
           }
@@ -204,6 +239,7 @@ class WebdavBackups {
       if (newest == null) damaged = usedOlder = true;
     }
     state.seen.removeWhere((name, _) => !names.contains(name));
+    state.deferred.removeWhere((name, _) => !names.contains(name));
     state.save();
     if (failed && !(restore && newest != null)) return PullResult.failed;
     return damaged && newest == null ? PullResult.damaged : PullResult.ok;
@@ -213,10 +249,23 @@ class WebdavBackups {
     // This client's readProps appends a slash, even for regular files.
     final file =
         (await client.readDir(directory)).singleWhere((f) => f.name == name);
-    if (file.isDir != false || file.size != size) {
+    if (file.isDir != false || (_size(file) ?? size) != size) {
       throw const FormatException('Incomplete WebDAV backup');
     }
     return file;
+  }
+
+  /// Read [name] back and compare it with [local].
+  Future<void> _compare(String name, File local) async {
+    final copy = File('${local.path}.check');
+    try {
+      await client.read2File('$directory$name', copy.path);
+      if (!await sameContent(local, copy)) {
+        throw const FormatException('The uploaded backup is different');
+      }
+    } finally {
+      if (copy.existsSync()) copy.deleteSync();
+    }
   }
 
   /// Upload a new backup, read it back, and only then delete older ones that
@@ -238,26 +287,21 @@ class WebdavBackups {
     state.parts.add(part);
     state.save();
     await client.writeFromFile(local.path, '$directory$part');
-    await _find(part, size);
+    if (_size(await _find(part, size)) == null) {
+      // An incomplete file must not get the name of a backup.
+      await _compare(part, local);
+    }
     // The client would repeat a MOVE forever when it gets a conflict.
     client.c.options.validateStatus = (status) => status != 409;
     await client.rename('$directory$part', '$directory$name', false);
     final uploaded = await _find(name, size);
-    final copy = File('${local.path}.check');
-    try {
-      await client.read2File('$directory$name', copy.path);
-      if (!await sameContent(local, copy)) {
-        throw const FormatException('The uploaded backup is different');
-      }
-    } finally {
-      if (copy.existsSync()) copy.deleteSync();
-    }
+    await _compare(name, local);
     state.own[name] = _identity(uploaded);
     state.parts.remove(part);
     state.save();
     await _prune(version, now);
-    final foreign = candidates(await client.readDir(directory))
-        .any((f) => !_isKnown(f) && !_damaged.contains(_key(f)));
+    final foreign = candidates(await client.readDir(directory)).any((f) =>
+        !_isKnown(f) && !_isDeferred(f) && !_damaged.contains(_key(f)));
     return (version, foreign);
   }
 
@@ -317,6 +361,7 @@ class Webdav {
 
   /// What went wrong or needs attention in the last operation.
   static String? problem;
+  static final _notices = <String>{};
 
   /// Replaces the import in tests.
   @visibleForTesting
@@ -355,16 +400,19 @@ class Webdav {
   static Future<Map<String, dynamic>> _import(String path,
       {bool restore = false, bool keepSettings = false}) async {
     if (importer == null) {
-      return importBackup(path, restore: restore, keepSettings: keepSettings);
+      return importBackup(path,
+          restore: restore, keepSettings: keepSettings, onNotice: _notices.add);
     }
     if (!await importer!(path)) throw StateError('Import failed');
     return {};
   }
 
-  static Future<bool> _run(String? config, bool upload) async {
+  static Future<bool> _run(String? config, bool upload,
+      {bool older = false}) async {
     final configs = _parse(config ?? appdata.settings[45]);
     if (configs == null) return true;
     String? issue;
+    _notices.clear();
     try {
       if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
         configs[3] += '/';
@@ -383,7 +431,8 @@ class Webdav {
         // Local settings are newer than those in the cloud when uploading.
         final result = await backups.pull(
             (path) => _import(path, restore: restore, keepSettings: upload),
-            restore: restore);
+            restore: restore,
+            older: older);
         _onlyDamaged = result == PullResult.damaged;
         if (!restore && backups.lostUpload) _setPending(true);
         issue = switch (result) {
@@ -393,6 +442,13 @@ class Webdav {
           PullResult.damaged => "云端备份已损坏, 文件已保留".tl,
           PullResult.failed => "云端备份合并失败, 文件已保留, 稍后会重试".tl,
         };
+        if (backups.newlyDeferred > 0) {
+          _notices.add("${"云端有较早的备份未合并, 可在数据同步设置中处理".tl}: "
+              "${state.deferred.length}");
+        } else if (older && state.deferred.isNotEmpty) {
+          _notices.add("${"仍有较早的备份未能合并, 文件已保留".tl}: "
+              "${state.deferred.length}");
+        }
         if (!upload) {
           return result == PullResult.ok ||
               (result == PullResult.empty && !restore);
@@ -420,7 +476,8 @@ class Webdav {
           'WebDAV ${upload ? "upload" : "download"} failed (${_describe(e)})');
       return false;
     } finally {
-      problem = issue;
+      final messages = [if (issue != null) issue, ..._notices];
+      problem = messages.isEmpty ? null : messages.join('\n');
     }
   }
 
@@ -461,6 +518,10 @@ class Webdav {
   /// new backups are merged. Never uploads anything.
   static Future<bool> downloadData([String? config]) =>
       exclusive(() => _run(config, false));
+
+  /// Also merge the backups that the first sync left out.
+  static Future<bool> mergeOlder() =>
+      exclusive(() => _run(null, false, older: true));
 
   static void syncData({bool manual = false}) async {
     if (_syncing || _parse(appdata.settings[45]) == null) return;
