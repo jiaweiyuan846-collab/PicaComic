@@ -44,6 +44,8 @@ class ChapterWindow {
   /// Changes when the indices lose their meaning.
   int epoch = 0;
 
+  bool _closed = false;
+
   bool get isEmpty => _chapters.isEmpty;
 
   ReaderChapter get first => _chapters.first;
@@ -99,7 +101,7 @@ class ChapterWindow {
 
   /// Keeps the other chapters only if [order] is one of them.
   void open(int order, List<String> urls) {
-    if (this[order] != null) return;
+    if (_closed || this[order] != null) return;
     clear();
     _chapters.add(ReaderChapter._(order, urls, 0));
   }
@@ -114,18 +116,24 @@ class ChapterWindow {
     _images.clear();
   }
 
+  /// Nothing is added any more, requests which are still running are ignored.
+  void close() {
+    _closed = true;
+    epoch++;
+    _images.values.forEach(_release);
+    _images.clear();
+  }
+
   /// Adds the chapter before or after the loaded ones.
   Future<void> extend(int order, {bool retry = false}) async {
-    if (isEmpty || order < 1 || order > count) return;
+    if (_closed || isEmpty || order < 1 || order > count) return;
     if (order != first.order - 1 && order != last.order + 1) return;
     if (_extending.contains(order)) return;
-    if (_errors.containsKey(order)) {
-      if (!retry) return;
-      _errors.remove(order);
-      onChange();
-    }
+    if (_errors.containsKey(order) && !retry) return;
     final current = epoch;
     _extending.add(order);
+    // [onChange] may ask for this chapter, too.
+    if (_errors.remove(order) != null) onChange();
     final res = await load(order);
     if (current != epoch) return;
     _extending.remove(order);

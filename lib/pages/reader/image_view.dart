@@ -356,13 +356,14 @@ extension ImageExt on ComicReadingPage {
       body = buildType123();
     } else if (appdata.settings[9] == "4") {
       logic.photoViewControllers[0] ??= PhotoViewController();
+      final controller = logic.photoViewControllers[0]!;
       body = PhotoView.customChild(
           backgroundDecoration: decoration,
           key: Key(logic.viewId.toString()),
           minScale: 1.0,
           maxScale: 2.5,
           strictScale: true,
-          controller: logic.photoViewControllers[0],
+          controller: controller,
           onScaleEnd: (context, detail, value) {
             var prev = logic.currentScale;
             logic.currentScale = value.scale ?? 1.0;
@@ -373,7 +374,7 @@ extension ImageExt on ComicReadingPage {
             if (appdata.settings[43] != "1") {
               return false;
             }
-            return updateLocation(context, logic.photoViewController);
+            return updateLocation(context, controller);
           },
           child: SizedBox(
               width: MediaQuery.of(context).size.width,
@@ -397,8 +398,9 @@ extension ImageExt on ComicReadingPage {
               (logic.scrollController.position.pixels ==
                       logic.scrollController.position.maxScrollExtent &&
                   pointerSignal.scrollDelta.dy > 0)) {
-            logic.photoViewController.updateMultiple(
-                position: logic.photoViewController.position -
+            final controller = logic.photoViewController;
+            controller?.updateMultiple(
+                position: controller.position -
                     Offset(0, pointerSignal.scrollDelta.dy));
           } else if (!App.isMacOS) {
             logic.scrollController.smoothTo(pointerSignal.scrollDelta.dy);
@@ -425,6 +427,10 @@ extension ImageExt on ComicReadingPage {
           onNotification: (notification) {
             if (notification is ScrollEndNotification) {
               Future.microtask(logic.onPageSettled);
+            }
+            if (notification is OverscrollNotification &&
+                notification.overscroll > 0) {
+              logic.onScrollPastEnd();
             }
             if (notification is! ScrollUpdateNotification) return false;
             TapController.lastScrollTime = DateTime.now();

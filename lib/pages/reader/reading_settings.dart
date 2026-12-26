@@ -76,7 +76,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                   appdata.implicitData[1] = b ? '1' : '0';
                   appdata.writeData();
                   setState(() {});
-                  logic.update();
+                  logic.restartView();
                 },
               ),
               onTap: () {},
@@ -289,7 +289,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                 onChange: (int i) {
                   appdata.settings[41] = i.toString();
                   appdata.updateSettings();
-                  logic.photoViewController.resetWithNewBoxFit(switch(i){
+                  logic.photoViewController?.resetWithNewBoxFit(switch(i){
                     0 => BoxFit.contain,
                     1 => BoxFit.fitWidth,
                     2 => BoxFit.fitHeight,
@@ -447,9 +447,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     logic.tools = false;
     logic.showSettings = false;
     logic.index = 1;
-    logic.pageController = PageController(initialPage: 1);
-    logic.clearPhotoViewControllers();
-    logic.update();
+    logic.restartView();
   }
 
   Widget buildReadingMethodSetting() {

@@ -12,6 +12,7 @@ import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/custom_slider.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
@@ -158,6 +159,7 @@ void main() {
     appdata.settings[28] = '2';
     appdata.settings[43] = '1';
     appdata.settings[49] = '0';
+    appdata.settings[55] = '0';
     appdata.implicitData[1] = '0';
     FakeImage.loads = 0;
     PaintingBinding.instance.imageCache.clear();
@@ -185,9 +187,11 @@ void main() {
 
   /// Every page is as wide as the screen and 700 high, the screen is 900 high.
   Future<void> open_(WidgetTester tester, FakeData data,
-      {int page = 0, int ep = 0}) async {
-    await tester.binding.setSurfaceSize(const Size(500, 900));
-    tester.view.physicalSize = const Size(500, 900);
+      {int page = 0,
+      int ep = 0,
+      Size size = const Size(500, 900)}) async {
+    await tester.binding.setSurfaceSize(size);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
@@ -809,6 +813,597 @@ void main() {
         FakeImage('${data.id}/2/1'));
     logic().hdEnabled = false;
     logic().hd.reset();
+    await close(tester);
+  });
+
+  // A drag which moves nothing is fine, a chapter which never comes is not.
+  Future<void> scrollToEnd(WidgetTester tester) async {
+    for (int i = 0; i < 40; i++) {
+      await scroll(tester, 400);
+    }
+    await settle(tester);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('已读完'), findsOneWidget);
+  }
+
+  group('short chapters', () {
+    testWidgets('of one page are passed one after another', (tester) async {
+      final data = comic([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+      await open_(tester, data);
+      // Only what comes soon is loaded.
+      expect(data.requests.length, inInclusiveRange(3, 7));
+      final seen = <int>{};
+      for (int i = 0; i < 40; i++) {
+        await scroll(tester, 400);
+        seen.add(logic().order);
+      }
+      await scrollToEnd(tester);
+      expect(seen, {for (int i = 1; i <= 12; i++) i});
+      expect(position(), (12, 1));
+      expect(data.requests, [for (int i = 1; i <= 12; i++) i]);
+      expect(saved(data).readEpisode, {for (int i = 1; i <= 12; i++) i});
+      expect((saved(data).ep, saved(data).page), (0, 0));
+      // and back
+      for (int i = 0; i < 40 && position() != (1, 1); i++) {
+        await scroll(tester, -400);
+      }
+      expect(position(), (1, 1));
+      expect((saved(data).maxPage, data.requests.length), (1, 12));
+      await close(tester);
+    });
+
+    testWidgets('are read when the last ones share a screen', (tester) async {
+      final data = comic([3, 1, 1]);
+      await open_(tester, data, size: const Size(500, 1700));
+      await scrollToEnd(tester);
+      expect(position(), (3, 1));
+      expect(saved(data).readEpisode, {1, 2, 3});
+      await close(tester);
+    });
+
+    testWidgets('may show the whole comic at once', (tester) async {
+      final data = comic([1, 1, 1]);
+      await open_(tester, data, size: const Size(500, 2600));
+      await settle(tester);
+      expect(find.text('已读完'), findsOneWidget);
+      expect(data.requests, [1, 2, 3]);
+      expect(position(), (3, 1));
+      expect(logic().isFinished, isTrue);
+      expect(saved(data).readEpisode, {1, 2, 3});
+      await close(tester);
+    });
+
+    testWidgets('do not stop turning automatically', (tester) async {
+      appdata.settings[33] = '1';
+      for (final mode in ['1', '3', '4', '5']) {
+        appdata.settings[9] = mode;
+        final data = comic([6, 1, 1, 5]);
+        await open_(tester, data);
+        logic().runningAutoPageTurning = true;
+        logic().autoPageTurning();
+        for (int i = 0; i < 400 && logic().runningAutoPageTurning; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(logic().runningAutoPageTurning, isFalse, reason: 'mode $mode');
+        expect(position(), (4, 5), reason: 'mode $mode');
+        expect(saved(data).readEpisode, {1, 2, 3, 4});
+        await close(tester);
+      }
+      appdata.settings[33] = '5';
+    });
+
+    for (final atEnd in [false, true]) {
+      testWidgets(
+          'follow when the setting is turned on '
+          '${atEnd ? 'at the end' : 'at the beginning'}', (tester) async {
+        appdata.settings[90] = '0';
+        final data = comic([3, 1, 1, 2]);
+        await open_(tester, data);
+        for (int i = 0; atEnd && i < 5; i++) {
+          await tester.dragFrom(const Offset(250, 450), const Offset(0, -250));
+          await tester.pump();
+        }
+        expect(data.requests, [1]);
+        expect(logic().showFloatingButtonValue, atEnd ? 1 : 0);
+        appdata.settings[90] = '1';
+        logic().restartView();
+        await settle(tester);
+        expect(find.byType(FloatingActionButton), findsNothing);
+        expect(logic().showFloatingButtonValue, 0);
+        await scrollToEnd(tester);
+        expect(position(), (4, 2));
+        expect(data.requests, [1, 2, 3, 4]);
+        // off and on again, in the middle
+        logic().jumpToChapter(2);
+        await settle(tester);
+        appdata.settings[90] = '0';
+        logic().restartView();
+        await settle(tester);
+        expect(position(), (2, 1));
+        expect(find.byType(ChapterGap), findsNothing);
+        appdata.settings[90] = '1';
+        logic().restartView();
+        await scrollToEnd(tester);
+        expect(position(), (4, 2));
+        expect(data.requests.toSet().length, data.requests.length);
+        await close(tester);
+      });
+    }
+
+    for (final mode in ['1', '2', '3', '5', '6']) {
+      testWidgets('turn quickly in both directions: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        appdata.implicitData[1] = '1';
+        final data = comic([1, 3, 1, 1, 2, 1]);
+        await open_(tester, data);
+        final gallery = find.byType(PhotoViewGallery);
+        final forward = switch (mode) {
+          '3' => const Offset(0, -700),
+          '2' || '6' => const Offset(400, 0),
+          _ => const Offset(-400, 0)
+        };
+        final random = Random(3);
+        for (int i = 0; i < 90; i++) {
+          final back = i % 30 >= 20;
+          await tester.fling(gallery, back ? -forward : forward, 2500);
+          for (int j = random.nextInt(5); j > 0; j--) {
+            await tester.pump(const Duration(milliseconds: 40));
+          }
+          expect(logic().urls, same(logic().chapters[logic().order]!.urls));
+          expect(logic().index, inInclusiveRange(1, logic().length));
+        }
+        for (int i = 0; i < 40 && !logic().isFinished; i++) {
+          logic().jumpToNextPage();
+          await settle(tester);
+        }
+        expect(logic().order, 6);
+        expect(saved(data).readEpisode, {1, 2, 3, 4, 5, 6});
+        expect(data.requests.toSet().length, data.requests.length);
+        await close(tester);
+      });
+    }
+  });
+
+  /// Pages of [ep] which can be seen now.
+  Set<int> visiblePages(WidgetTester tester, FakeData data, int ep) => {
+        for (int i = 1; i <= data.lengths[ep - 1]; i++)
+          for (final element in galleryImage(data, ep, i).evaluate())
+            if (tester.view.physicalSize.width > 0 &&
+                tester
+                    .getRect(find.byWidget(element.widget))
+                    .deflate(1)
+                    .overlaps(Offset.zero & tester.view.physicalSize))
+              i
+      };
+
+  /// What is offered to be collected, saved and shared.
+  Future<List<(int, int)>> offered(WidgetTester tester,
+      [int choose = 0]) async {
+    final page = tester.widget<ComicReadingPage>(find.byType(ComicReadingPage));
+    (ReaderChapter, int)? result;
+    page.selectImage().then((value) => result = value);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final choices = find.descendant(
+        of: find.byType(SimpleDialog), matching: find.byType(ListTile));
+    final count = choices.evaluate().length;
+    final images = <(int, int)>[];
+    if (count == 0) {
+      if (result case final image?) images.add((image.$1.order, image.$2 + 1));
+    } else {
+      for (int i = 0; i < count; i++) {
+        final title = tester.widget<ListTile>(choices.at(i)).title as Text;
+        images.add((logic().order, int.parse(title.data!)));
+      }
+      await tester.tap(choices.at(choose));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect((result!.$1.order, result!.$2 + 1), images[choose]);
+    }
+    return images;
+  }
+
+  for (final mode in ['5', '6']) {
+    testWidgets('zooming after turning back to a chapter: mode $mode',
+        (tester) async {
+      appdata.settings[9] = mode;
+      final data = comic([6, 6]);
+      await open_(tester, data, ep: 2);
+      logic().jumpToLastPage();
+      await settle(tester);
+      await settle(tester);
+      expect(position(), (1, 5));
+      expect(visiblePages(tester, data, 1), {5, 6});
+      final controller = logic().photoViewControllers[3]!;
+      final scale = controller.scale!;
+      appdata.settings[55] = '1';
+      final gesture = await tester.startGesture(const Offset(180, 340));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+      await settle(tester);
+      expect(controller.scale, greaterThan(scale * 1.5));
+      await gesture.up();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      await settle(tester);
+      expect(controller.scale, closeTo(scale, 0.01));
+
+      appdata.settings[55] = '0';
+      appdata.settings[49] = '1';
+      Future<void> doubleTap() async {
+        await tester.tapAt(const Offset(180, 340));
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(const Offset(180, 340));
+        await tester.pump(const Duration(milliseconds: 300));
+        await settle(tester);
+      }
+
+      await doubleTap();
+      expect(tester.takeException(), isNull);
+      expect(controller.scale, greaterThan(scale * 1.5));
+      await doubleTap();
+      expect(controller.scale, closeTo(scale, 0.01));
+      appdata.settings[49] = '0';
+      await close(tester);
+    });
+
+    for (final single in ['0', '1']) {
+      testWidgets(
+          'pages, history and images agree: mode $mode, '
+          'first page ${single == '1' ? 'alone' : 'not alone'}',
+          (tester) async {
+        appdata.settings[9] = mode;
+        appdata.implicitData[1] = single;
+        for (final length in [6, 7]) {
+          final spreads = [
+            if (single == '1') {1},
+            for (int i = single == '1' ? 2 : 1; i <= length; i += 2)
+              {i, if (i < length) i + 1}
+          ];
+          final data = comic([2, length, 2]);
+          for (int page = 1; page <= length; page++) {
+            final reason = 'page $page of $length';
+            final spread = spreads.firstWhere((e) => e.contains(page));
+            await open_(tester, data, ep: 2, page: page);
+            expect(visiblePages(tester, data, 2), spread, reason: reason);
+            expect(position(), (2, spread.first), reason: reason);
+            await close(tester);
+            expect((saved(data).ep, saved(data).page), (2, spread.first),
+                reason: reason);
+
+            // the same with the slider
+            await open_(tester, data, ep: 2);
+            logic().tools = true;
+            logic().update();
+            await settle(tester);
+            await settle(tester);
+            tester
+                .widget<CustomSlider>(find.byType(CustomSlider))
+                .onChanged(page.toDouble());
+            await settle(tester);
+            expect(visiblePages(tester, data, 2), spread, reason: reason);
+            expect(position(), (2, spread.first), reason: reason);
+            expect((saved(data).ep, saved(data).page), (2, spread.first),
+                reason: reason);
+            await close(tester);
+          }
+          // Both images can be collected.
+          for (final spread in spreads) {
+            await open_(tester, data, ep: 2, page: spread.first);
+            for (int i = 0; i < spread.length; i++) {
+              expect(await offered(tester, i),
+                  [for (final page in spread) (2, page)]);
+            }
+            await close(tester);
+          }
+        }
+      });
+    }
+
+    testWidgets('the first page can be shown alone while reading: mode $mode',
+        (tester) async {
+      appdata.settings[9] = mode;
+      final data = comic([7]);
+      await open_(tester, data, page: 3, ep: 1);
+      expect(visiblePages(tester, data, 1), {3, 4});
+      logic().tools = true;
+      logic().update();
+      await settle(tester);
+      await settle(tester);
+      await tester.tap(find.byIcon(Icons.settings));
+      await settle(tester);
+      Future<void> toggle() async {
+        final tile = find.ancestor(
+            of: find.text('首页显示单张图片'), matching: find.byType(ListTile));
+        tester
+            .widget<Switch>(
+                find.descendant(of: tile, matching: find.byType(Switch)))
+            .onChanged!(appdata.implicitData[1] != '1');
+        await settle(tester);
+      }
+
+      await toggle();
+      expect(visiblePages(tester, data, 1), {2, 3});
+      expect(position(), (1, 2));
+      await toggle();
+      expect(visiblePages(tester, data, 1), {1, 2});
+      expect(position(), (1, 1));
+      App.globalBack();
+      await settle(tester);
+      await close(tester);
+    });
+  }
+
+  testWidgets('the last two pages finish the comic', (tester) async {
+    appdata.settings[9] = '5';
+    final data = comic([2, 4]);
+    await open_(tester, data, ep: 2);
+    logic().jumpToNextPage();
+    await settle(tester);
+    expect(visiblePages(tester, data, 2), {3, 4});
+    expect(logic().isFinished, isTrue);
+    expect((saved(data).ep, saved(data).page), (0, 0));
+    await close(tester);
+  });
+
+  group('the position is kept', () {
+    void expectSaved(FakeData data, int ep, int page, int max, Set<int> read) {
+      final history = saved(data);
+      expect((history.ep, history.page, history.maxPage), (ep, page, max));
+      expect(history.readEpisode, read);
+      // not only in the memory
+      final row = HistoryManager()
+          .getAll()
+          .firstWhere((element) => element.target == data.id);
+      expect((row.ep, row.page, row.maxPage), (ep, page, max));
+      expect(row.readEpisode, read);
+    }
+
+    for (final mode in ['1', '4', '5']) {
+      testWidgets('until a chosen chapter is shown: mode $mode',
+          (tester) async {
+        appdata.settings[9] = mode;
+        // The second chapter is long, the third one is not loaded in advance.
+        final data = comic([5, 30, 4]);
+        data.broken.add(3);
+        await open_(tester, data, page: 1, ep: 1);
+        logic().jumpToPage(3);
+        await settle(tester);
+        expect(position(), (1, 3));
+        expectSaved(data, 1, 3, 5, {1});
+
+        // it fails
+        logic().jumpToChapter(3);
+        await settle(tester);
+        expect(find.textContaining('no connection'), findsOneWidget);
+        expectSaved(data, 1, 3, 5, {1});
+        await close(tester);
+        expectSaved(data, 1, 3, 5, {1});
+
+        // the reader is closed too early
+        data.broken.clear();
+        await open_(tester, data, page: 3, ep: 1);
+        final gate = data.gate = Completer();
+        logic().jumpToChapter(3);
+        await settle(tester);
+        expectSaved(data, 1, 3, 5, {1});
+        await close(tester);
+        gate.complete();
+        await settle(tester);
+        expectSaved(data, 1, 3, 5, {1});
+
+        // it succeeds after another try
+        data.broken.add(3);
+        await open_(tester, data, page: 3, ep: 1);
+        logic().jumpToChapter(3);
+        await settle(tester);
+        data.broken.clear();
+        await tester.tap(find.text('重试'));
+        await settle(tester);
+        expect(position(), (3, 1));
+        expectSaved(data, 3, 1, 4, {1, 3});
+        await close(tester);
+        expectSaved(data, 3, 1, 4, {1, 3});
+      });
+    }
+
+    testWidgets('if the reader cannot show anything', (tester) async {
+      final data = comic([5, 4]);
+      await open_(tester, data, page: 2, ep: 2);
+      await close(tester);
+      expectSaved(data, 2, 2, 4, {2});
+      data.broken.add(1);
+      await open_(tester, data, page: 1, ep: 1);
+      await close(tester);
+      expectSaved(data, 2, 2, 4, {2});
+    });
+  });
+
+  for (final mode in ['1', '4', '5']) {
+    testWidgets('a failed chapter is not requested again: mode $mode',
+        (tester) async {
+      appdata.settings[9] = mode;
+      final data = comic([15, 2]);
+      data.broken.add(2);
+      await open_(tester, data);
+      for (int i = 2; i <= 15; i++) {
+        logic().jumpToPage(i);
+        await settle(tester);
+      }
+      for (int i = 14; i > 4; i--) {
+        logic().jumpToPage(i);
+        await settle(tester);
+      }
+      expect(data.requests, [1, 2]);
+      logic().jumpToPage(15);
+      await settle(tester);
+      if (mode != '4') logic().jumpToNextPage();
+      await settle(tester);
+      for (int i = 0; mode == '4' && i < 3; i++) {
+        await scroll(tester, 400);
+      }
+      expect(data.requests, [1, 2]);
+      data.broken.clear();
+      await tester.tap(find.text('重试'));
+      await settle(tester);
+      expect(data.requests, [1, 2, 2]);
+      expect(logic().chapters[2], isNotNull);
+      await close(tester);
+    });
+  }
+
+  testWidgets('nothing is loaded after the reader was closed',
+      (tester) async {
+    // while the first chapter is loading
+    final data = comic([3, 3, 3]);
+    var gate = data.gate = Completer();
+    await open_(tester, data);
+    var old = logic();
+    await close(tester);
+    gate.complete();
+    await settle(tester);
+    expect(data.requests, [1]);
+    expect(old.urls, isEmpty);
+    expect(old.chapters.isEmpty, isTrue);
+
+    // while the next one is
+    data.gate = null;
+    data.requests.clear();
+    await open_(tester, data);
+    gate = data.gate = Completer();
+    logic().chapters.clear();
+    logic().jumpToChapter(1);
+    await settle(tester);
+    data.requests.clear();
+    old = logic();
+    await close(tester);
+    gate.complete();
+    await settle(tester);
+    expect(data.requests, isEmpty);
+    expect(old.chapters.isEmpty, isTrue);
+    await old.chapters.extend(2);
+    expect(data.requests, isEmpty);
+  });
+
+  for (final mode in ['1', '3', '6']) {
+    testWidgets('there is no image to collect at a failed chapter: mode $mode',
+        (tester) async {
+      appdata.settings[9] = mode;
+      final data = comic([2, 2]);
+      data.broken.add(2);
+      await open_(tester, data);
+      for (int i = 0; i < 2; i++) {
+        logic().jumpToNextPage();
+        await settle(tester);
+      }
+      expect(find.textContaining('no connection'), findsOneWidget);
+      expect(await offered(tester), isEmpty);
+      logic().tools = true;
+      logic().update();
+      await settle(tester);
+      await settle(tester);
+      for (final icon in [
+        Icons.favorite_outline,
+        Icons.save_alt,
+        Icons.share
+      ]) {
+        await tester.tap(find.byIcon(icon));
+        await tester.runAsync(
+            () => Future.delayed(const Duration(milliseconds: 50)));
+        await settle(tester);
+        expect(find.text('屏幕上没有图片'), findsWidgets);
+        // The toast covers the buttons.
+        await tester.pump(const Duration(seconds: 3));
+        await settle(tester);
+      }
+      expect(
+          ImageFavoriteManager.getAll().where((e) => e.id == 'fake-${data.id}'),
+          isEmpty);
+      // The page before can be collected.
+      logic().jumpToLastPage();
+      await settle(tester);
+      await tester.pump(const Duration(seconds: 3));
+      expect(await offered(tester),
+          mode == '6' ? [(1, 1), (1, 2)] : [(1, 2)]);
+      await close(tester);
+    });
+  }
+
+  testWidgets('settings change while reading', (tester) async {
+    final data = comic([4, 1, 1, 6]);
+    await open_(tester, data);
+    final options = ['从左至右', '从右至左', '从上至下', '从上至下(连续)', '双页', '双页(反向)'];
+    Future<void> openSettings() async {
+      logic().tools = true;
+      logic().update();
+      await settle(tester);
+      await settle(tester);
+      await tester.tap(find.byIcon(Icons.settings));
+      await settle(tester);
+    }
+
+    for (final mode in [1, 4, 5, 2, 6, 3, 4]) {
+      await openSettings();
+      await tester.tap(find.text('阅读模式'));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(ListTile, options[mode - 1]));
+      await settle(tester);
+      expect(logic().readingMethod.index, mode - 1);
+      expect(position(), (1, 1));
+      expect(visiblePages(tester, data, 1), contains(1));
+
+      // The next chapters follow only while the setting is on.
+      logic().jumpToPage(3);
+      await settle(tester);
+      for (final on in [false, true]) {
+        await openSettings();
+        final toggle = find.descendant(
+            of: find.widgetWithText(ListTile, '自动接续下一章'),
+            matching: find.byType(Switch));
+        await tester.ensureVisible(toggle);
+        await settle(tester);
+        await tester.tap(toggle);
+        await settle(tester);
+        App.globalBack();
+        await settle(tester);
+        logic().tools = false;
+        logic().update();
+        await settle(tester);
+        expect(logic().autoNextChapter, on);
+        expect(position(), (1, 3), reason: 'mode $mode');
+        expect(visiblePages(tester, data, 1), contains(3));
+      }
+      for (int i = 0; i < 20 && !logic().isFinished; i++) {
+        logic().jumpToNextPage();
+        await settle(tester);
+      }
+      expect(logic().order, 4, reason: 'mode $mode');
+      expect(visiblePages(tester, data, 4), contains(6), reason: 'mode $mode');
+      logic().jumpToChapter(1);
+      await settle(tester);
+    }
+    expect(data.requests.toSet().length, data.requests.length);
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  testWidgets('the slider reaches the end of the last chapter',
+      (tester) async {
+    final data = comic([2, 4]);
+    await open_(tester, data, ep: 2);
+    logic().jumpToPage(4);
+    await settle(tester);
+    // The page is at the bottom, the one before is at the top.
+    expect(tester.getTopLeft(pageImage(data, 2, 4)).dy, greaterThan(0));
+    expect(position(), (2, 4));
+    logic().jumpToPage(3);
+    await settle(tester);
+    expect(position(), (2, 3));
+    // Going on where nothing moves any more
+    await scroll(tester, 400);
+    await scroll(tester, 400);
+    expect(position(), (2, 4));
     await close(tester);
   });
 }

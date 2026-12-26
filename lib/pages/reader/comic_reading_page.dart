@@ -175,16 +175,13 @@ class ComicReadingPage extends StatelessWidget {
 
   /// Each comic of a series keeps its own history.
   void _updateSeriesHistory(ComicReadingPageLogic logic, bool updateMePage) {
-    // The chapter is still loading, or failed to load.
-    if (logic.urls.isEmpty) return;
     final (data, ep) = readingData.resolve(logic.order);
     final history = data.ensureHistory();
     if (history == null) return;
     history.ep = ep;
     history.page = logic.index.clamp(1, logic.length);
     history.maxPage = logic.length;
-    if (logic.order == readingData.eps!.length &&
-        logic.index >= logic.length) {
+    if (logic.order == readingData.eps!.length && logic.isLastPage) {
       history.ep = 0;
       history.page = 0;
     }
@@ -192,18 +189,26 @@ class ComicReadingPage extends StatelessWidget {
   }
 
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
+    // The chapter is still loading, or failed to load. Keep the position in the
+    // chapter which was shown before.
+    if (logic!.urls.isEmpty) {
+      if (updateMePage) {
+        scheduleMicrotask(
+            () => StateController.findOrNull(tag: "me_page")?.update());
+      }
+      return;
+    }
     if (readingData is SeriesReadingData) {
-      _updateSeriesHistory(logic!, updateMePage);
+      _updateSeriesHistory(logic, updateMePage);
       return;
     }
     if (history == null) return;
     if (readingData.hasEp) {
-      if (logic!.order == 1 && logic.index == 1) {
+      if (logic.order == 1 && logic.index == 1) {
         history?.ep = 0;
         history?.page = 0;
       } else {
-        if (logic.order == readingData.eps?.length &&
-            logic.index == logic.length) {
+        if (logic.order == readingData.eps?.length && logic.isLastPage) {
           history?.ep = 0;
           history?.page = 0;
         } else {
@@ -212,7 +217,7 @@ class ComicReadingPage extends StatelessWidget {
         }
       }
     } else {
-      if (logic!.index == 1) {
+      if (logic.index == 1) {
         history?.ep = 0;
         history?.page = 0;
       } else {
@@ -254,7 +259,7 @@ class ComicReadingPage extends StatelessWidget {
                 ?.setDarkTheme());
       }
     }, dispose: (logic) {
-      logic.closeHd();
+      logic.close();
       //清除缓存并减小最大缓存
       BaseImageProvider.clearCache();
       BaseImageProvider.setCacheSizeLimit(50 * 1024 * 1024);
@@ -271,7 +276,7 @@ class ComicReadingPage extends StatelessWidget {
       ComicImage.clear();
       StateController.remove<ComicReadingPageLogic>();
       // 更新本地收藏
-      final (current, _) = readingData.resolve(logic.order);
+      final (current, _) = readingData.resolve(logic.shownOrder ?? logic.order);
       LocalFavoritesManager().onReadEnd(current.favoriteId, current.favoriteType);
       // 保存历史记录
       _updateHistory(logic, true);
@@ -311,7 +316,6 @@ class ComicReadingPage extends StatelessWidget {
           floatingActionButton: buildEpChangeButton(logic),
           body: StateBuilder<ComicReadingPageLogic>(builder: (logic) {
             if (logic.isLoading) {
-              logic.markRead();
               loadInfo(logic);
               return const Center(
                 child: CircularProgressIndicator(),
@@ -487,7 +491,7 @@ class ComicReadingPage extends StatelessWidget {
     logic.urls = [];
     final view = logic.viewId;
     final res = await logic.chapters.load(logic.order);
-    // Another chapter was opened while this one was loading.
+    // Another chapter was opened, or the reader was closed.
     if (view != logic.viewId || !logic.isLoading) return;
     if (res.error) {
       logic.errorMessage = res.errorMessage;
@@ -527,27 +531,17 @@ class ComicReadingPage extends StatelessWidget {
 
   /// The image to share, save or collect.
   ///
-  /// Asks when [ReadingMethod.topToBottomContinuously] shows several images,
-  /// they may belong to different chapters.
+  /// Asks when there are several images on the screen, they may belong to
+  /// different chapters. Null if there is none, e.g. at a chapter which could
+  /// not be loaded.
   Future<(ReaderChapter, int)?> selectImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
-    final current = logic.chapters[logic.order];
-    if (current == null) return null;
-    final fallback = (current, (logic.index - 1).clamp(0, logic.length - 1));
-    if (logic.readingMethod != ReadingMethod.topToBottomContinuously) {
-      return fallback;
+    final items = logic.visibleImages;
+    if (items.isEmpty) {
+      showToast(message: "屏幕上没有图片".tl);
+      return null;
     }
-    final indices = logic.itemScrollListener.itemPositions.value
-        .map((e) => e.index)
-        .toList()
-      ..sort();
-    final items = [
-      for (final index in indices)
-        if (logic.chapters.pageAt(index) case final item?) item
-    ];
-    if (items.length < 2) {
-      return items.firstOrNull ?? fallback;
-    }
+    if (items.length == 1) return items.first;
     final severalChapters = items.first.$1 != items.last.$1;
     (ReaderChapter, int)? res;
     await showDialog(
