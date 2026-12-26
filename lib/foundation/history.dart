@@ -359,6 +359,25 @@ class HistoryManager {
         item.maxPage
       ];
 
+  /// Use what is left of an entry that can not be read for [item], which
+  /// replaces it. Otherwise no progress could ever be saved for that comic.
+  static void _recover(Row row, History item) {
+    item.readEpisode = {
+      ...?History._parseEpisodes(row["readEpisode"]),
+      ...item.readEpisode
+    };
+    if (row["max_page"] case final int maxPage) item.maxPage ??= maxPage;
+    final ep = row["ep"], page = row["page"];
+    if (ep is int && page is int) {
+      item.ep = ep;
+      item.page = page;
+    } else if (ep is int && item.ep == 0 && item.page == 0) {
+      // The start of the chapter, 0 would mean that there is no position.
+      item.ep = ep;
+      item.page = ep == 0 ? 0 : 1;
+    }
+  }
+
   void _insert(List<Object?> row) {
     _db.execute("""
       insert or ignore into history (${_columns.join(', ')})
@@ -366,7 +385,8 @@ class HistoryManager {
     """, row);
   }
 
-  /// add history. if exists, update time.
+  /// add history. if exists, update time. An entry that is not readable is
+  /// replaced, [newItem] then gets what is left of its progress.
   ///
   /// This function would be called when user start reading.
   Future<void> addHistory(History newItem) async {
@@ -376,6 +396,12 @@ class HistoryManager {
     """, [newItem.target]);
     if (res.isEmpty) {
       _insert(toRow(newItem));
+    } else if (_readRows(res).isEmpty) {
+      _recover(res.first, newItem);
+      _db.execute("""
+        insert or replace into history (${_columns.join(', ')})
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      """, toRow(newItem));
     } else {
       _db.execute("""
         update history
