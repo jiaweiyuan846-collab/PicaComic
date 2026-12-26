@@ -451,15 +451,15 @@ class DownloadPage extends StatelessWidget {
     }
   }
 
-  void showExporting(Future<bool> Function() task) async {
+  void showExporting(Future<bool?> Function() task) async {
     // 等待菜单关闭
     await Future.delayed(const Duration(milliseconds: 200));
     final controller = showLoadingDialog(App.globalContext!,
         barrierDismissible: false, allowCancel: false, message: "打包中".tl);
     final res = await task();
     controller.close();
-    if (!res) {
-      showToast(message: "导出失败".tl);
+    if (res == false) {
+      showToast(message: ["导出失败".tl, exportMessage].nonNulls.join("\n"));
     }
   }
 

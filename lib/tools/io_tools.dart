@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
@@ -31,87 +32,148 @@ Future<double> getFolderSize(Directory directory) {
   return Isolate.run(() => Directory(path).getMBSizeSync());
 }
 
-Future<bool> exportComic(String id, String name,
-    [List<String>? epNames]) async {
+int _runningComicExports = 0;
+
+String _comicStagingRoot() {
   try {
-    name = sanitizeFileName(name);
-    var data = ExportComicData(
-      id,
-      downloadManager.path!,
-      name,
-      epNames,
-      downloadManager.getDirectory(id),
-    );
-    var res = await compute(runningExportComic, data);
-    if (!res) {
-      return false;
-    }
-
-    if (App.isMobile) {
-      var params =
-          SaveFileDialogParams(sourceFilePath: '${data.path}$pathSep$name.zip');
-      await FlutterFileDialog.saveFile(params: params);
-    } else {
-      final FileSaveLocation? result =
-          await getSaveLocation(suggestedName: '$name.zip');
-
-      if (result != null) {
-        const String mimeType = 'application/zip';
-        final XFile textFile =
-            XFile('${data.path}$pathSep$name.zip', mimeType: mimeType);
-        await textFile.saveTo(result.path);
-      }
-    }
-
-    await File('${data.path}$pathSep$name.zip').delete();
-    return true;
-  } catch (e) {
-    return false;
+    return '${App.cachePath}/comic_export_staging';
+  } catch (_) {
+    return '${Directory.systemTemp.path}/pica_comic_export_staging';
   }
 }
 
-Future<bool> exportComics(List<DownloadedItem> comics) async {
-  try {
-    var exportDatas = <ExportComicData>[];
-    for (var comic in comics) {
-      var id = comic.id;
-      var name = sanitizeFileName(comic.name);
-      var path = downloadManager.path;
-      var epNames = comic.eps;
-      exportDatas.add(ExportComicData(
-        id,
-        path!,
-        name,
-        epNames,
-        downloadManager.getDirectory(id),
-      ));
+/// Create a fresh staging `.part` next to [outPath], or null if its folder is
+/// not writable.
+File? _createExportPart(String outPath) {
+  for (var i = 0; i < 8; i++) {
+    final candidate = File('$outPath.${Random.secure().nextInt(1 << 32)}.part');
+    if (candidate.existsSync()) continue;
+    try {
+      candidate.createSync(exclusive: true);
+      return candidate;
+    } on PathExistsException {
+      continue;
+    } on FileSystemException {
+      // The user only gave access to the chosen file, not to its folder.
+      return null;
     }
-    if (!await Isolate.run(() => runningExportComics(exportDatas))) {
+  }
+  return null;
+}
+
+Directory _openComicStaging() {
+  final parent = Directory(_comicStagingRoot());
+  if (_runningComicExports == 1 && parent.existsSync()) {
+    try {
+      parent.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Every export uses its own subfolder.
+    }
+  }
+  parent.createSync(recursive: true);
+  return parent.createTempSync();
+}
+
+Future<bool?> _exportComics(
+  List<ExportComicData> comics, {
+  String? outPath,
+  String suggestedName = 'comics.zip',
+}) async {
+  exportMessage = null;
+  if (comics.isEmpty) return false;
+  Directory? staging;
+  File? part;
+  var usingStaging = false;
+  try {
+    final mobileDialog = outPath == null && App.isMobile;
+    if (outPath == null && !mobileDialog) {
+      final result = await getSaveLocation(suggestedName: suggestedName);
+      if (result == null) return null;
+      outPath = result.path;
+    }
+    final bool inPlace;
+    if (mobileDialog) {
+      inPlace = false;
+    } else {
+      part = _createExportPart(outPath!);
+      inPlace = part == null;
+    }
+    final String to;
+    if (mobileDialog || inPlace) {
+      usingStaging = true;
+      _runningComicExports++;
+      staging = _openComicStaging();
+      to = '${staging.path}/$suggestedName';
+    } else {
+      to = part!.path;
+    }
+    final ok = await Isolate.run(() => _zipComics(comics, to));
+    if (!ok) {
+      await part?.deleteIgnoreError();
       return false;
     }
-    if (App.isMobile) {
-      var params = SaveFileDialogParams(
-          sourceFilePath: '${downloadManager.path}/comics.zip');
-      await FlutterFileDialog.saveFile(params: params);
-    } else {
-      final FileSaveLocation? result =
-          await getSaveLocation(suggestedName: 'comics.zip');
 
-      if (result != null) {
-        const String mimeType = 'application/zip';
-        final XFile textFile =
-            XFile('${downloadManager.path}/comics.zip', mimeType: mimeType);
-        await textFile.saveTo(result.path);
-      }
-    }
-    var file = File('${downloadManager.path}/comics.zip');
-    if (file.existsSync()) {
-      await file.delete();
+    if (mobileDialog) {
+      final saved = await FlutterFileDialog.saveFile(
+        params: SaveFileDialogParams(sourceFilePath: to),
+      );
+      if (saved == null) return null;
+    } else if (inPlace) {
+      await _writeInPlace(to, File(outPath!), '${staging!.path}/old');
+    } else {
+      await part!.rename(outPath!);
     }
     return true;
-  } catch (e) {
+  } catch (e, s) {
+    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    await part?.deleteIgnoreError();
+    if (e is _OldBackupMoved) {
+      exportMessage = "$e";
+      if (e.path == '${staging?.path}/old') staging = null;
+    }
     return false;
+  } finally {
+    await staging?.deleteIgnoreError(recursive: true);
+    if (usingStaging) _runningComicExports--;
   }
+}
+
+/// Export a single comic to a user-chosen zip. Returns null if canceled.
+Future<bool?> exportComic(String id, String name,
+    [List<String>? epNames]) async {
+  final path = downloadManager.path;
+  if (path == null) return false;
+  String safeName;
+  try {
+    safeName = sanitizeFileName(name);
+  } catch (_) {
+    safeName = sanitizeFileName(id);
+  }
+  final data = ExportComicData(
+    id,
+    path,
+    name,
+    epNames,
+    downloadManager.getDirectory(id),
+  );
+  return _exportComics([data], suggestedName: '$safeName.zip');
+}
+
+/// Export multiple comics to a user-chosen zip. Returns null if canceled.
+Future<bool?> exportComics(List<DownloadedItem> comics) async {
+  final path = downloadManager.path;
+  if (path == null || comics.isEmpty) return false;
+  final exportDatas = [
+    for (final comic in comics)
+      ExportComicData(
+        comic.id,
+        path,
+        comic.name,
+        comic.eps,
+        downloadManager.getDirectory(comic.id),
+      ),
+  ];
+  return _exportComics(exportDatas, suggestedName: 'comics.zip');
 }
 
 Future<bool> exportPdf(String pdfPath) async {
@@ -151,10 +213,17 @@ class ExportComicData {
 }
 
 Future<bool> runningExportComic(ExportComicData data) async =>
-    _zipComics([data], '${data.path}/${data.name}.zip');
+    (await _exportComics([data],
+        outPath: '${data.path}/${data.name}.zip',
+        suggestedName: '${data.name}.zip')) ==
+    true;
 
 Future<bool> runningExportComics(List<ExportComicData> datas) async =>
-    _zipComics(datas, "${datas.first.path}/comics.zip");
+    datas.isEmpty
+        ? false
+        : (await _exportComics(datas,
+                outPath: "${datas.first.path}/comics.zip")) ==
+            true;
 
 /// What a download writes before it has a complete file, see [DownloadingItem],
 /// [EhDownloadingItem] and [DownloadManager].
@@ -166,31 +235,93 @@ bool _isUnfinished(FileSystemEntity entry) => entry is Directory
             r'temp\.zip(\.part|\.download|\.download\.tmp)?)$')
         .hasMatch(entry.name);
 
+String _uniqueZipSegment(Set<String> usedLower, String raw, String fallback) {
+  String clean;
+  try {
+    clean = sanitizeFileName(raw);
+  } catch (_) {
+    clean = fallback;
+  }
+  var name = clean;
+  for (var i = 1; usedLower.contains(name.toLowerCase()); i++) {
+    name = sanitizeFileName('($i)$clean');
+  }
+  usedLower.add(name.toLowerCase());
+  return name;
+}
+
 bool _zipComics(List<ExportComicData> comics, String fileName) {
   try {
+    if (comics.isEmpty) return false;
+    final outName = File(fileName).name.toLowerCase();
+    bool isOwn(FileSystemEntity entry) =>
+        entry is File &&
+        entry.name.toLowerCase() == outName &&
+        File(fileName).existsSync() &&
+        FileSystemEntity.identicalSync(entry.path, fileName);
+    var totalPages = 0;
+    final usedComics = <String>{};
     final zipFile = ZipFile.open(fileName);
     try {
-      for (final comic in comics) {
-        final folder = sanitizeFileName(comic.name);
-        void add(Directory directory, String name) {
-          for (final entry in directory.listSync()) {
-            // More chapters of it may be downloading right now.
-            if (_isUnfinished(entry)) continue;
+      for (var c = 0; c < comics.length; c++) {
+        final comic = comics[c];
+        final folder = _uniqueZipSegment(usedComics, comic.name, 'Comic ${c + 1}');
+        final usedInComic = <String>{};
+        var comicPages = 0;
+        final rootDir = Directory("${comic.path}/${comic.directory}");
+        final files = <File>[];
+        final chapters = <(int, Directory)>[];
+        for (final entry in rootDir.listSync()) {
+          // More chapters of it may be downloading right now.
+          if (_isUnfinished(entry) || isOwn(entry)) continue;
+          if (entry is Directory) {
+            chapters.add((int.parse(entry.name), entry));
+          } else if (entry is File) {
+            files.add(entry);
+          }
+        }
+        chapters.sort((a, b) => a.$1.compareTo(b.$1));
+        for (final file in files) {
+          final entryName = _uniqueZipSegment(usedInComic, file.name, file.name);
+          zipFile.addFile('$folder/$entryName', file.path);
+          if (file.name.toLowerCase() != 'cover.jpg') comicPages++;
+        }
+        void addChapterFiles(Directory dir, String prefix) {
+          final usedHere = <String>{};
+          for (final entry in dir.listSync()) {
+            if (_isUnfinished(entry) || isOwn(entry)) continue;
             if (entry is Directory) {
-              final index = int.parse(entry.name) - 1;
-              final title = comic.epNames?.elementAtOrNull(index) ??
-                  "Chapter ${index + 1}";
-              add(entry, "$folder/${sanitizeFileName(title)}");
-            } else {
-              zipFile.addFile("$name/${entry.name}", entry.path);
+              final sub = _uniqueZipSegment(usedHere, entry.name, entry.name);
+              addChapterFiles(entry, '$prefix/$sub');
+            } else if (entry is File) {
+              final entryName =
+                  _uniqueZipSegment(usedHere, entry.name, entry.name);
+              zipFile.addFile('$prefix/$entryName', entry.path);
+              comicPages++;
             }
           }
         }
 
-        add(Directory("${comic.path}/${comic.directory}"), folder);
+        for (final (chapterNum, dir) in chapters) {
+          final index = chapterNum - 1;
+          final rawTitle = (index >= 0
+                  ? comic.epNames?.elementAtOrNull(index)
+                  : null) ??
+              'Chapter ${index + 1}';
+          final chapterFolder =
+              _uniqueZipSegment(usedInComic, rawTitle, 'Chapter ${index + 1}');
+          addChapterFiles(dir, '$folder/$chapterFolder');
+        }
+        if (comicPages == 0) {
+          throw const FormatException('No pages to export');
+        }
+        totalPages += comicPages;
       }
     } finally {
       zipFile.close();
+    }
+    if (totalPages == 0 || zipEntries(fileName).isEmpty) {
+      throw const FormatException('Empty zip');
     }
     return true;
   } catch (e, s) {
@@ -785,6 +916,69 @@ Future<bool?> runExportData(bool includeDownload) async {
   return true;
 }
 
+/// Import failed and rolling back original sources/cookies also failed;
+/// the originals were preserved at [path].
+class _ImportRollbackPreserved implements Exception {
+  final String message;
+  final Object cause;
+
+  const _ImportRollbackPreserved(this.message, this.cause);
+
+  @override
+  String toString() => '$message ($cause)';
+}
+
+/// Move un-restored originals out of [staging] to a protected folder under
+/// [dataPath] that is never auto-cleaned.
+({String? path, bool keepStaging}) _preserveFailedRollback(
+    String dataPath, String staging,
+    {required bool sources, required bool cookies}) {
+  final oldSources = Directory('$staging/old_sources');
+  final oldCookies = File('$staging/previous_cookies.db');
+  final hasSources = sources && oldSources.existsSync();
+  final hasCookies = cookies && oldCookies.existsSync();
+  if (!hasSources && !hasCookies) return (path: null, keepStaging: false);
+
+  final recoveryRoot = Directory('$dataPath/import_recovery');
+  Directory? target;
+  var movedAny = false;
+  var keepStaging = false;
+  try {
+    recoveryRoot.createSync(recursive: true);
+    final dirName = findFreeName(
+        [recoveryRoot.path], 'backup_${DateTime.now().millisecondsSinceEpoch}');
+    target = Directory('${recoveryRoot.path}/$dirName')..createSync();
+  } catch (_) {
+    return (path: staging, keepStaging: true);
+  }
+  if (hasSources) {
+    try {
+      oldSources.renameSync('${target.path}/comic_source');
+      movedAny = true;
+    } catch (_) {
+      keepStaging = true;
+    }
+  }
+  if (hasCookies) {
+    try {
+      oldCookies.renameSync('${target.path}/cookies.db');
+      movedAny = true;
+    } catch (_) {
+      keepStaging = true;
+    }
+  }
+  if (!movedAny) {
+    try {
+      target.deleteSync();
+    } catch (_) {}
+    return (path: staging, keepStaging: true);
+  }
+  return (
+    path: keepStaging ? '${target.path}, $staging' : target.path,
+    keepStaging: keepStaging
+  );
+}
+
 /// Why the last [importData] failed, or what it had to leave out.
 String? importMessage;
 
@@ -833,6 +1027,7 @@ Future<bool> importData(
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
     importMessage = switch (e) {
+      _ImportRollbackPreserved() => e.message,
       UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
       FormatException() => "文件已损坏, 当前的数据未改动".tl,
       StateError() => e.message,
@@ -876,6 +1071,7 @@ Future<Map<String, dynamic>> importBackup(String file,
   Future<void> Function(bool success)? finishLibrary;
   void Function()? undoCookies;
   void Function()? undoSources;
+  var keepStaging = false;
   try {
     // Read everything before changing anything.
     final Map<String, dynamic> json;
@@ -986,22 +1182,42 @@ Future<Map<String, dynamic>> importBackup(String file,
     }
     LocalFavoritesManager().updateUI();
     return json;
-  } catch (_) {
+  } catch (err) {
     await undoAppdata?.call();
+    var cookiesUndoFailed = false;
+    var sourcesUndoFailed = false;
     try {
       undoCookies?.call();
     } catch (e) {
+      cookiesUndoFailed = true;
       Log.error("importData", "Could not restore the cookies (${e.runtimeType})");
     }
     try {
       undoSources?.call();
     } catch (e) {
+      sourcesUndoFailed = true;
       Log.error("importData", "Could not restore comic sources ($e)");
+    }
+    if (cookiesUndoFailed || sourcesUndoFailed) {
+      final preserved = _preserveFailedRollback(
+        path,
+        staging,
+        sources: sourcesUndoFailed,
+        cookies: cookiesUndoFailed,
+      );
+      if (preserved.keepStaging) keepStaging = true;
+      if (preserved.path case final savedPath?) {
+        final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
+        onNotice?.call(notice);
+        throw _ImportRollbackPreserved(notice, err);
+      }
     }
     rethrow;
   } finally {
     await finishLibrary?.call(false);
-    await Directory(staging).deleteIgnoreError(recursive: true);
+    if (!keepStaging) {
+      await Directory(staging).deleteIgnoreError(recursive: true);
+    }
   }
 }
 

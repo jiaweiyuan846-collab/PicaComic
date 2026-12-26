@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
@@ -476,6 +477,47 @@ void main() {
       HistoryManager().remove('legacy-json-h');
       LocalFavoritesManager().deleteFolder('LegacyFolder');
     });
+
+    test(
+        'cookie replace failure before modifying live cookies does not falsely report rollback failure',
+        () async {
+      final srcDir = Directory('${App.dataPath}/comic_source');
+      if (srcDir.existsSync()) srcDir.deleteSync(recursive: true);
+      srcDir.createSync(recursive: true);
+      final recoveryDir = Directory('${App.dataPath}/import_recovery');
+      if (recoveryDir.existsSync()) recoveryDir.deleteSync(recursive: true);
+
+      // Export a backup carrying cookies and a comic source.
+      setCookie('backup-session');
+      File('${srcDir.path}/from_backup.data').writeAsStringSync('{"k":"b"}');
+      final backupPath = '${root.path}/cookie-replace-fail.picadata';
+      await exportDataToFile(false, backupPath);
+      addTearDown(() {
+        if (File(backupPath).existsSync()) File(backupPath).deleteSync();
+      });
+
+      // Restore distinct local state before attempting import.
+      File('${srcDir.path}/from_backup.data').deleteSync();
+      File('${srcDir.path}/local.data').writeAsStringSync('{"k":"local"}');
+      setCookie('keep-session');
+
+      final ok = await IOOverrides.runWithIOOverrides(
+        () => importData(backupPath, true),
+        _FailStagedCookieRenameOverrides(),
+      );
+
+      expect(ok, isFalse);
+      expect(importMessage, isNull,
+          reason:
+              'failing before cookies.db is replaced must not falsely claim rollback failed');
+      expect(recoveryDir.existsSync(), isFalse,
+          reason:
+              'previous_cookies.db copy must not be moved to import_recovery when live cookies were untouched');
+      expect(getCookie(), 'keep-session');
+      expect(File('${srcDir.path}/local.data').readAsStringSync(),
+          '{"k":"local"}');
+      expect(Directory('${App.dataPath}/import_staging').listSync(), isEmpty);
+    });
   });
 
   group('Cleanup, rename and reorder safety acceptance', () {
@@ -614,4 +656,40 @@ void main() {
       fav.deleteFolder('SyncedFav');
     });
   });
+}
+
+final class _FailStagedCookieRenameOverrides extends IOOverrides {
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    final norm = path.replaceAll('\\', '/');
+    if (norm.contains('/import_staging/') && norm.endsWith('/cookies.db')) {
+      return _FailRenameFile(file);
+    }
+    return file;
+  }
+}
+
+class _FailRenameFile implements File {
+  _FailRenameFile(this._inner);
+
+  final File _inner;
+
+  @override
+  String get path => _inner.path;
+
+  @override
+  bool existsSync() => _inner.existsSync();
+
+  @override
+  int lengthSync() => _inner.lengthSync();
+
+  @override
+  File renameSync(String newPath) {
+    throw FileSystemException('Simulated locked cookies.db', newPath);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName}');
 }
