@@ -4,27 +4,36 @@ void hideAllMessages() {
   _OverlayWidgetState.removeAll();
 }
 
-void showToast({required String message, Widget? icon, Widget? trailing}) {
+void showToast(
+    {required String message,
+    Widget? icon,
+    Widget? trailing,
+    int maxLines = 3,
+    Duration duration = const Duration(seconds: 2)}) {
   var newEntry = OverlayEntry(
       builder: (context) => _ToastOverlay(
             message: message,
             icon: icon,
             trailing: trailing,
+            maxLines: maxLines,
           ));
 
   _OverlayWidgetState.addOverlay(newEntry);
 
-  Timer(const Duration(seconds: 2), () => _OverlayWidgetState.remove(newEntry));
+  Timer(duration, () => _OverlayWidgetState.remove(newEntry));
 }
 
 class _ToastOverlay extends StatelessWidget {
-  const _ToastOverlay({required this.message, this.icon, this.trailing});
+  const _ToastOverlay(
+      {required this.message, this.icon, this.trailing, this.maxLines = 3});
 
   final String message;
 
   final Widget? icon;
 
   final Widget? trailing;
+
+  final int maxLines;
 
   @override
   Widget build(BuildContext context) {
@@ -45,11 +54,13 @@ class _ToastOverlay extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (icon != null) icon!.paddingRight(8),
-                Text(
-                  message,
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w500),
-                  maxLines: 3,
+                Flexible(
+                  child: Text(
+                    message,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w500),
+                    maxLines: maxLines,
+                  ),
                 ),
                 if (trailing != null) trailing!.paddingLeft(8)
               ],

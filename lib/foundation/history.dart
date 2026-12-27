@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -62,6 +63,33 @@ final class HistoryType {
     } else {
       return ComicSource.fromIntKey(value);
     }
+  }
+
+  /// Also finds built-in sources that are turned off. The same source can have
+  /// several numbers: nhentai is 5 here and 6 in the favorites, and a custom
+  /// source uses the hash of its key.
+  ComicSource? get _knownSource {
+    final key = value >= 0 && value < builtInSources.length
+        ? builtInSources[value]
+        : value == 6
+            ? "nhentai"
+            : builtInSources.where((e) => e.hashCode == value).firstOrNull;
+    return key == null
+        ? ComicSource.fromIntKey(value)
+        : ComicSource.builtIn.firstWhere((e) => e.key == key);
+  }
+
+  String get sourceName => _knownSource?.name ?? name;
+
+  /// Whether both sources are known and are not the same one. An entry of an
+  /// unknown source can belong to any, its progress must not be lost.
+  bool conflictsWith(HistoryType other) {
+    if (value == other.value) return false;
+    final a = _knownSource, b = other._knownSource;
+    if (a == null || b == null) return false;
+    final names = {a.key.toLowerCase(), a.name.toLowerCase()};
+    return !names.contains(b.key.toLowerCase()) &&
+        !names.contains(b.name.toLowerCase());
   }
 }
 
@@ -190,7 +218,7 @@ base class History extends LinkedListEntry<History> {
     int ep = 0,
     int page = 0,
   }) async {
-    var history = await HistoryManager().find(model.target);
+    var history = await HistoryManager().find(model.target, model.historyType);
     if (history != null) {
       return history;
     }
@@ -565,11 +593,26 @@ class HistoryManager {
     """, row);
   }
 
+  /// The comic of another source that uses the only entry [target] can have.
+  /// That entry is kept, nothing is saved for the comic of [type].
+  ({String title, HistoryType type})? findOther(
+      String target, HistoryType type) {
+    final row = _db.select(
+        "select title, type from history where target == ?;",
+        [target]).firstOrNull;
+    if (row?["type"] case final int value
+        when HistoryType(value).conflictsWith(type)) {
+      return (title: "${row!["title"] ?? ""}", type: HistoryType(value));
+    }
+    return null;
+  }
+
   /// add history. if exists, update time. An entry that is not readable is
   /// replaced, [newItem] then gets what is left of its progress.
   ///
   /// This function would be called when user start reading.
   Future<void> addHistory(History newItem) async {
+    if (findOther(newItem.target, newItem.type) != null) return;
     var res = _db.select("""
       select * from history
       where target == ?;
@@ -599,6 +642,7 @@ class HistoryManager {
   ///退出阅读器时调用此函数, 修改阅读位置
   Future<void> saveReadHistory(History history,
       [bool updateMePage = true, DateTime? time]) async {
+    if (findOther(history.target, history.type) != null) return;
     _db.execute("BEGIN IMMEDIATE;");
     try {
       final latest = findSync(history.target);
@@ -657,8 +701,8 @@ class HistoryManager {
     updateCache();
   }
 
-  Future<History?> find(String target) async {
-    return findSync(target);
+  Future<History?> find(String target, [HistoryType? type]) async {
+    return findSync(target, type);
   }
 
   void updateCache() {
@@ -671,7 +715,8 @@ class HistoryManager {
     }
   }
 
-  History? findSync(String target) {
+  /// With [type], the entry of a comic of another source is not returned.
+  History? findSync(String target, [HistoryType? type]) {
     if(_cachedHistory == null) {
       updateCache();
     }
@@ -683,7 +728,10 @@ class HistoryManager {
       select * from history
       where target == ?;
     """, [target]);
-    return _readRows(res).firstOrNull;
+    final history = _readRows(res).firstOrNull;
+    return type != null && history != null && history.type.conflictsWith(type)
+        ? null
+        : history;
   }
 
   List<History> getAll() {

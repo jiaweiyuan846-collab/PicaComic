@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/download.dart';
@@ -56,6 +57,13 @@ final class FavoriteType {
     }
     return ComicType.other;
   }
+
+  /// 历史记录中的编号与收藏不同
+  HistoryType get historyType => switch (comicType) {
+        ComicType.nhentai => HistoryType.nhentai,
+        ComicType.htFavorite => HistoryType.htmanga,
+        _ => HistoryType(key),
+      };
 
   ComicSource get comicSource {
     if (key <= 6) {

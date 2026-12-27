@@ -143,7 +143,7 @@ void main() {
   test('a readable entry only gets a new time', () async {
     // Also in the formats that are not written anymore.
     for (final episodes in ["'1,2'", "'[1, 2]'", "'what'", 'NULL']) {
-      store('fine', '1, 3, 2, 7, $episodes, 9');
+      store('fine', '1, 0, 2, 7, $episodes, 9');
       final before = stored('fine');
       final item = History.fromModel(model: _Comic('fine'), ep: 5, page: 6);
       await HistoryManager().addHistory(item);
