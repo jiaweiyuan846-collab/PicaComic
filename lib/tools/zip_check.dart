@@ -135,10 +135,10 @@ bool _isBadName(String name) => Platform.isWindows
 
 /// Throws a [FormatException] if the names in a zip do not fit on this system,
 /// so that it can never be unpacked here.
-void _checkNames(String path) {
+void _checkNames(List<_Entry> entries) {
   // Whether it is a file, by path.
   final paths = <String, bool>{};
-  for (final entry in _readDirectory(path)) {
+  for (final entry in entries) {
     final parts = entry.name
         .split(_separator)
         .where((part) => part.isNotEmpty && part != '.')
@@ -164,50 +164,110 @@ void _checkNames(String path) {
   }
 }
 
-/// Unpack every file of a zip in memory. Throws a [FormatException] if one can
-/// not be unpacked, is not what the directory of the zip says, or has a name
-/// that is not possible here.
-void _checkContent(String path) {
-  _checkNames(path);
-  final entries = _readDirectory(path);
+/// Unpack every file of a zip directly into [destination] while verifying its
+/// names, headers, size and CRC-32. Large files are streamed directly to disk.
+///
+/// Throws a [FormatException] if the zip or its names are invalid, even if
+/// writing to [destination] also fails. Throws a [FileSystemException] if the
+/// zip is valid but could not be saved here.
+void _checkContent(String path, String destination, List<_Entry> entries) {
+  _checkNames(entries);
   final file = File(path).openSync();
+  FileSystemException? writeError;
   try {
+    final length = file.lengthSync();
     for (final entry in entries) {
-      if (_isFolder(entry)) continue;
-      if (entry.offset < 0) throw const FormatException('Damaged zip');
+      final parts = entry.name
+          .split(_separator)
+          .where((part) => part.isNotEmpty && part != '.')
+          .toList();
+      if (_isFolder(entry)) {
+        if (parts.isNotEmpty && writeError == null) {
+          try {
+            Directory('$destination/${parts.join(Platform.pathSeparator)}')
+                .createSync(recursive: true);
+          } on FileSystemException catch (e) {
+            writeError = e;
+          }
+        }
+        continue;
+      }
+      if (entry.offset < 0 || entry.packed < 0 || entry.size < 0) {
+        throw const FormatException('Damaged zip');
+      }
+      if (entry.method != 0 && entry.method != 8) {
+        throw const FormatException('Damaged zip');
+      }
       file.setPositionSync(entry.offset);
       final header = ByteData.sublistView(file.readSync(30));
       if (header.lengthInBytes < 30 ||
           header.getUint32(0, Endian.little) != 0x04034b50) {
         throw const FormatException('Damaged zip');
       }
-      file.setPositionSync(entry.offset +
+      final dataOffset = entry.offset +
           30 +
           header.getUint16(26, Endian.little) +
-          header.getUint16(28, Endian.little));
-      final content = _Content();
-      final Sink<List<int>> input = switch (entry.method) {
-        0 => content,
-        8 => ZLibDecoder(raw: true).startChunkedConversion(content),
-        _ => throw const FormatException('Damaged zip'),
-      };
-      for (int left = entry.packed; left > 0;) {
-        final data = file.readSync(min(left, 1 << 18));
-        if (data.isEmpty) throw const FormatException('Incomplete zip');
-        left -= data.length;
-        input.add(data);
+          header.getUint16(28, Endian.little);
+      if (dataOffset < 0 ||
+          dataOffset > length ||
+          dataOffset + entry.packed > length) {
+        throw const FormatException('Incomplete zip');
       }
-      input.close();
-      if (content.size != entry.size || content.crc != entry.crc) {
-        throw const FormatException('Damaged zip');
+      file.setPositionSync(dataOffset);
+
+      RandomAccessFile? out;
+      File? outFile;
+      if (writeError == null) {
+        final target =
+            File('$destination/${parts.join(Platform.pathSeparator)}');
+        try {
+          target.parent.createSync(recursive: true);
+          out = target.openSync(mode: FileMode.write);
+          outFile = target;
+        } on FileSystemException catch (e) {
+          writeError = e;
+        }
+      }
+
+      final content = _Content(out, (e) => writeError ??= e);
+      var valid = false;
+      try {
+        final Sink<List<int>> input = switch (entry.method) {
+          0 => content,
+          8 => ZLibDecoder(raw: true).startChunkedConversion(content),
+          _ => throw const FormatException('Damaged zip'),
+        };
+        for (int left = entry.packed; left > 0;) {
+          final data = file.readSync(min(left, 1 << 18));
+          if (data.isEmpty) throw const FormatException('Incomplete zip');
+          left -= data.length;
+          input.add(data);
+        }
+        input.close();
+        if (content.size != entry.size || content.crc != entry.crc) {
+          throw const FormatException('Damaged zip');
+        }
+        valid = true;
+      } finally {
+        content.close(ignoreError: !valid);
+        if (!valid && outFile != null) {
+          try {
+            if (outFile.existsSync()) outFile.deleteSync();
+          } catch (_) {}
+        }
       }
     }
   } finally {
     file.closeSync();
   }
+  if (writeError case final error?) throw error;
 }
 
 class _Content implements Sink<List<int>> {
+  _Content(this._output, this._onWriteError);
+
+  RandomAccessFile? _output;
+  final void Function(FileSystemException) _onWriteError;
   int size = 0;
   int _crc = 0xffffffff;
 
@@ -217,15 +277,38 @@ class _Content implements Sink<List<int>> {
   void add(List<int> data) {
     size += data.length;
     _crc = _updateCrc(_crc, data, data.length);
+    final out = _output;
+    if (out != null && data.isNotEmpty) {
+      try {
+        out.writeFromSync(data);
+      } on FileSystemException catch (e) {
+        _onWriteError(e);
+        try {
+          out.closeSync();
+        } catch (_) {}
+        _output = null;
+      }
+    }
   }
 
   @override
-  void close() {}
+  void close({bool ignoreError = false}) {
+    final out = _output;
+    if (out != null) {
+      _output = null;
+      try {
+        out.closeSync();
+      } on FileSystemException catch (e) {
+        if (!ignoreError) _onWriteError(e);
+      }
+    }
+  }
 }
 
 /// Extract a zip and check every file of it. zip_flutter ignores all errors
 /// while extracting, so compare what arrived with the directory of the zip.
-/// This does not depend on how the names were encoded.
+/// This does not depend on how the names were encoded. If zip_flutter fails or
+/// leaves files missing, fall back to streaming extraction in Dart.
 ///
 /// Throws a [FormatException] if the zip is damaged, and a
 /// [FileSystemException] if it is fine but could not be saved here.
@@ -245,9 +328,9 @@ void extractZip(String zip, String destination) {
   Directory(destination).createSync(recursive: true);
   try {
     ZipFile.openAndExtract(zip, destination);
-  } on ZipException catch (e) {
-    _checkContent(zip);
-    throw FileSystemException('Could not unpack: $e', destination);
+  } on ZipException {
+    _checkContent(zip, destination, entries);
+    return;
   }
   for (final file
       in Directory(destination).listSync(recursive: true, followLinks: false)) {
@@ -261,8 +344,7 @@ void extractZip(String zip, String destination) {
     }
   }
   if (missing.isNotEmpty) {
-    _checkContent(zip);
-    throw FileSystemException('Could not save every file', destination);
+    _checkContent(zip, destination, entries);
   }
 }
 
