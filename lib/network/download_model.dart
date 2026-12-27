@@ -54,11 +54,6 @@ abstract class DownloadedItem {
   set comicSize(double? value);
 
   String? directory;
-
-  /// Timestamp (ms since epoch) recorded when this task started finishing.
-  /// Saved to the queue before writing to the database so startup dedup only
-  /// removes tasks whose DB record was written at or after this mark.
-  int? finishingAt;
 }
 
 enum DownloadType {
