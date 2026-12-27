@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
 import 'package:flutter/gestures.dart';
@@ -21,8 +22,34 @@ class AppPageRoute<T> extends PageRoute<T> with _AppRouteTransitionMixin{
     this.enableIOSGesture = true,
     this.preventRebuild = true,
     this.isRootRoute = false,
+    this.pinned = false,
   }) {
     assert(opaque);
+  }
+
+  /// A pinned page is not closed by [Navigator.pop]. It closes the route below
+  /// instead, which was at the top for whoever started a task before this page
+  /// appeared. The last route always stays.
+  bool pinned;
+
+  Route<dynamic>? _below;
+
+  @override
+  void didChangePrevious(Route<dynamic>? previousRoute) {
+    super.didChangePrevious(previousRoute);
+    _below = previousRoute;
+  }
+
+  @override
+  bool didPop(T? result) {
+    if (!pinned) return super.didPop(result);
+    // The navigator is locked during a pop.
+    scheduleMicrotask(() {
+      final below = _below;
+      if (below == null || !below.isActive || below.isFirst) return;
+      below.navigator!.removeRoute<dynamic>(below, result);
+    });
+    return false;
   }
 
   /// Builds the primary contents of the route.
