@@ -567,11 +567,16 @@ void main() {
 
   test('only one left at its very end starts over', () {
     (int, int) start(String id, int ep, int page, bool finished,
-        {int eps = 2, bool chapters = true, String mode = '1'}) {
+        {int eps = 2,
+        int pages = 5,
+        bool chapters = true,
+        String mode = '1',
+        bool singleFirst = false}) {
       appdata.settings[9] = mode;
-      final data = _Data(id, List.filled(eps, 5), id, '', chapters);
+      appdata.implicitData[1] = singleFirst ? '1' : '0';
+      final data = _Data(id, List.filled(eps, pages), id, '', chapters);
       HistoryManager().addHistory(History(HistoryType(_key.hashCode),
-          DateTime.now(), id, '', '', ep, page, id, {1, ep}, 5)
+          DateTime.now(), id, '', '', ep, page, id, {1, ep}, pages)
         ..finished = finished);
       return data.start;
     }
@@ -581,9 +586,89 @@ void main() {
     expect(start('earlier', 1, 5, true), (1, 5));
     expect(start('again', 2, 3, true), (2, 3));
     expect(start('plain', 1, 5, true, chapters: false), (1, 0));
-    expect(start('spread', 1, 4, true, chapters: false, mode: '5'), (1, 0));
+    // Two-page layout [1,2], [3,4], [5]: page 4 is not on the last spread.
+    expect(start('spread-4of5', 1, 4, true, chapters: false, mode: '5'),
+        (1, 4));
+    expect(start('spread-5of5', 1, 5, true, chapters: false, mode: '5'),
+        (1, 0));
+    expect(
+        start('spread-3of4', 1, 3, true, pages: 4, chapters: false, mode: '5'),
+        (1, 0));
+    // First screen single [1], [2,3], [4,5]: page 4 shares the last spread.
+    expect(
+        start('spread-single-4of5', 1, 4, true,
+            chapters: false, mode: '5', singleFirst: true),
+        (1, 0));
+    expect(
+        start('spread-single-3of5', 1, 3, true,
+            chapters: false, mode: '5', singleFirst: true),
+        (1, 3));
+    // First screen single [1], [2,3], [4]: page 3 is not on the last spread.
+    expect(
+        start('spread-single-3of4', 1, 3, true,
+            pages: 4, chapters: false, mode: '5', singleFirst: true),
+        (1, 3));
     expect(start('page', 1, 4, true, chapters: false), (1, 4));
   });
+
+  for (final mode in ['1', '5', '6']) {
+    testWidgets(
+        're-reading single page 4 of 5 then opening next keeps page 4 '
+        '(mode=$mode, singleFirst=false)', (tester) async {
+      appdata.settings[9] = '1';
+      final book = h.createComic([5], chapters: false);
+      await h.open(tester, book, ep: 1, page: 5);
+      await h.close(tester);
+      expect(h.saved(book)?.finished, isTrue);
+
+      await h.open(tester, h.reopenData(book), ep: 1, page: 4);
+      await h.close(tester);
+      final stored = h.saved(book)!;
+      expect((stored.page, stored.maxPage, stored.finished), (4, 5, true));
+
+      appdata.settings[9] = mode;
+      appdata.implicitData[1] = '0';
+      await h.open(tester, h.createComic([1]), ep: 1);
+      h.logic().jumpToNextPage();
+      await h.settle(tester);
+      expect(h.logic().isAtNextBook, isTrue);
+      final widget =
+          tester.widget<ComicReadingPage>(find.byType(ComicReadingPage));
+      widget.openNext(h.logic(), h.reopenData(book));
+      await h.settle(tester);
+      final pages = h.logic().visibleImages.map((e) => e.$2 + 1).toList();
+      expect(pages, contains(4));
+      await h.close(tester);
+      final after = h.readDb(book.id)!;
+      expect((after.ep, after.page), isNot((0, 0)));
+    });
+  }
+
+  for (final mode in ['5', '6']) {
+    testWidgets(
+        're-reading single page 4 of 5 then opening next starts over when '
+        'first screen is single (mode=$mode)', (tester) async {
+      appdata.settings[9] = '1';
+      final book = h.createComic([5], chapters: false);
+      await h.open(tester, book, ep: 1, page: 5);
+      await h.close(tester);
+      await h.open(tester, h.reopenData(book), ep: 1, page: 4);
+      await h.close(tester);
+
+      appdata.settings[9] = mode;
+      appdata.implicitData[1] = '1';
+      await h.open(tester, h.createComic([1]), ep: 1);
+      h.logic().jumpToNextPage();
+      await h.settle(tester);
+      final widget =
+          tester.widget<ComicReadingPage>(find.byType(ComicReadingPage));
+      widget.openNext(h.logic(), h.reopenData(book));
+      await h.settle(tester);
+      final pages = h.logic().visibleImages.map((e) => e.$2 + 1).toList();
+      expect(pages, [1]);
+      await h.close(tester);
+    });
+  }
 
   group('the panel of a download', () {
     Future<void> openPanel(WidgetTester tester, String text) async {

@@ -239,8 +239,8 @@ void main() {
         expect(HistoryManager().findSync('newer')!.readEpisode, {1, 5});
         // A series continues with the comic that was read last.
         final history = HistoryManager().findSync('newer')!..page = 10;
-        await HistoryManager()
-            .saveReadHistory(history, false, start, ['newer', 'older']);
+        await HistoryManager().saveReadHistory(history, false, start,
+            [('newer', HistoryType.picacg), ('older', HistoryType.picacg)]);
         final all = HistoryManager().getAll();
         expect(all.first.target, 'newer');
       });

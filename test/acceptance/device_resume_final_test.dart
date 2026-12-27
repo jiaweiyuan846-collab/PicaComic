@@ -295,6 +295,215 @@ void main() {
       });
     });
 
+    for (final collision in [false, true]) {
+      test(
+          'a fast clock of another source does not enter a series '
+          '(collision=$collision)', () async {
+        clocksAreFast();
+        const target = '423112';
+        History nh(String id, int page) =>
+            makeHistory(id, page: page)..type = HistoryType.nhentai;
+        final series = SeriesReadingData('NH series', [
+          for (final id in ['423111', target])
+            SeriesChapter(NhentaiReadingData('NH $id', id), 1, id)
+        ]);
+        await onB(() async {
+          await download();
+          expect(Webdav.state.clockOffset, lessThan(-21000000));
+          await HistoryManager().saveReadHistory(nh(target, 3), false);
+          await upload();
+        });
+        await cluster.on(cluster.deviceA, () async {
+          appdata.settings[45] = '';
+          final jm = makeHistory(collision ? '423111' : '423110', page: 7)
+            ..type = HistoryType.jmComic;
+          await HistoryManager().saveReadHistory(jm, false);
+          appdata.settings[45] = server.config;
+          await download();
+          expect(Webdav.state.clockOffset, lessThan(-21000000));
+          expect(series.chapters.first.data.history, isNull);
+          expect(series.resume, (2, 3));
+          server.failure = 'offline';
+          await HistoryManager()
+              .saveReadHistory(nh(target, 4), false, null, series.comicIds);
+          await Webdav.idle;
+        });
+        await onB(() async {
+          await HistoryManager().saveReadHistory(nh(target, 8), false);
+          await Webdav.idle;
+        });
+        await settle();
+        expect(
+          [
+            for (final d in [cluster.deviceA, cluster.deviceB])
+              d.readHistoryRow(target)?['page']
+          ],
+          [8, 8],
+        );
+      });
+    }
+
+    test('a series still stays ahead of an unknown-source volume', () async {
+      clocksAreFast();
+      const target = '423122';
+      History nh(String id, int page) =>
+          makeHistory(id, page: page)..type = HistoryType.nhentai;
+      final series = SeriesReadingData('NH series', [
+        for (final id in ['423121', target])
+          SeriesChapter(NhentaiReadingData('NH $id', id), 1, id)
+      ]);
+      await cluster.on(cluster.deviceA, () async {
+        appdata.settings[45] = '';
+        final unknown = makeHistory('423121', page: 7)
+          ..type = const HistoryType(999999);
+        await HistoryManager().saveReadHistory(unknown, false);
+        appdata.settings[45] = server.config;
+        await download();
+        expect(Webdav.state.clockOffset, lessThan(-21000000));
+        await HistoryManager()
+            .saveReadHistory(nh(target, 4), false, null, series.comicIds);
+        expect(series.resume, (2, 4));
+      });
+    });
+
+    for (final collision in [false, true]) {
+      test(
+          'deleting another source does not pass its fast clock '
+          '(collision=$collision)', () async {
+        clocksAreFast();
+        const target = '423112';
+        History nh(String id, int page) =>
+            makeHistory(id, page: page)..type = HistoryType.nhentai;
+        await onB(() async {
+          await download();
+          expect(Webdav.state.clockOffset, lessThan(-21000000));
+          await HistoryManager().saveReadHistory(nh(target, 3), false);
+          await upload();
+        });
+        await cluster.on(cluster.deviceA, () async {
+          appdata.settings[45] = '';
+          final jm = makeHistory(collision ? target : '423110', page: 7)
+            ..type = HistoryType.jmComic;
+          await HistoryManager().saveReadHistory(jm, false);
+          appdata.settings[45] = server.config;
+          await download();
+          expect(Webdav.state.clockOffset, lessThan(-21000000));
+          HistoryManager().remove(jm.target);
+          expect(count('read_removed'), 1);
+          server.failure = 'offline';
+          await HistoryManager().saveReadHistory(nh(target, 4), false);
+          await Webdav.idle;
+        });
+        await onB(() async {
+          await HistoryManager().saveReadHistory(nh(target, 8), false);
+          await Webdav.idle;
+        });
+        await settle();
+        expect(
+          [
+            for (final d in [cluster.deviceA, cluster.deviceB])
+              d.readHistoryRow(target)?['page']
+          ],
+          [8, 8],
+        );
+      });
+    }
+
+    test('deleting an unknown source still keeps its time floor', () async {
+      clocksAreFast();
+      const target = '423132';
+      await cluster.on(cluster.deviceA, () async {
+        appdata.settings[45] = '';
+        final unknown = makeHistory(target, page: 12)
+          ..type = const HistoryType(999999);
+        await HistoryManager().saveReadHistory(unknown, false);
+        final before = unknown.time.millisecondsSinceEpoch;
+        appdata.settings[45] = server.config;
+        await download();
+        expect(Webdav.state.clockOffset, lessThan(-21000000));
+        HistoryManager().remove(target);
+        final nh = makeHistory(target, page: 3)..type = HistoryType.nhentai;
+        await HistoryManager().saveReadHistory(nh, false);
+        expect(nh.time.millisecondsSinceEpoch, greaterThan(before));
+      });
+    });
+
+    for (final oldTrigger in [false, true]) {
+      test(
+          'reading again after deletion works with a replaced trigger '
+          '(oldTrigger=$oldTrigger)', () async {
+        clocksAreFast();
+        await cluster.on(cluster.deviceA, () async {
+          appdata.settings[45] = '';
+          await read('book', 12);
+          appdata.settings[45] = server.config;
+          await upload();
+        });
+        await onB(() async {
+          if (oldTrigger) {
+            // Exactly the previous trigger, on an existing installation before the first sync.
+            edit('history.db', """
+              CREATE TABLE IF NOT EXISTS read_clock(target TEXT PRIMARY KEY, tick INTEGER NOT NULL);
+              DROP TRIGGER IF EXISTS remove_read_clock;
+              CREATE TRIGGER remove_read_clock AFTER DELETE ON history
+                BEGIN DELETE FROM read_clock WHERE target = old.target; END;
+              INSERT OR REPLACE INTO read_clock VALUES ('',0);
+            """);
+          }
+          await download();
+          expect(Webdav.state.clockOffset, lessThan(-21000000));
+          expect(page('book'), 12);
+          HistoryManager().remove('book');
+          expect(page('book'), isNull);
+          expect(count('read_removed'), 1);
+          await read('book', 3);
+          await upload();
+        });
+        await onA(download);
+        await onA(upload);
+        await onB(download);
+        expect(
+          [
+            for (final d in [cluster.deviceA, cluster.deviceB])
+              d.readHistoryRow('book')?['page']
+          ],
+          [3, 3],
+        );
+      });
+    }
+
+    test(
+        'opening a database replaces the old delete trigger and schema before '
+        'the first removal', () async {
+      clocksAreFast();
+      await onA(() async {
+        await download();
+        expect(Webdav.state.clockOffset, lessThan(-21000000));
+      });
+      await cluster.on(cluster.deviceB, () async {
+        appdata.settings[45] = '';
+        await read('book', 12);
+        final before =
+            HistoryManager().findSync('book')!.time.millisecondsSinceEpoch;
+        // Old trigger plus the pre-release 2-column read_removed table.
+        edit('history.db', """
+          DROP TABLE IF EXISTS read_removed;
+          CREATE TABLE read_removed(target TEXT PRIMARY KEY, tick INTEGER NOT NULL);
+          DROP TRIGGER IF EXISTS remove_read_clock;
+          CREATE TRIGGER remove_read_clock AFTER DELETE ON history
+            BEGIN DELETE FROM read_clock WHERE target = old.target; END;
+        """);
+        await HistoryManager().init();
+        HistoryManager().remove('book');
+        expect(count('read_removed'), 1);
+        appdata.settings[45] = server.config;
+        await download();
+        await read('book', 3);
+        expect(HistoryManager().findSync('book')!.time.millisecondsSinceEpoch,
+            greaterThan(before));
+      });
+    });
+
     test('a restored favorite is later than its deletion', () async {
       late String file;
       await onA(() async {

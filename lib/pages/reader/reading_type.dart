@@ -18,4 +18,14 @@ enum ReadingMethod {
 
   bool get useComicImage => this == ReadingMethod.topToBottomContinuously ||
       this == ReadingMethod.twoPage || this == ReadingMethod.twoPageReversed;
+
+  static bool get singlePageForFirstScreen => appdata.implicitData[1] == '1';
+
+  /// 图片所在的页, [page]从1开始
+  int galleryPageOf(int page, [bool? singlePageForFirstScreen]) {
+    if (!isTwoPage) return page;
+    return (singlePageForFirstScreen ?? ReadingMethod.singlePageForFirstScreen)
+        ? page ~/ 2 + 1
+        : (page + 1) ~/ 2;
+  }
 }

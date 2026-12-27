@@ -336,6 +336,24 @@ class HistoryManager {
     return res;
   }
 
+  static const _removeTrigger =
+      "CREATE TRIGGER remove_read_clock AFTER DELETE ON history\n"
+      "  BEGIN\n"
+      "    INSERT OR REPLACE INTO read_removed (target, type, tick)\n"
+      "      SELECT target, old.type, max(tick) FROM (\n"
+      "        SELECT target, tick FROM read_clock\n"
+      "          WHERE target = old.target AND typeof(old.type) = 'integer'\n"
+      "        UNION ALL SELECT target, tick FROM read_removed\n"
+      "          WHERE target = old.target AND type = old.type\n"
+      "            AND typeof(old.type) = 'integer'\n"
+      "        UNION ALL SELECT old.target, old.time\n"
+      "          WHERE typeof(old.type) = 'integer'\n"
+      "            AND typeof(old.time) = 'integer'\n"
+      "            AND (old.ep > 0 OR old.readEpisode NOT IN ('', '[]'))\n"
+      "      ) GROUP BY target;\n"
+      "    DELETE FROM read_clock WHERE target = old.target;\n"
+      "  END";
+
   /// Which position is the latest is decided by a tick. It is the time, but
   /// always later than every tick this device knows of the same comic. So
   /// whoever continues after a sync is newer, no matter what the clocks of the
@@ -345,29 +363,55 @@ class HistoryManager {
   /// a history is removed its tick is kept for a while in read_removed, what is
   /// read after that has to be later on the other devices too.
   /// The table history stays the same for older versions.
-  void _ensureClock() {
-    _db.execute("""
-      CREATE TABLE IF NOT EXISTS read_clock (
-        target TEXT PRIMARY KEY,
-        tick INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS read_removed (
-        target TEXT PRIMARY KEY,
-        tick INTEGER NOT NULL
-      );
-      CREATE TRIGGER IF NOT EXISTS remove_read_clock AFTER DELETE ON history
-        BEGIN
-          INSERT OR REPLACE INTO read_removed
-            SELECT target, max(tick) FROM (
-              SELECT * FROM read_clock WHERE target = old.target
-              UNION ALL SELECT * FROM read_removed WHERE target = old.target
-              UNION ALL SELECT old.target, old.time
-                WHERE typeof(old.time) = 'integer'
-                  AND (old.ep > 0 OR old.readEpisode NOT IN ('', '[]'))
-            ) GROUP BY target;
-          DELETE FROM read_clock WHERE target = old.target;
-        END;
-    """);
+  void _ensureClock({bool inTransaction = false}) {
+    final hasClock = _db
+        .select(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'read_clock';")
+        .isNotEmpty;
+    final hasRemoved = _db
+        .select("PRAGMA table_info(read_removed);")
+        .any((row) => row["name"] == "type");
+    final trigger = _db
+        .select(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'remove_read_clock';")
+        .firstOrNull
+        ?.columnAt(0);
+    if (!hasClock || !hasRemoved || trigger != _removeTrigger) {
+      void migrate() {
+        _db.execute("""
+          CREATE TABLE IF NOT EXISTS read_clock (
+            target TEXT PRIMARY KEY,
+            tick INTEGER NOT NULL
+          );
+        """);
+        if (!hasRemoved) {
+          _db.execute("""
+            DROP TABLE IF EXISTS read_removed;
+            CREATE TABLE read_removed (
+              target TEXT NOT NULL,
+              type INTEGER NOT NULL,
+              tick INTEGER NOT NULL,
+              PRIMARY KEY (target, type)
+            );
+          """);
+        }
+        _db.execute("DROP TRIGGER IF EXISTS remove_read_clock;");
+        _db.execute("$_removeTrigger;");
+      }
+
+      if (inTransaction) {
+        migrate();
+      } else {
+        _db.execute("BEGIN IMMEDIATE;");
+        try {
+          migrate();
+          _db.execute("COMMIT;");
+        } catch (_) {
+          _db.execute("ROLLBACK;");
+          rethrow;
+        }
+      }
+    }
     // Longer than any correction of the clock, see [SyncState.readClock]. After
     // that the current time is later anyway.
     _db.execute("DELETE FROM read_removed WHERE tick < ?;",
@@ -394,18 +438,36 @@ class HistoryManager {
 
   /// The latest time this device knows of [target], and of the other comics in
   /// its [series]. Positions of older versions only have [_readTime].
-  int _lastTick(String target, [Iterable<String> series = const []]) => [
-        for (final (table, column, id) in [
-          ('read_clock', 'tick', target),
-          ('read_removed', 'tick', target),
-          for (final id in series)
-            if (id != target) ('history', 'time', id),
-        ])
-          _db
-              .select("SELECT $column FROM $table WHERE target = ?;", [id])
-              .firstOrNull
-              ?.columnAt(0),
-      ].whereType<int>().where(Webdav.isTick).fold(0, max);
+  int _lastTick(String target, HistoryType type,
+      [Iterable<(String, HistoryType)> series = const []]) {
+    var last = 0;
+    void take(Object? value) {
+      if (value is int && Webdav.isTick(value) && value > last) last = value;
+    }
+
+    take(_tickOf(target));
+    for (final row in _db.select(
+        "SELECT type, tick FROM read_removed WHERE target = ?;", [target])) {
+      if (row["type"] case final int other
+          when HistoryType(other).conflictsWith(type)) {
+        continue;
+      }
+      take(row["tick"]);
+    }
+    for (final (id, otherType) in series) {
+      if (id == target) continue;
+      final row = _db
+          .select("SELECT type, time FROM history WHERE target = ?;", [id])
+          .firstOrNull;
+      if (row == null) continue;
+      if (row["type"] case final int stored
+          when HistoryType(stored).conflictsWith(otherType)) {
+        continue;
+      }
+      take(row["time"]);
+    }
+    return last;
+  }
 
   /// [tick] is null if [row] is of a version without the clock. Nobody knows
   /// whether its position is newer, so it never replaces one that was read.
@@ -500,7 +562,7 @@ class HistoryManager {
     try {
       _db.execute("BEGIN IMMEDIATE;");
       try {
-        _ensureClock();
+        _ensureClock(inTransaction: true);
         for (final item in history) {
           final tick = clock[item[0]];
           // A version without the clock changes the time and not the tick.
@@ -556,6 +618,8 @@ class HistoryManager {
         add column $column int;
       """);
     }
+
+    _ensureClock();
 
     // 迁移早期版本的数据
     var file = File("${App.dataPath}/history.json");
@@ -686,14 +750,14 @@ class HistoryManager {
   Future<void> saveReadHistory(History history,
       [bool updateMePage = true,
       DateTime? time,
-      Iterable<String> series = const []]) async {
+      Iterable<(String, HistoryType)> series = const []]) async {
     if (findOther(history.target, history.type) != null) return;
     _db.execute("BEGIN IMMEDIATE;");
     try {
       final latest = findSync(history.target);
-      _ensureClock();
-      final last =
-          max(_lastTick(history.target, series), _readTime(latest));
+      _ensureClock(inTransaction: true);
+      final last = max(
+          _lastTick(history.target, history.type, series), _readTime(latest));
       final tick = max(Webdav.now(time), last + 1);
       history.time = DateTime.fromMillisecondsSinceEpoch(tick);
       if (latest != null) {

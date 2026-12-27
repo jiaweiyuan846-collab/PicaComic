@@ -168,7 +168,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   bool get isCtrlPressed => HardwareKeyboard.instance.isControlPressed;
 
   /// 双页模式下是否在第一页时显示单页
-  bool get singlePageForFirstScreen => appdata.implicitData[1] == '1';
+  bool get singlePageForFirstScreen => ReadingMethod.singlePageForFirstScreen;
 
   var focusNode = FocusNode();
 
@@ -617,10 +617,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   }
 
   /// 图片所在的页, [page]从1开始
-  int galleryPageOf(int page) {
-    if (!readingMethod.isTwoPage) return page;
-    return singlePageForFirstScreen ? page ~/ 2 + 1 : (page + 1) ~/ 2;
-  }
+  int galleryPageOf(int page) =>
+      readingMethod.galleryPageOf(page, singlePageForFirstScreen);
 
   /// 一页中的第一张图片, 从1开始
   int firstImageOf(int galleryPage, int length) {

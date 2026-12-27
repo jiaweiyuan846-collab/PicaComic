@@ -68,12 +68,13 @@ abstract class ReadingData {
     if (history == null) return (1, 0);
     final ep = max(1, history.ep), page = history.page;
     final maxPage = history.maxPage;
-    // 双页方式中保存的是最后两张中的第一张
-    final last = ReadingMethod.current.isTwoPage ? page + 1 : page;
+    final method = ReadingMethod.current;
     if (history.finished == true &&
         isLastChapter(ep) &&
+        page > 0 &&
         maxPage != null &&
-        last >= maxPage &&
+        maxPage > 0 &&
+        method.galleryPageOf(page) >= method.galleryPageOf(maxPage) &&
         !_hasLocalPagesAfter(ep, maxPage)) {
       return (1, 0);
     }
@@ -81,7 +82,7 @@ abstract class ReadingData {
   }
 
   /// All comics that are read as one, see [HistoryManager.saveReadHistory].
-  Set<String> get comicIds => {id};
+  Set<(String, HistoryType)> get comicIds => {(id, historyType)};
 
   /// Creates the history when [historyModel] is known.
   History? ensureHistory() {
@@ -273,7 +274,8 @@ class SeriesReadingData extends ReadingData {
   final Map<String, String> eps;
 
   @override
-  Set<String> get comicIds => {for (final c in chapters) c.data.id};
+  Set<(String, HistoryType)> get comicIds =>
+      {for (final c in chapters) (c.data.id, c.data.historyType)};
 
   SeriesChapter _at(int order) =>
       chapters[(order - 1).clamp(0, chapters.length - 1)];
