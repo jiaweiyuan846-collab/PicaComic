@@ -190,7 +190,7 @@ class EhDownloadingItem extends DownloadingItem{
       await onStart();
       await previous?.exited;
       // Paused while the pages were unpacked, wait for that to end.
-      final unpacked = await previous?.unpacking ?? false;
+      final unpacked = await previous?.unpacking ?? await _isUnpacked();
       if (run != _run) return;
       if (unpacked) {
         finish();
@@ -236,6 +236,28 @@ class EhDownloadingItem extends DownloadingItem{
         return;
       }
     }
+  }
+
+  /// Whether an earlier start already saved all pages, but the gallery did not
+  /// get into the library. The archive is gone then.
+  Future<bool> _isUnpacked() async {
+    // Only equal after unpacking, see [_IsolateDownloader.start].
+    final total = _totalBytes ?? 0;
+    if (total == 0 || _currentBytes != total) return false;
+    final folder = path;
+    final count = int.tryParse(gallery.maxPage) ?? 1;
+    return FolderWork.add(folder, Isolate.run(() {
+      try {
+        if (File("$folder/temp.zip").existsSync()) return false;
+        final pages = pageFiles(Directory(folder));
+        return pages.isNotEmpty &&
+            pages.length >= count &&
+            pages.values
+                .every((e) => isWholeImage(e.readAsBytesSync()) != false);
+      } on FileSystemException {
+        return false;
+      }
+    }));
   }
 
   void finish() async{
