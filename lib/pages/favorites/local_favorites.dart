@@ -839,7 +839,12 @@ class LocalFavoriteTile extends ComicTile {
                         child: FilledButton(
                           child: Text("确认".tl),
                           onPressed: () {
-                            LocalFavoritesManager().addComic(folder!, comic);
+                            final res = LocalFavoritesManager()
+                                .tryAddComics(folder!, [comic]);
+                            if (res.error) {
+                              showToast(message: res.errorMessage!);
+                              return;
+                            }
                             App.globalBack();
                           },
                         ),
@@ -1013,11 +1018,15 @@ void copyAllTo(String source, List<FavoriteItem> comics) {
                       child: FilledButton(
                         child: Text("确认".tl),
                         onPressed: () {
-                          for (var comic in comics) {
-                            LocalFavoritesManager().addComic(
-                                folder!,
-                                LocalFavoritesManager().getComic(
-                                    source, comic.target, comic.type));
+                          final res =
+                              LocalFavoritesManager().tryAddComics(folder!, [
+                            for (var comic in comics)
+                              LocalFavoritesManager()
+                                  .getComic(source, comic.target, comic.type)
+                          ]);
+                          if (res.error) {
+                            showToast(message: res.errorMessage!);
+                            return;
                           }
                           App.globalBack();
                         },

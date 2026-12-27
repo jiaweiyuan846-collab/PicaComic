@@ -80,6 +80,9 @@ abstract class ReadingData {
     return (ep, page);
   }
 
+  /// All comics that are read as one, see [HistoryManager.saveReadHistory].
+  Set<String> get comicIds => {id};
+
   /// Creates the history when [historyModel] is known.
   History? ensureHistory() {
     if (history == null && historyModel != null) {
@@ -268,6 +271,9 @@ class SeriesReadingData extends ReadingData {
 
   @override
   final Map<String, String> eps;
+
+  @override
+  Set<String> get comicIds => {for (final c in chapters) c.data.id};
 
   SeriesChapter _at(int order) =>
       chapters[(order - 1).clamp(0, chapters.length - 1)];

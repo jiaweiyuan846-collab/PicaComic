@@ -4,6 +4,7 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/components/components.dart';
 import '../../foundation/app.dart';
 import '../../foundation/local_favorites.dart';
+import '../../foundation/log.dart';
 import 'local_favorites.dart';
 import 'main_favorites_page.dart';
 
@@ -103,10 +104,15 @@ class _LocalSearchPageState extends StateWithController<LocalSearchPage> {
                           "创建收藏夹".tl,
                           "从当前的搜索结果创建新的收藏夹".tl,
                               () {
-                            var name = LocalFavoritesManager()
-                                .createFolder("search result", true);
-                            for (var comic in comics) {
-                              LocalFavoritesManager().addComic(name, comic.comic);
+                            try {
+                              LocalFavoritesManager().createFolderWith(
+                                  "search result",
+                                  [for (var comic in comics) comic.comic]);
+                            } catch (e, s) {
+                              LogManager.addLog(
+                                  LogLevel.error, "Favorites", "$e\n$s");
+                              showToast(message: "添加收藏失败".tl);
+                              return;
                             }
                             StateController.findOrNull<FavoritesPageController>()
                                 ?.update();

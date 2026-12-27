@@ -337,11 +337,13 @@ class HistoryManager {
   }
 
   /// Which position is the latest is decided by a tick. It is the time, but
-  /// always later than every tick this device knows. So whoever continues after
-  /// a sync is newer, no matter what the clocks of the devices say.
+  /// always later than every tick this device knows of the same comic. So
+  /// whoever continues after a sync is newer, no matter what the clocks of the
+  /// devices say. Other comics do not matter, their time can be a wrong one.
   ///
-  /// Only pages that were shown get one, it is then also [History.time]. The
-  /// highest one is kept as '', even if the history it belongs to is removed.
+  /// Only pages that were shown get one, it is then also [History.time]. When
+  /// a history is removed its tick is kept for a while in read_removed, what is
+  /// read after that has to be later on the other devices too.
   /// The table history stays the same for older versions.
   void _ensureClock() {
     _db.execute("""
@@ -349,15 +351,27 @@ class HistoryManager {
         target TEXT PRIMARY KEY,
         tick INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS read_removed (
+        target TEXT PRIMARY KEY,
+        tick INTEGER NOT NULL
+      );
       CREATE TRIGGER IF NOT EXISTS remove_read_clock AFTER DELETE ON history
-        BEGIN DELETE FROM read_clock WHERE target = old.target; END;
+        BEGIN
+          INSERT OR REPLACE INTO read_removed
+            SELECT target, max(tick) FROM (
+              SELECT * FROM read_clock WHERE target = old.target
+              UNION ALL SELECT * FROM read_removed WHERE target = old.target
+              UNION ALL SELECT old.target, old.time
+                WHERE typeof(old.time) = 'integer'
+                  AND (old.ep > 0 OR old.readEpisode NOT IN ('', '[]'))
+            ) GROUP BY target;
+          DELETE FROM read_clock WHERE target = old.target;
+        END;
     """);
-    if (_tickOf('') != null) return;
-    // What was read before the update is older.
-    final last = _db.select("SELECT max(time) FROM history WHERE time < ?;",
-        [Webdav.now() + Duration.millisecondsPerDay]).first.columnAt(0);
-    _db.execute("INSERT INTO read_clock VALUES ('', ?);",
-        [last is int && last > 0 ? last : 0]);
+    // Longer than any correction of the clock, see [SyncState.readClock]. After
+    // that the current time is later anyway.
+    _db.execute("DELETE FROM read_removed WHERE tick < ?;",
+        [Webdav.now() - Duration.millisecondsPerDay * 7]);
   }
 
   int? _tickOf(String target) => _db
@@ -365,12 +379,33 @@ class HistoryManager {
       .firstOrNull
       ?.columnAt(0) as int?;
 
-  void _stamp(String target, int tick) {
-    for (final (name, value) in [(target, tick), ('', max(tick, _tickOf('')!))]) {
-      _db.execute("INSERT OR REPLACE INTO read_clock VALUES (?, ?);",
-          [name, value]);
+  void _stamp(String target, int tick) => _db.execute(
+      "INSERT OR REPLACE INTO read_clock VALUES (?, ?);", [target, tick]);
+
+  /// When the position of [history] was read, or 0. Opening the page of a comic
+  /// creates an entry, but nothing was read then.
+  static int _readTime(History? history) {
+    if (history == null || history.ep == 0 && history.readEpisode.isEmpty) {
+      return 0;
     }
+    final time = history.time.millisecondsSinceEpoch;
+    return Webdav.isTick(time) ? time : 0;
   }
+
+  /// The latest time this device knows of [target], and of the other comics in
+  /// its [series]. Positions of older versions only have [_readTime].
+  int _lastTick(String target, [Iterable<String> series = const []]) => [
+        for (final (table, column, id) in [
+          ('read_clock', 'tick', target),
+          ('read_removed', 'tick', target),
+          for (final id in series)
+            if (id != target) ('history', 'time', id),
+        ])
+          _db
+              .select("SELECT $column FROM $table WHERE target = ?;", [id])
+              .firstOrNull
+              ?.columnAt(0),
+      ].whereType<int>().where(Webdav.isTick).fold(0, max);
 
   /// [tick] is null if [row] is of a version without the clock. Nobody knows
   /// whether its position is newer, so it never replaces one that was read.
@@ -390,9 +425,8 @@ class HistoryManager {
       _db.execute("UPDATE history SET finished = 1 WHERE target = ?;", [target]);
     }
     final stamp = _tickOf(target);
-    // Opening the page of a comic creates an entry, but nothing was read then.
     final read = local.ep > 0 || local.readEpisode.isNotEmpty;
-    final mine = max(stamp ?? 0, read ? local.time.millisecondsSinceEpoch : 0);
+    final mine = max(stamp ?? 0, _readTime(local));
     final remoteEpisodes = History._parseEpisodes(row[8])!;
     final readEpisode = {...local.readEpisode, ...remoteEpisodes}.join(',');
     final ep = row[6] as int, page = row[7] as int;
@@ -431,7 +465,7 @@ class HistoryManager {
       """, [readEpisode, keepUnfinished, target]);
     } else if (reading && read && moved) {
       // It is on the screen right now, which is later than what was merged.
-      final now = max(Webdav.now(), max(tick, _tickOf('')!) + 1);
+      final now = max(Webdav.now(), tick + 1);
       _db.execute("""
         UPDATE history
         SET time = ?, readEpisode = ?, finished = COALESCE(finished, ?)
@@ -492,6 +526,8 @@ class HistoryManager {
 
   Future<void> init() async {
     _db = sqlite3.open("${App.dataPath}/history.db");
+    // Something else may read or copy it for a moment. The interface waits too.
+    _db.execute("PRAGMA busy_timeout = 2000;");
 
     _db.execute("""
         create table if not exists history  (
@@ -627,28 +663,38 @@ class HistoryManager {
       """, toRow(newItem));
     } else {
       _ensureClock();
-      // The time of a position that was read belongs to its tick.
+      // The time of a position that was read belongs to its tick. Without one
+      // it never goes back, whoever continues has to be later.
       _db.execute("""
         update history
         set time = ?
         where target == ?
           and time is not (select tick from read_clock where target == ?);
-      """, [Webdav.now(), newItem.target, newItem.target]);
+      """, [
+        max(Webdav.now(), _readTime(_readRows(res).first)),
+        newItem.target,
+        newItem.target
+      ]);
     }
     saveData();
     _cachedHistory?[newItem.target] = true;
   }
 
   ///退出阅读器时调用此函数, 修改阅读位置
+  ///
+  /// [series]: 合并阅读时同系列的所有漫画, 继续阅读时从最后看的那本开始
   Future<void> saveReadHistory(History history,
-      [bool updateMePage = true, DateTime? time]) async {
+      [bool updateMePage = true,
+      DateTime? time,
+      Iterable<String> series = const []]) async {
     if (findOther(history.target, history.type) != null) return;
     _db.execute("BEGIN IMMEDIATE;");
     try {
       final latest = findSync(history.target);
       _ensureClock();
-      // Also later than all other comics, a series continues with the latest.
-      final tick = max(Webdav.now(time), _tickOf('')! + 1);
+      final last =
+          max(_lastTick(history.target, series), _readTime(latest));
+      final tick = max(Webdav.now(time), last + 1);
       history.time = DateTime.fromMillisecondsSinceEpoch(tick);
       if (latest != null) {
         history.readEpisode = {...latest.readEpisode, ...history.readEpisode};

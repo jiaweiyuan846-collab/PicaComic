@@ -238,7 +238,9 @@ void main() {
         expect((page('newer'), page('older')), (9, 4));
         expect(HistoryManager().findSync('newer')!.readEpisode, {1, 5});
         // A series continues with the comic that was read last.
-        await read('newer', 10, at: start);
+        final history = HistoryManager().findSync('newer')!..page = 10;
+        await HistoryManager()
+            .saveReadHistory(history, false, start, ['newer', 'older']);
         final all = HistoryManager().getAll();
         expect(all.first.target, 'newer');
       });
@@ -305,8 +307,9 @@ void main() {
 
     test('the comic on the screen keeps its position, others do not', () async {
       await onA(() async {
-        await read('open', 9, at: DateTime.now().add(const Duration(hours: 6)));
-        await read('other', 9);
+        final later = DateTime.now().add(const Duration(hours: 6));
+        await read('open', 9, at: later);
+        await read('other', 9, at: later);
         await upload();
       });
       late ComicReadingPageLogic logic;
@@ -684,7 +687,7 @@ void main() {
         await read('book', 2, at: start.subtract(const Duration(days: 1)));
         expect(page('legacy'), 5);
         expect(HistoryManager().getAll().map((h) => h.target),
-            ['book', 'legacy']);
+            ['legacy', 'book']);
         HistoryManager().remove('book');
         expect(count('read_clock', "target = 'book'"), 0);
       });

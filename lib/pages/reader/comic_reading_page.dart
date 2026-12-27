@@ -209,7 +209,8 @@ class ComicReadingPage extends StatelessWidget {
       history.ep = 0;
       history.page = 0;
     }
-    HistoryManager().saveReadHistory(history, updateMePage);
+    HistoryManager()
+        .saveReadHistory(history, updateMePage, null, readingData.comicIds);
   }
 
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
@@ -332,8 +333,14 @@ class ComicReadingPage extends StatelessWidget {
       // 更新本地收藏
       if (logic.seen case final seen?) {
         final (current, _) = readingData.resolve(seen.order);
-        LocalFavoritesManager()
-            .onReadEnd(current.favoriteId, current.favoriteType);
+        try {
+          LocalFavoritesManager()
+              .onReadEnd(current.favoriteId, current.favoriteType);
+        } catch (e, s) {
+          // 只影响收藏夹里的顺序, 历史记录仍要保存
+          LogManager.addLog(LogLevel.error, "Favorites", "$e\n$s");
+          Future.microtask(() => showToast(message: "收藏夹未更新".tl));
+        }
       }
       // 保存历史记录, 打开下一本之前已经保存过
       if (logic.replaced) {

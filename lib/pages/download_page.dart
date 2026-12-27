@@ -917,9 +917,8 @@ class DownloadPage extends StatelessWidget {
                             if (folder == null) {
                               return;
                             }
-                            for (var comic in logic.selectedComics) {
-                                LocalFavoritesManager().addComic(
-                                    folder!,
+                            final comics = [
+                              for (var comic in logic.selectedComics)
                                     switch (comic.type) {
                                       DownloadType.picacg =>
                                         FavoriteItem.fromPicacg(
@@ -969,7 +968,13 @@ class DownloadPage extends StatelessWidget {
                                         }(),
                                       DownloadType.favorite =>
                                         throw UnimplementedError(),
-                                    });
+                                    }
+                            ];
+                            final res = LocalFavoritesManager()
+                                .tryAddComics(folder!, comics);
+                            if (res.error) {
+                              showToast(message: res.errorMessage!);
+                              return;
                             }
                             App.globalBack();
                           },

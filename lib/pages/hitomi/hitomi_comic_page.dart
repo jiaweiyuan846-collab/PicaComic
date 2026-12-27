@@ -45,11 +45,8 @@ class HitomiComicPage extends BaseComicPage<HitomiComic> {
         }
       },
       selectFolderCallback: (folder, page) {
-        LocalFavoritesManager().addComic(
-          folder,
-          FavoriteItem.fromHitomi(data!.toBrief(link, cover!)),
-        );
-        return Future.value(const Res(true));
+        return LocalFavoritesManager().tryAddComics(
+            folder, [FavoriteItem.fromHitomi(data!.toBrief(link, cover!))]);
       },
     ));
   }

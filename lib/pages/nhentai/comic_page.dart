@@ -70,8 +70,7 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
           }
           return res;
         } else {
-          LocalFavoritesManager().addComic(
-            folder,
+          return LocalFavoritesManager().tryAddComics(folder, [
             FavoriteItem.fromNhentai(
               NhentaiComicBrief(
                 data!.title,
@@ -81,8 +80,7 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
                 data!.tags["Tags"] ?? const <String>[],
               ),
             ),
-          );
-          return const Res(true);
+          ]);
         }
       },
       cancelPlatformFavorite: () async {

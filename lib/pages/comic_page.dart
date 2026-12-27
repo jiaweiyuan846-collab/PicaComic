@@ -279,8 +279,8 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
       favoriteOnPlatform: logic.favoriteOnPlatform,
       selectFolderCallback: (folder, type) async {
         if (type == 1) {
-          LocalFavoritesManager().addComic(folder, toLocalFavoriteItem());
-          return const Res(true);
+          return LocalFavoritesManager()
+              .tryAddComics(folder, [toLocalFavoriteItem()]);
         } else {
           var res = await comicSource!.favoriteData!.addOrDelFavorite!(
               id, folder, true);
@@ -1263,9 +1263,9 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                   openFavoritePanel, () {
                 var folder = appdata.settings[51];
                 if (LocalFavoritesManager().folderNames.contains(folder)) {
-                  LocalFavoritesManager()
-                      .addComic(folder, toLocalFavoriteItem());
-                  showToast(message: "已收藏".tl);
+                  final res = LocalFavoritesManager()
+                      .tryAddComics(folder, [toLocalFavoriteItem()]);
+                  showToast(message: res.errorMessage ?? "已收藏".tl);
                 }
               }),
               if (width >= 500) buildItem("下载".tl, Icons.download, checkedDownload),
@@ -1867,6 +1867,12 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
               continue;
             }
             res = await widget.selectFolderCallback!.call(id, page);
+            if (res.error) break;
+            if (page == 1) {
+              // Only what failed is added again.
+              addedFolders = [...addedFolders, id];
+              widget.setFavorite(true);
+            }
           }
           if (res.success) {
             widget.setFavorite(true);
@@ -1931,17 +1937,23 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       button = Button.filled(
         onPressed: () {
           context.hideMessages();
+          try {
+            for (var id in selected) {
+              LocalFavoritesManager().deleteComic(
+                id,
+                widget.localFavoriteItem,
+              );
+            }
+          } catch (e, s) {
+            LogManager.addLog(LogLevel.error, "Favorites", "$e\n$s");
+            showToast(message: "取消收藏失败".tl);
+            return;
+          }
           App.globalBack();
           if (addedFolders.length == 1 &&
               widget.favoriteOnPlatform == false &&
               favoritedFolders.isEmpty) {
             widget.setFavorite(false);
-          }
-          for (var id in selected) {
-            LocalFavoritesManager().deleteComic(
-              id,
-              widget.localFavoriteItem,
-            );
           }
           showToast(message: "取消收藏成功".tl);
         },

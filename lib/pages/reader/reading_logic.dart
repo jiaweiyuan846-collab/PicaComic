@@ -380,8 +380,11 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
         history.finished = true;
       }
       // 继续阅读时从最后保存的漫画开始, 因此须早于当前漫画
-      HistoryManager().saveReadHistory(history, false,
-          DateTime.now().subtract(const Duration(milliseconds: 1)));
+      HistoryManager().saveReadHistory(
+          history,
+          false,
+          DateTime.now().subtract(const Duration(milliseconds: 1)),
+          data.comicIds);
     }
     updateHistory();
     // 趁用户在看最后一页时准备好, 翻过去时不必等待

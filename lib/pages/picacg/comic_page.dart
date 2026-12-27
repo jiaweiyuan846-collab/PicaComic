@@ -75,8 +75,8 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
             return Res.error("网络错误".tl);
           }
         } else {
-          LocalFavoritesManager().addComic(name, toLocalFavoriteItem());
-          return const Res(true);
+          return LocalFavoritesManager()
+              .tryAddComics(name, [toLocalFavoriteItem()]);
         }
       },
     ));
