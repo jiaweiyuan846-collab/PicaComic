@@ -138,6 +138,11 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   String? directory;
 
+  /// Timestamp (ms since epoch) recorded when this task started finishing.
+  /// Saved to the queue before writing to the database so startup dedup only
+  /// removes tasks whose DB record was written at or after this mark.
+  int? finishingAt;
+
   String get path {
     var downloadPath = DownloadManager().path!;
     return "$downloadPath/$directory";
@@ -482,6 +487,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       "index": index,
       "links": convertedData,
       "directory": directory,
+      if (finishingAt != null) "finishingAt": finishingAt,
     };
   }
 
@@ -503,6 +509,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       });
     }
     directory = map["directory"];
+    final finishing = map["finishingAt"];
+    finishingAt = finishing is int ? finishing : null;
   }
 
   /// get all image links

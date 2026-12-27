@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -245,19 +246,44 @@ class EhDownloadingItem extends DownloadingItem{
     final total = _totalBytes ?? 0;
     if (total == 0 || _currentBytes != total) return false;
     final folder = path;
-    final count = int.tryParse(gallery.maxPage) ?? 1;
-    return FolderWork.add(folder, Isolate.run(() {
+    final minCount = max(1, int.tryParse(gallery.maxPage) ?? 1);
+    return FolderWork.add(folder, _checkUnpacked(folder, minCount));
+  }
+
+  static Future<bool> _checkUnpacked(String folder, int minCount) async {
+    final unclear = await Isolate.run<List<String>?>(() {
       try {
-        if (File("$folder/temp.zip").existsSync()) return false;
-        final pages = pageFiles(Directory(folder));
-        return pages.isNotEmpty &&
-            pages.length >= count &&
-            pages.values
-                .every((e) => isWholeImage(e.readAsBytesSync()) != false);
+        if (File("$folder/temp.zip").existsSync()) return null;
+        final dir = Directory(folder);
+        if (!dir.existsSync()) return null;
+        final pages = pageFiles(dir);
+        if (pages.length < minCount) return null;
+        final unclear = <String>[];
+        for (int i = 0; i < pages.length; i++) {
+          final file = pages[i];
+          if (file == null) return null;
+          final data = file.readAsBytesSync();
+          if (data.isEmpty) return null;
+          final whole = isWholeImage(data);
+          if (whole == false) return null;
+          if (whole == null) unclear.add(file.path);
+        }
+        return unclear;
       } on FileSystemException {
-        return false;
+        return null;
       }
-    }));
+    });
+    if (unclear == null) return false;
+    try {
+      for (final filePath in unclear) {
+        if (!await canDecode(await File(filePath).readAsBytes())) {
+          return false;
+        }
+      }
+      return true;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   void finish() async{

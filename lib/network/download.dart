@@ -781,19 +781,21 @@ class DownloadManager with _DownloadDb implements Listenable {
     await _getPath();
     await _getInfo();
     await _initDb();
-    // The app was closed before the queue was saved without them.
+    // Only drop tasks marked as finishing whose library record was written at
+    // or after that mark; unmarked or uncertain tasks stay in the queue.
     downloading.removeWhere(_isRecorded);
+    for (final item in downloading) {
+      item.finishingAt = null;
+    }
   }
 
-  /// Whether everything that [item] downloads is in the library.
+  /// Whether [item] had started finishing and its library record was written
+  /// at or after that timestamp.
   bool _isRecorded(DownloadingItem item) {
-    if (!isExists(item.id)) return false;
-    if (!item.haveEps) return true;
-    final links = item.links;
-    if (links == null || links.isEmpty) return false;
-    final downloaded = _getComicWithDb(item.id)?.downloadedEps;
-    return downloaded != null &&
-        links.keys.every((ep) => ep == 0 || downloaded.contains(ep - 1));
+    final startedAt = item.finishingAt;
+    if (startedAt == null) return false;
+    final recordedAt = _dbTime(item.id);
+    return recordedAt != null && recordedAt >= startedAt;
   }
 
   /// Completes when nothing is written to the library any more. That can take
@@ -910,8 +912,21 @@ class DownloadManager with _DownloadDb implements Listenable {
     return id;
   }
 
+  /// Save the finishing mark to the queue before writing [task] to the library.
+  Future<void> _finish(
+      DownloadingItem task, Queue<DownloadingItem> queue) async {
+    final existingTime = _dbTime(task.id);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final startedAt =
+        existingTime != null && existingTime >= now ? existingTime + 1 : now;
+    task.finishingAt = startedAt;
+    await _saveInfo(flush: true);
+    if (!identical(queue, downloading)) return;
+    await _record(task, startedAt);
+  }
+
   /// Add [task] to the library. It is put back into the queue if that fails.
-  Future<void> _record(DownloadingItem task) async {
+  Future<void> _record(DownloadingItem task, int startedAt) async {
     final finishing = _finishing;
     final dir = task.directory!;
     void remove() => finishing.removeWhere((e) => identical(e, task));
@@ -931,12 +946,15 @@ class DownloadManager with _DownloadDb implements Listenable {
                   Directory("$path/$dir/${ep + 1}").existsSync()));
         }
       }
-      _addToDb(item, dir);
+      final recordedAt = max(DateTime.now().millisecondsSinceEpoch, startedAt);
+      _addToDb(item, dir, DateTime.fromMillisecondsSinceEpoch(recordedAt));
+      task.finishingAt = null;
       remove();
     } catch (e, s) {
       if (!identical(finishing, _finishing)) return;
       LogManager.addLog(LogLevel.error, "Download",
           "Failed to add a finished download to the library\n$e\n$s");
+      task.finishingAt = null;
       remove();
       downloading.addFirst(task);
       _onError();
@@ -967,7 +985,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     final task = queue.removeFirst();
     _finishing.add(task);
     _nextWaits = true;
-    await FolderWork.add(task.path, _record(task));
+    await FolderWork.add(task.path, _finish(task, queue));
     // The queue of another library must not be written.
     if (!identical(queue, downloading)) return;
     await _saveInfo(flush: true);
@@ -1558,6 +1576,17 @@ abstract mixin class _DownloadDb {
       where id = ?
     ''', [id]);
     return result.isNotEmpty;
+  }
+
+  int? _dbTime(String id) {
+    if (_db == null) return null;
+    final result = _db!.select('''
+      select time from download
+      where id = ?
+    ''', [id]);
+    if (result.isEmpty) return null;
+    final time = result.first['time'];
+    return time is int ? time : null;
   }
 
   void _deleteFromDb(String id) {

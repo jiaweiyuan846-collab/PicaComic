@@ -1169,25 +1169,21 @@ Future<Map<String, dynamic>> importBackup(String file,
     final bool older;
     try {
       await Isolate.run(() => extractZip(file, staging));
+      // Check immediately after unpacking; any read failure afterwards is a
+      // device error rather than a damaged backup.
+      if (FileSystemEntity.typeSync('$staging/appdata', followLinks: false) !=
+          FileSystemEntityType.file) {
+        throw const FormatException('No app data in the backup');
+      }
       for (final item in Directory(staging).listSync()) {
         if (item is Directory &&
             item.name != "comic_source" &&
             item.name != "download" &&
-            !library.existsSync()) {
+            !_exists(library)) {
           item.renameSync(library.path);
         }
       }
-      final Uint8List data;
-      try {
-        data = File('$staging/appdata').readAsBytesSync();
-      } on FileSystemException catch (e) {
-        // Everything in the backup was unpacked.
-        if (e is PathNotFoundException ||
-            FileSystemEntity.isDirectorySync('$staging/appdata')) {
-          throw const FormatException('No app data in the backup');
-        }
-        rethrow;
-      }
+      final data = File('$staging/appdata').readAsBytesSync();
       (json, version) = readContent(() {
         // Not by reading a string from the file, that does not tell a wrong
         // encoding from a failed read.

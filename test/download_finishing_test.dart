@@ -6,8 +6,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -15,10 +18,14 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
+import 'package:pica_comic/network/hitomi_network/hitomi_models.dart';
 import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
+import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -223,6 +230,11 @@ void main() {
     manager.dispose();
     await settle();
     expect(savedIds(), ['Ht201', 'Ht202']);
+    final saved = jsonDecode(
+        File('${manager.path}/newDownload.json').readAsStringSync())['downloading']
+        as List;
+    expect(saved[0]['finishingAt'], isA<int>());
+    expect(saved[1].containsKey('finishingAt'), isFalse);
   });
 
   test('it is not recorded in a library that was opened meanwhile', () async {
@@ -243,15 +255,26 @@ void main() {
     await settle();
     manager.isDownloading = false;
     final queue = File('${manager.path}/newDownload.json');
-    final old = queue.readAsStringSync();
+    final preFinish = queue.readAsStringSync();
+    final copy = createLibrary();
     task.onFinish!();
+    manager.copyIndex(copy);
+    final finishing = File('${copy.path}/newDownload.json').readAsStringSync();
+    expect(finishing, contains('"finishingAt"'));
     await until(() => manager.isExists('Ht201'));
     manager.dispose();
     await settle();
-    queue.writeAsStringSync(old);
+    queue.writeAsStringSync(finishing);
     await manager.init();
     expect(manager.isExists('Ht201'), isTrue);
     expect(manager.downloading.map((e) => e.id), ['series']);
+
+    // An unmarked pre-finish queue is never dropped.
+    manager.dispose();
+    await settle();
+    queue.writeAsStringSync(preFinish);
+    await manager.init();
+    expect(manager.downloading.map((e) => e.id), ['Ht201', 'series']);
   });
 
   test('it stays in the queue when it can not be recorded', () async {
@@ -438,4 +461,162 @@ void main() {
     write('Archive/1.png');
     expect(await download(), isTrue);
   });
+
+  for (final more in [false, true]) {
+    testWidgets('Hitomi repair or update survives restart (more=$more)',
+        (tester) async {
+      HitomiComic book(int n) => HitomiComic(
+          '34567',
+          'Refresh',
+          [],
+          'fake',
+          null,
+          'cn',
+          null,
+          null,
+          [],
+          '',
+          List.generate(
+              n, (i) => HitomiFile('p$i', 'fake$i', false, false, 14, 10, '34567')),
+          [],
+          '');
+      const page = HitomiComicPage.fromLink('synthetic-34567.html');
+      final original = book(1);
+      final desired = book(more ? 2 : 1);
+      const id = 'hitomi34567';
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          home: const OverlayWidget(Scaffold())));
+      App.mainNavigatorKey = App.navigatorKey;
+      StateController.put(ComicPageLogic<HitomiComic>()..data = desired,
+          tag: page.tag);
+      addTearDown(
+          () => StateController.remove<ComicPageLogic<HitomiComic>>(page.tag));
+
+      await tester.runAsync(() async {
+        manager.isDownloading = true;
+        manager.addHitomiDownload(original, '', page.link);
+        final first = manager.downloading.single;
+        final oldFile = write('Refresh/0.png');
+        first.directory = 'Refresh';
+        first.links = await first.getLinks();
+        first.onFinish!();
+        await settle();
+        expect(manager.isExists(id), isTrue);
+
+        if (!more) oldFile.deleteSync();
+        addComic('200', 'Other');
+        await settle();
+        await page.checkedDownload();
+        await settle();
+        manager.pause();
+        expect(manager.isQueued(id), isTrue);
+
+        manager.dispose();
+        await manager.init();
+      });
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.takeException(), isNull);
+      expect(manager.isQueued(id), isTrue);
+    });
+  }
+
+  test('startup dedup only removes tasks marked as finishing at or before DB write',
+      () async {
+    addComic('201', 'Recorded').onFinish!();
+    await settle();
+    expect(manager.isExists('Ht201'), isTrue);
+    final db = sqlite3.open('${manager.path}/download.db');
+    final dbTime = db
+        .select('select time from download where id = ?', ['Ht201'])
+        .first['time'] as int;
+    db.dispose();
+
+    // Unmarked task (legacy queue format without finishingAt) must be kept.
+    final unmarked = addComic('201', 'Recorded').toMap()..remove('finishingAt');
+    // Marked with a timestamp strictly newer than DB time must be kept.
+    final newerMark = Map<String, dynamic>.from(unmarked)
+      ..['finishingAt'] = dbTime + 1000;
+    // Marked with an invalid type must be kept.
+    final badMark = Map<String, dynamic>.from(unmarked)
+      ..['finishingAt'] = 'not-a-number';
+    // Marked at or before DB time must be removed.
+    final committed = Map<String, dynamic>.from(unmarked)
+      ..['finishingAt'] = dbTime;
+
+    for (final (label, item, shouldKeep) in [
+      ('unmarked', unmarked, true),
+      ('newerMark', newerMark, true),
+      ('badMark', badMark, true),
+      ('committed', committed, false),
+    ]) {
+      manager.dispose();
+      await settle();
+      File('${manager.path}/newDownload.json')
+          .writeAsStringSync(jsonEncode({'downloading': [item]}));
+      await manager.init();
+      expect(manager.isQueued('Ht201'), shouldKeep, reason: label);
+    }
+  });
+
+  // 1x1 valid GIF without trailing 0x3b trailer: isWholeImage returns null,
+  // canDecode returns true.
+  final gifNoTrailer = base64Decode(
+      'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA=');
+
+  for (final variant in ['ok', 'gap', 'zero', 'garbage', 'cut', 'gifNoTrailer']) {
+    test('EH archive restart checks every page ($variant)', () async {
+      write('Archive/0.png');
+      final second = write(variant == 'gap'
+          ? 'Archive/2.png'
+          : variant == 'gifNoTrailer'
+              ? 'Archive/1.gif'
+              : 'Archive/1.png');
+      if (variant == 'zero') second.writeAsBytesSync([]);
+      if (variant == 'garbage') second.writeAsBytesSync([1, 2, 3, 4]);
+      if (variant == 'cut') second.writeAsBytesSync(png.sublist(0, 12));
+      if (variant == 'gifNoTrailer') {
+        expect(isWholeImage(gifNoTrailer), isNull);
+        expect(await canDecode(gifNoTrailer), isTrue);
+        second.writeAsBytesSync(gifNoTrailer);
+      }
+      final item = {
+        'gallery': {
+          'title': 'Archive',
+          'type': '',
+          'time': '',
+          'uploader': '',
+          'stars': 0.0,
+          'coverPath': '',
+          'favorite': false,
+          'link': 'https://e-hentai.org/g/1/a/',
+          'maxPage': '2',
+          'tags': <String, dynamic>{},
+        },
+        'downloadType': 1,
+        '_currentBytes': 9,
+        '_totalBytes': 9,
+        'id': '1',
+        'type': 1,
+        'directory': 'Archive',
+        '_downloadedNum': 0,
+        '_downloadingEp': 0,
+        'index': 0,
+        'links': null,
+      };
+      await settle();
+      manager.dispose();
+      File('${manager.path}/newDownload.json')
+          .writeAsStringSync(jsonEncode({'downloading': [item]}));
+      await manager.init();
+      expect(manager.downloading.single.id, '1');
+      manager.start();
+      await until(() => manager.error || manager.isExists('1'));
+      await settle();
+      final shouldFinish = variant == 'ok' || variant == 'gifNoTrailer';
+      expect(manager.isExists('1'), shouldFinish);
+      expect(manager.isQueued('1'), !shouldFinish);
+    });
+  }
 }
