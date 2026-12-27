@@ -14,7 +14,7 @@
 - `AS` = `test/next/auto_scroll_test.dart`（第二批「匀速自动滚动」，9 条，出题时全部失败；其中一条题里的时间算错了，已改正，见第 3 节）
 - `AT` = `test/acceptance/reader_auto_scroll_test.dart`（自动滚动的补充用例，24 条：全部通过）
 - `NB` = `test/next/next_book_page_test.dart`（第二批「看完一本后的接着看页」，20 条：全部通过）
-- `NT` = `test/acceptance/reader_next_book_test.dart`（接着看页的补充用例，24 条：全部通过）
+- `NT` = `test/acceptance/reader_next_book_test.dart`（接着看页的补充用例，25 条：全部通过）
 - `NR` = `test/acceptance/next_book_review_test.dart`（接着看页预审，26 条：全部通过）
 
 ---

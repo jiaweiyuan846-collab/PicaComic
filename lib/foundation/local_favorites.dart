@@ -453,10 +453,15 @@ class LocalFavoritesManager {
     }
   }
 
+  bool _willUpdateUI = false;
+
+  /// 批量操作时每本都会调用, 只刷新一次
   void updateUI() {
-    Future.microtask(
-        () => StateController.findOrNull(tag: "me page")?.update());
+    if (_willUpdateUI) return;
+    _willUpdateUI = true;
     Future.microtask(() {
+      _willUpdateUI = false;
+      StateController.findOrNull(tag: "me page")?.update();
       final page = StateController.findOrNull<FavoritesPageController>();
       if (page == null) return;
       final folder = page.current;

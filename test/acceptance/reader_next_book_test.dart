@@ -9,6 +9,7 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/pair.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/download.dart';
@@ -614,8 +615,7 @@ void main() {
     });
   });
 
-  testWidgets('a folder shows other comics of the same number', (tester) async {
-    favorite('F', 'old');
+  Future<void> openFolder(WidgetTester tester) async {
     final page = StateController.put(FavoritesPageController())
       ..current = 'F'
       ..isNetwork = false;
@@ -631,6 +631,11 @@ void main() {
         ),
       ),
     ));
+  }
+
+  testWidgets('a folder shows other comics of the same number', (tester) async {
+    favorite('F', 'old');
+    await openFolder(tester);
     expect(find.text('Book old'), findsOneWidget);
     favorites.deleteComicWithTarget('F', 'old', FavoriteType(_key.hashCode));
     favorite('F', 'new');
@@ -639,6 +644,39 @@ void main() {
     await tester.pump();
     expect(find.text('Book old'), findsNothing);
     expect(find.text('Book new'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('a folder reloads once when many comics are moved',
+      (tester) async {
+    for (final id in ['a', 'b', 'c', 'stays']) {
+      favorite('F', id);
+    }
+    favorites.createFolder('G');
+    await openFolder(tester);
+    var reloads = 0;
+    StateController.find(tag: 'ComicsPageView F')
+        .stateUpdaters
+        .add(Pair(null, () => reloads++));
+    Future<void> move(List<String> ids) async {
+      for (final id in ids) {
+        favorites.moveComic('F', 'G', id, FavoriteType(_key.hashCode));
+      }
+      await tester.pump();
+      await tester.pump();
+    }
+
+    await move(['a', 'b']);
+    expect(reloads, 1);
+    expect(find.text('Book a'), findsNothing);
+    expect(find.text('Book b'), findsNothing);
+    expect(find.text('Book c'), findsOneWidget);
+    // Later changes are shown, too
+    await move(['c']);
+    expect(reloads, 2);
+    expect(find.text('Book c'), findsNothing);
+    expect(find.text('Book stays'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 10));
   });
