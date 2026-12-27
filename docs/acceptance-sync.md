@@ -8,9 +8,9 @@
 
 ```powershell
 $env:PATH = "<pica-probes>\native;" + $env:PATH
-E:\PicaDevSDK\flutter\bin\flutter.bat test --no-pub -j 2
+& <flutter.bat> test --no-pub -j 2
 # 第二批题目开工前单独跑：
-E:\PicaDevSDK\flutter\bin\flutter.bat test --no-pub -j 2 test/next/device_resume_test.dart
+& <flutter.bat> test --no-pub -j 2 test/next/device_resume_test.dart
 ```
 
 ---
