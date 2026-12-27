@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -283,6 +285,44 @@ void main() {
       expect(h.saved(books[1])!.finished, isTrue);
       expect(h.saved(books[2])!.readEpisode, isEmpty);
     });
+
+    Future<void> wheel(WidgetTester tester, double dy) async {
+      final mouse = TestPointer(7, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.hover(const Offset(250, 450)));
+      await tester.sendEventToBinding(mouse.scroll(Offset(0, dy)));
+    }
+
+    final inputs = <String, Future<void> Function(WidgetTester, bool)>{
+      'keys': (tester, next) => tester.sendKeyEvent(
+          next ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.arrowUp),
+      'the wheel': (tester, next) => wheel(tester, next ? 100 : -100),
+    };
+    for (final MapEntry(key: name, value: move) in inputs.entries) {
+      for (final open in [true, false]) {
+        testWidgets(
+            open
+                ? 'closed with $name it does not open by itself'
+                : 'moving with $name keeps it from opening by itself',
+            (tester) async {
+          await h.open(tester, comic('timer$name$open', [4]));
+          h.logic().toggleAutoScroll();
+          for (int i = 0; i < 400 && h.logic().autoScrolling; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          await h.settle(tester, steps: 3);
+          // Opens and closes the page, or goes up and down to the end again.
+          for (final next in [open, !open]) {
+            await move(tester, next);
+            await h.settle(tester, steps: 5);
+            if (open) expect(h.logic().isAtNextBook, next);
+          }
+          await tester.pump(const Duration(seconds: 10));
+          await h.settle(tester);
+          expect(h.logic().isAtNextBook, isFalse);
+          await h.close(tester);
+        });
+      }
+    }
 
     testWidgets('a touch after auto scroll keeps the last page',
         (tester) async {

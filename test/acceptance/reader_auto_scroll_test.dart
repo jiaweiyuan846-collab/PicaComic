@@ -591,6 +591,184 @@ void main() {
     await h.close(tester);
   });
 
+  group('the page confirmed while waiting', () {
+    /// Auto scroll waits below [last], which never reached the top.
+    Future<void> waitAt(WidgetTester tester, (int, int) last) async {
+      appdata.settings[91] = '100';
+      h.logic().toggleAutoScroll();
+      for (int i = 0; i < 400 && h.position() != last; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await run(tester, 500);
+      expect(h.position(), last);
+      expect(find.text('等待加载'), findsOneWidget);
+      appdata.settings[91] = '20';
+    }
+
+    /// The images are there, and it moves on a little.
+    Future<void> load(WidgetTester tester) async {
+      final before = offset();
+      FakeImage.releaseAll();
+      await run(tester, 2000);
+      expect(offset() - before, inInclusiveRange(10, 60));
+    }
+
+    /// Waits below page 2 of chapter 1.
+    Future<FakeReadingData> openWaiting(WidgetTester tester) async {
+      final d = h.createComic([2, 4]);
+      FakeImage.hold('${d.id}/2/');
+      await h.open(tester, d);
+      await waitAt(tester, (1, 2));
+      return d;
+    }
+
+    testWidgets('stays until the next chapter is at the top', (tester) async {
+      final d = await openWaiting(tester);
+      await load(tester);
+      expect(h.position(), (1, 2));
+      expect(h.readDb(d.id)!.page, 2);
+
+      appdata.settings[91] = '400';
+      final seen = <(int, int)>[];
+      for (int i = 0; i < 200 && h.position() != (2, 2); i++) {
+        await run(tester, 40);
+        if (seen.lastOrNull != h.position()) seen.add(h.position());
+      }
+      expect(seen, [(1, 2), (2, 1), (2, 2)]);
+      await h.close(tester);
+      h.expectDb(d, ep: 2, page: 2, maxPage: 4, readEpisode: {1, 2});
+    });
+
+    testWidgets('stays in the later comic of a series', (tester) async {
+      await h.usePicture(tester, 50, 25);
+      final books = [
+        h.createComic([4]),
+        h.createComic([1]),
+        h.createComic([4]),
+      ];
+      final series = SeriesReadingData('Series',
+          [for (final book in books) SeriesChapter(book, 1, book.id)]);
+      FakeImage.hold('${books[2].id}/');
+      await h.open(tester, series);
+      await waitAt(tester, (2, 1));
+      await load(tester);
+      await h.close(tester);
+      h.expectDb(books[0], ep: 1, page: 4, maxPage: 4, readEpisode: {1});
+      h.expectDb(books[1], ep: 1, page: 1, maxPage: 1, readEpisode: {1});
+      expect(series.resume, (2, 1));
+    });
+
+    testWidgets('stays after two short chapters in a row', (tester) async {
+      await h.usePicture(tester, 50, 20);
+      final d = h.createComic([4, 1, 1, 6]);
+      FakeImage.hold('${d.id}/4/');
+      await h.open(tester, d);
+      await waitAt(tester, (3, 1));
+      await load(tester);
+      await h.close(tester);
+      h.expectDb(d, ep: 3, page: 1, maxPage: 1, readEpisode: {1, 2, 3});
+    });
+
+    for (final loaded in [false, true]) {
+      final when = loaded ? 'after' : 'while';
+      testWidgets('stays when stopped $when waiting, then read by hand',
+          (tester) async {
+        final d = await openWaiting(tester);
+        if (loaded) await load(tester);
+        await tester.tap(find.byTooltip('停止自动滚动'));
+        await run(tester, 1100);
+        expect(h.position(), (1, 2));
+        FakeImage.releaseAll();
+        await h.settle(tester);
+        expect(h.position(), (1, 2));
+
+        // Going on, with the finger moving back a little when it is lifted.
+        final finger = await tester.startGesture(const Offset(250, 600));
+        for (final dy in [-30.0, -30.0, -30.0, 4.0]) {
+          await finger.moveBy(Offset(0, dy));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await finger.up();
+        await h.settle(tester);
+        expect(h.position(), (1, 2));
+        await h.scroll(tester, 900);
+        await h.settle(tester);
+        expect(h.position().$1, 2);
+        await h.close(tester);
+        expect(h.readDb(d.id)!.ep, 2);
+      });
+
+      testWidgets('stays in the background and when leaving $when waiting',
+          (tester) async {
+        final d = await openWaiting(tester);
+        if (loaded) await load(tester);
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await h.settle(tester);
+        expect(h.logic().autoScrolling, isFalse);
+        expect(h.readDb(d.id)!.page, 2);
+        await h.close(tester);
+        h.expectDb(d, ep: 1, page: 2, maxPage: 2, readEpisode: {1});
+      });
+
+      testWidgets('stays when the screen turns $when waiting', (tester) async {
+        final d = await openWaiting(tester);
+        if (loaded) await load(tester);
+        await tester.binding.setSurfaceSize(const Size(900, 500));
+        tester.view.physicalSize = const Size(900, 500);
+        await h.settle(tester);
+        await h.close(tester);
+        h.expectDb(d, ep: 1, page: 2, maxPage: 2, readEpisode: {1});
+      });
+    }
+
+    final back = <String, Future<void> Function(WidgetTester)>{
+      'dragging': (tester) => h.scroll(tester, -150),
+      'a short flick': (tester) => tester.flingFrom(
+          const Offset(250, 450), const Offset(0, 21), 1500),
+      'the wheel': (tester) async {
+        final mouse = TestPointer(7, PointerDeviceKind.mouse);
+        await tester
+            .sendEventToBinding(mouse.hover(const Offset(250, 450)));
+        await tester
+            .sendEventToBinding(mouse.scroll(const Offset(0, -100)));
+      },
+      'a key': (tester) => tester.sendKeyEvent(LogicalKeyboardKey.arrowUp),
+      'the slider': (tester) async => h.logic().jumpToPage(1, true),
+      'the chapter list': (tester) async => h.logic().jumpToChapter(1),
+    };
+    for (final MapEntry(key: name, value: goBack) in back.entries) {
+      testWidgets('is left by going back with $name', (tester) async {
+        final d = await openWaiting(tester);
+        await load(tester);
+        expect(h.position(), (1, 2));
+        h.logic().stopAutoReading();
+        await h.settle(tester);
+        await goBack(tester);
+        await h.settle(tester, steps: 15);
+        expect(h.position(), (1, 1));
+        await h.close(tester);
+        h.expectDb(d, ep: 0, page: 0, maxPage: 2, readEpisode: {1});
+      });
+    }
+
+    testWidgets('is left by dragging back while still waiting',
+        (tester) async {
+      final d = await openWaiting(tester);
+      await h.scroll(tester, -250);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(h.position(), (1, 1));
+      await h.close(tester);
+      h.expectDb(d, ep: 0, page: 0, maxPage: 2, readEpisode: {1});
+    });
+  });
+
   testWidgets('leaving while it scrolls keeps the page of that moment',
       (tester) async {
     final d = h.createComic([10, 5]);

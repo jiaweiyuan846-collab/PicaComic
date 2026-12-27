@@ -441,8 +441,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _nextBookTimer = null;
   }
 
-  /// 自动滚动在漫画末尾停下后, 留出看完这一屏的时间, 再展开接着看页. 期间触摸屏幕或
-  /// 旋转屏幕则取消
+  /// 自动滚动在漫画末尾停下后, 留出看完这一屏的时间, 再展开接着看页. 期间触摸屏幕,
+  /// 滚动, 跳转, 自己展开或旋转屏幕则取消
   void _openNextBookLater() {
     _cancelNextBookTimer();
     if (_nextBookOpen || !_canOpenNextBook) return;
@@ -468,6 +468,13 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   /// 从上至下(连续): 打开时前往的章节和页码, 用户滚动前有效. 之后的内容较短时, 列表
   /// 无法将它滚动到屏幕顶部
   (int, int)? _goal;
+
+  /// 自动滚动等待时确认过的章节和下标, 在屏幕顶部的图片之后. 直到它到达顶部, 用户往回
+  /// 滚动或跳转前, 进度都留在这里
+  (int, int)? _confirmed;
+
+  /// 确认[_confirmed]之后用户往回滚动的距离
+  double _scrolledBack = 0;
 
   /// 从上至下(连续): 当前章节和页码由屏幕顶部的图片决定
   void _onPositionsChanged() {
@@ -501,6 +508,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     } else {
       leaveGoal();
     }
+    (int, int)? confirmed;
     final end = autoNextChapter ? chapters.last : chapters[order];
     if (end != null &&
         (!autoNextChapter || end.order == chapters.count) &&
@@ -529,7 +537,17 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
         last = (current, current.urls.length - 1);
         current = chapters[current.order + 1];
       }
+      if (last != target) confirmed = (last.$1.order, last.$2);
       target = last;
+    }
+    if (_confirmed case (final order, final page)
+        when target.$1.order < order ||
+            target.$1.order == order && target.$2 < page) {
+      // 只是顶部还没有到达它, 或者图片改变了大小
+      target = (chapters[order]!, page);
+    } else {
+      _confirmed = confirmed;
+      _scrolledBack = 0;
     }
     final (chapter, page) = target;
     final backwards = chapter.order < order ||
@@ -550,9 +568,18 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   }
 
   /// 跳转后的位置修正也是滚动, 只有[byUser]时才离开[_goal]
-  void onScroll({required bool byUser}) {
+  void onScroll({required bool byUser, double delta = 0}) {
     _scrolled = true;
-    if (byUser) leaveGoal();
+    if (byUser) _onUserScroll(delta);
+  }
+
+  /// 用户用任何方式滚动, [delta]小于0时为往回
+  void _onUserScroll(double delta) {
+    leaveGoal();
+    _cancelNextBookTimer();
+    // 手指抬起时可能稍微往回
+    _scrolledBack = max(0, _scrolledBack - delta);
+    if (_scrolledBack > kTouchSlop) _confirmed = null;
   }
 
   void leaveGoal() => _goal = null;
@@ -721,6 +748,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _markedChapters.clear();
     _firstPassed = _lastPassed = order;
     _goal = (order, page);
+    _confirmed = null;
     _scrolled = false;
     _nextBookOpen = false;
     _cancelNextBookTimer();
@@ -862,7 +890,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   void _scrollBy(double offset) {
     // 音量键和自动翻页可能在章节加载时触发
     if (!scrollController.hasClients) return;
-    leaveGoal();
+    _onUserScroll(offset);
     if (offset < 0 && _nextBookOpen) {
       _hideNextBook?.call();
       return;
@@ -901,6 +929,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       // 最后一页可能无法到达屏幕顶部
       _scrolled = i == length;
       leaveGoal();
+      _confirmed = null;
+      _cancelNextBookTimer();
       itemScrollController.jumpTo(
           index: (chapters[order]?.start ?? 0) + i - 1);
     } else {

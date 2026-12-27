@@ -445,7 +445,7 @@ extension ImageExt on ComicReadingPage {
                 position: controller.position -
                     Offset(0, pointerSignal.scrollDelta.dy));
           } else if (!App.isMacOS) {
-            logic.leaveGoal();
+            logic._onUserScroll(pointerSignal.scrollDelta.dy);
             logic.scrollController.smoothTo(pointerSignal.scrollDelta.dy);
           }
         }
@@ -461,7 +461,7 @@ extension ImageExt on ComicReadingPage {
               logic.readingMethod == ReadingMethod.topToBottomContinuously) {
             if (event.scale == 1.0) {
               if (event.panDelta.dy < 0) logic._openNextBook();
-              logic.leaveGoal();
+              logic._onUserScroll(-event.panDelta.dy);
               logic.scrollController.smoothTo(0 - event.panDelta.dy * 1.2);
             }
           }
@@ -482,7 +482,9 @@ extension ImageExt on ComicReadingPage {
             if (!logic._isJumping) {
               TapController.lastScrollTime = DateTime.now();
             }
-            logic.onScroll(byUser: notification.dragDetails != null);
+            logic.onScroll(
+                byUser: notification.dragDetails != null,
+                delta: notification.scrollDelta ?? 0);
             // update floating button
             var length = logic.data.eps?.length ?? 1;
             if (!logic.scrollController.hasClients) return false;
