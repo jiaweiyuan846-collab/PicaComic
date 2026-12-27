@@ -6,13 +6,19 @@ import 'dart:isolate';
 
 // ignore: depend_on_referenced_packages
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/net_fav_to_local.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/open.dart';
@@ -20,6 +26,20 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'reader_test_harness.dart' show FakeReadingData;
 import 'sync_harness.dart' hide png, emptyZip;
+
+/// Another program that uses a database for a moment.
+Future<void> lockShortly(String path, SendPort locked) => Isolate.run(() {
+      if (Platform.isWindows) {
+        open.overrideFor(OperatingSystem.windows,
+            () => DynamicLibrary.open('winsqlite3.dll'));
+      }
+      final db = sqlite3.open(path);
+      db.execute('BEGIN IMMEDIATE;');
+      locked.send(null);
+      sleep(const Duration(milliseconds: 400));
+      db.execute('ROLLBACK;');
+      db.dispose();
+    });
 
 /// What the final review of "continue on another device" found.
 void main() {
@@ -369,6 +389,255 @@ void main() {
         await upload();
       });
       await expectPage(3);
+    });
+  });
+
+  group('a favorite that can not be stored', () {
+    /// Whether the caller gets the error, not only the zone.
+    bool fails(void Function() run) => runZonedGuarded(() {
+          try {
+            run();
+            return false;
+          } on SqliteException {
+            return true;
+          }
+        }, (_, __) {})!;
+
+    /// Another program uses the database for longer than the app waits.
+    T locked<T>(String name, T Function() run) {
+      final db = sqlite3.open('${root.path}/$name');
+      db.execute('BEGIN IMMEDIATE;');
+      final time = Stopwatch()..start();
+      try {
+        return run();
+      } finally {
+        db.execute('ROLLBACK;');
+        db.dispose();
+        expect(time.elapsedMilliseconds, lessThan(3500));
+      }
+    }
+
+    test('is an error for whoever adds it', () async {
+      await cluster.on(cluster.deviceA, () async {
+        addFavorites('Shelf', ['previous']);
+        for (final name in ['history.db', 'local_favorite.db']) {
+          expect(
+              locked(
+                  name,
+                  () => fails(() =>
+                      favorites.addComic('Shelf', makeFavorite('new')))),
+              isTrue,
+              reason: name);
+          expect(inFolder('Shelf'), {'previous'});
+        }
+        favorites.addComic('Shelf', makeFavorite('new'));
+        expect(inFolder('Shelf'), {'previous', 'new'});
+      });
+    });
+
+    test('is not deleted on the other device after a retry', () async {
+      await onA(() async {
+        addFavorites('Shelf', ['book', 'safe']);
+        await upload();
+      });
+      await onB(download);
+      await onA(() async {
+        server.failure = 'offline';
+        delete('Shelf', 'book');
+        await Webdav.idle;
+        expect(
+            locked(
+                'history.db',
+                () => fails(
+                    () => favorites.addComic('Shelf', makeFavorite('book')))),
+            isTrue);
+        favorites.addComic('Shelf', makeFavorite('book'));
+        await Webdav.idle;
+        server.failure = '';
+        await upload();
+      });
+      await onB(() async {
+        await download();
+        expect(inFolder('Shelf'), {'book', 'safe'});
+      });
+    }, skip: zipMissing);
+
+    test('leaves nothing of an imported folder behind', () async {
+      await cluster.on(cluster.deviceA, () async {
+        addFavorites('Shelf', ['safe']);
+        final data = jsonEncode({
+          'name': 'Incoming',
+          'comics': [
+            for (final id in ['1', '2', '3']) makeFavorite(id).toJson()
+          ]
+        });
+        void expectNothing((bool, String) result) {
+          expect(result.$1, isTrue);
+          expect(result.$2, isNotEmpty);
+          expect(favorites.folderNames, ['Shelf']);
+          expect(inFolder('Shelf'), {'safe'});
+          expect(count('favorite_clock'), 1);
+        }
+
+        expectNothing(
+            locked('history.db', () => favorites.loadFolderData(data)));
+        edit('history.db', """
+          create trigger fail before insert on favorite_clock
+            when new.target = '2'
+            begin select raise(abort, 'disk full'); end;""");
+        expectNothing(favorites.loadFolderData(data));
+        edit('history.db', 'drop trigger fail');
+        expectNothing(favorites.loadFolderData(
+            jsonEncode({'name': 'Incoming', 'comics': ['odd']})));
+
+        expect(favorites.loadFolderData(data), (false, ''));
+        expect(inFolder('Incoming'), {'1', '2', '3'});
+      });
+    });
+
+    test('a short lock is waited for', () async {
+      await cluster.on(cluster.deviceA, () async {
+        favorites.createFolder('Shelf');
+        for (final name in ['history.db', 'local_favorite.db']) {
+          final path = '${root.path}/$name';
+          final ready = ReceivePort();
+          final other = lockShortly(path, ready.sendPort);
+          await ready.first;
+          favorites.addComic('Shelf', makeFavorite(name));
+          await other;
+        }
+        expect(inFolder('Shelf'), {'history.db', 'local_favorite.db'});
+      });
+    });
+
+    test('favorites of the oldest versions are kept until they are stored',
+        () async {
+      await cluster.on(cluster.deviceA, () async {
+        addFavorites('Shelf', ['1']);
+        final file = File('${root.path}/localFavorite')
+          ..writeAsStringSync(jsonEncode({
+            'Shelf': [makeFavorite('1').toJson(), makeFavorite('2').toJson()],
+            'Old': [makeFavorite('3').toJson()],
+          }));
+        final db = sqlite3.open('${root.path}/history.db')
+          ..execute('BEGIN IMMEDIATE;');
+        await favorites.readData();
+        db
+          ..execute('ROLLBACK;')
+          ..dispose();
+        expect(file.existsSync(), isTrue);
+        expect(inFolder('Shelf'), {'1'});
+        await favorites.readData();
+        expect(file.existsSync(), isFalse);
+        expect(inFolder('Shelf'), {'1', '2'});
+        expect(inFolder('Old'), {'3'});
+      });
+    });
+
+    Future<void> showPage(WidgetTester tester, Widget page) =>
+        tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (context, child) => OverlayWidget(child!),
+          home: Scaffold(body: page),
+        ));
+
+    testWidgets('network favorites are converted completely or not at all',
+        (tester) async {
+      await tester.runAsync(() => cluster.on(cluster.deviceA, () async {}));
+      await showPage(tester, const SizedBox());
+      Future<void> convert() async {
+        startConvert<FavoriteItem>(
+            (page) async => Res(
+                page == 1 ? [makeFavorite('1'), makeFavorite('2')] : [],
+                subData: 1),
+            null,
+            App.globalContext!,
+            'Network',
+            (comic) => comic,
+            'key',
+            true,
+            {'folderId': '0'});
+        for (int i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      final db = sqlite3.open('${root.path}/history.db')
+        ..execute('BEGIN IMMEDIATE;');
+      await convert();
+      db
+        ..execute('ROLLBACK;')
+        ..dispose();
+      expect(find.text('添加收藏失败'), findsOneWidget);
+      expect(favorites.folderNames, isEmpty);
+      expect(favorites.folderSync, isEmpty);
+      await tester.pump(const Duration(seconds: 3));
+
+      await convert();
+      expect(find.text('添加收藏失败'), findsNothing);
+      expect([for (final c in favorites.getAllComics('Network')) c.target],
+          ['1', '2']);
+      expect(favorites.folderSync.single.folderName, 'Network');
+      // The covers can not be loaded.
+      await tester.pump(const Duration(minutes: 1));
+    });
+
+    testWidgets('the panel stays open, and only adds what failed again',
+        (tester) async {
+      await tester.runAsync(() => cluster.on(cluster.deviceA, () async {
+            favorites
+              ..createFolder('First')
+              ..createFolder('Second');
+          }));
+      final calls = <String>[];
+      var working = false, favorite = false;
+      await showPage(
+          tester,
+          FavoriteComicWidget(
+            havePlatformFavorite: false,
+            needLoadFolderData: false,
+            localFavoriteItem: makeFavorite('book'),
+            setFavorite: (value) => favorite = value,
+            selectFolderCallback: (folder, _) {
+              calls.add(folder);
+              return working || folder == 'First'
+                  ? const Res(true)
+                  : const Res.error('failed');
+            },
+          ));
+      await tester.pumpAndSettle();
+      Future<void> add() async {
+        await tester.tap(find.text('收藏').last);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      await tester.tap(find.text('First'));
+      await tester.pump();
+      await tester.tap(find.text('Second'));
+      await tester.pumpAndSettle();
+      await add();
+      expect(find.text('failed'), findsOneWidget);
+      expect(find.text('添加收藏成功'), findsNothing);
+      expect((calls.join(','), favorite), ('First,Second', true));
+      await tester.pump(const Duration(seconds: 3));
+
+      working = true;
+      await add();
+      expect(calls.join(','), 'First,Second,Second');
+      expect(find.text('添加收藏成功'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    test('the end of reading reports it as well', () async {
+      await cluster.on(cluster.deviceA, () async {
+        addFavorites('Shelf', ['1', '2']);
+        expect(
+            locked(
+                'local_favorite.db',
+                () => fails(
+                    () => favorites.onReadEnd('1', FavoriteType.picacg))),
+            isTrue);
+      });
     });
   });
 }

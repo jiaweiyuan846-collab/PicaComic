@@ -498,6 +498,8 @@ class HistoryManager {
 
   Future<void> init() async {
     _db = sqlite3.open("${App.dataPath}/history.db");
+    // Something else may read or copy it for a moment. The interface waits too.
+    _db.execute("PRAGMA busy_timeout = 2000;");
 
     _db.execute("""
         create table if not exists history  (

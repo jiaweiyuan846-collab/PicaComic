@@ -73,11 +73,8 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
           }
           return res;
         } else {
-          LocalFavoritesManager().addComic(
-            folder,
-            toLocalFavoriteItem(),
-          );
-          return const Res(true);
+          return LocalFavoritesManager()
+              .tryAddComics(folder, [toLocalFavoriteItem()]);
         }
       },
       cancelPlatformFavorite: () async {

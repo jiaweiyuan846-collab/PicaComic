@@ -21,9 +21,11 @@ import 'package:pica_comic/network/nhentai_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
+import 'package:pica_comic/tools/translations.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'dart:io';
 import '../network/base_comic.dart';
+import '../network/res.dart';
 import '../network/webdav.dart';
 
 String getCurTime() {
@@ -398,11 +400,13 @@ class LocalFavoritesManager {
 
   Future<void> init() async {
     _db = sqlite3.open("${App.dataPath}/local_favorite.db");
+    // Something else may read or copy it for a moment. The interface waits too.
+    _db.execute("PRAGMA busy_timeout = 2000;");
     _checkAndCreate();
     await readData();
   }
 
-  void _checkAndCreate() async {
+  void _checkAndCreate() {
     final tables = _getTablesWithDB();
     if (!tables.contains('folder_sync')) {
       _db.execute("""
@@ -438,9 +442,10 @@ class LocalFavoritesManager {
       }
     }
     if (shouldUpdate) {
-      for (var table in tables) {
-        var tempName = "${table}_dw5d8g2_temp";
-        _db.execute("""
+      _transaction(() {
+        for (var table in tables) {
+          var tempName = "${table}_dw5d8g2_temp";
+          _db.execute("""
           CREATE TABLE "$tempName" AS SELECT * FROM "$table";
           DROP TABLE "$table";
           CREATE TABLE "$table" (
@@ -457,7 +462,20 @@ class LocalFavoritesManager {
           INSERT INTO "$table" SELECT * FROM "$tempName";
           DROP TABLE "$tempName";
         """);
-      }
+        }
+      });
+    }
+  }
+
+  /// Either everything in [action] is stored, or nothing and this throws.
+  void _transaction(void Function() action) {
+    _db.execute("BEGIN IMMEDIATE;");
+    try {
+      action();
+      _db.execute("COMMIT;");
+    } catch (_) {
+      _db.execute("ROLLBACK;");
+      rethrow;
     }
   }
 
@@ -660,14 +678,7 @@ class LocalFavoritesManager {
   void _change(void Function(FavoriteClock clock) action) {
     _db.execute("ATTACH DATABASE ? AS history;", ["${App.dataPath}/history.db"]);
     try {
-      _db.execute("BEGIN IMMEDIATE;");
-      try {
-        action(FavoriteClock(_db, 'history'));
-        _db.execute("COMMIT;");
-      } catch (_) {
-        _db.execute("ROLLBACK;");
-        rethrow;
-      }
+      _transaction(() => action(FavoriteClock(_db, 'history')));
     } finally {
       _db.execute("DETACH DATABASE history;");
     }
@@ -684,8 +695,8 @@ class LocalFavoritesManager {
 
   /// read data from json file or temp db.
   ///
-  /// This function will delete current database, then create a new one, finally
-  /// import data.
+  /// The file is only deleted after everything in it was stored. Otherwise it
+  /// is read again after the next start.
   Future<void> readData() async {
     var file = File("${App.dataPath}/localFavorite");
     if (file.existsSync()) {
@@ -705,19 +716,10 @@ class LocalFavoritesManager {
           allComics[key] = comics.toList();
         }
 
-        await clearAll();
-
-        for (var folder in allComics.keys) {
-          createFolder(folder, true);
-          var comics = allComics[folder]!;
-          for (int i = 0; i < comics.length; i++) {
-            addComic(folder, comics[i]);
-          }
-        }
+        _addFolders(allComics);
+        file.deleteSync();
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-      } finally {
-        file.deleteSync();
       }
     } else if ((file = File("${App.dataPath}/local_favorite_temp.db"))
         .existsSync()) {
@@ -746,37 +748,38 @@ class LocalFavoritesManager {
       folders.sort((a, b) {
         return folderToOrder[a]! - folderToOrder[b]!;
       });
-      var res = <FavoriteItemWithFolderInfo>[];
+      var res = <String, List<FavoriteItem>>{};
       for (final folder in folders) {
         var comics = tmp_db.select("""
         select * from "$folder";
       """);
         LogManager.addLog(LogLevel.info, "LocalFavoritesManager.readData",
             "read $folder gets ${comics.length} comics");
-        res.addAll(comics.map((element) =>
-            FavoriteItemWithFolderInfo(FavoriteItem.fromRow(element), folder)));
+        if (comics.isEmpty) continue;
+        res[folder] = comics.map(FavoriteItem.fromRow).toList();
       }
-      var skips = 0;
-      for (var comic in res) {
-        if (!folderNames.contains(comic.folder)) {
-          createFolder(comic.folder);
-        }
-        if (!comicExists(comic.folder, comic.comic.target, comic.comic.type.key)) {
-          addComic(comic.folder, comic.comic);
-          LogManager.addLog(LogLevel.info, "LocalFavoritesManager",
-              "add comic ${comic.comic.target} to ${comic.folder}");
-        } else {
-          skips++;
-        }
-      }
-      LogManager.addLog(LogLevel.info, "LocalFavoritesManager",
-          "skipped $skips comics, total ${res.length}");
       tmp_db.dispose();
-      file.deleteSync();
+      try {
+        _addFolders(res);
+        file.deleteSync();
+      } catch (e, s) {
+        LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+      }
     } else {
       LogManager.addLog(LogLevel.info, "LocalFavoritesManager",
           "no local favorites db file found");
     }
+  }
+
+  /// Folders that exist already get what they do not contain yet.
+  void _addFolders(Map<String, List<FavoriteItem>> folders) {
+    folders.forEach((folder, comics) {
+      if (folderNames.contains(folder)) {
+        addComics(folder, comics);
+      } else {
+        createFolderWith(folder, comics);
+      }
+    });
   }
 
   List<String> _getTablesWithDB() {
@@ -810,19 +813,14 @@ class LocalFavoritesManager {
   }
 
   void updateOrder(Map<String, int> order) {
-    _db.execute("BEGIN IMMEDIATE;");
-    try {
+    _transaction(() {
       for (var folder in order.keys) {
         _db.execute("""
           insert or replace into folder_order (folder_name, order_value)
           values (?, ?);
         """, [folder, order[folder]]);
       }
-      _db.execute("COMMIT;");
-    } catch (_) {
-      _db.execute("ROLLBACK;");
-      rethrow;
-    }
+    });
   }
 
   List<FolderSync> _getFolderSyncWithDB() {
@@ -904,8 +902,9 @@ class LocalFavoritesManager {
     return res;
   }
 
-  /// create a folder
-  String createFolder(String name, [bool renameWhenInvalidName = false]) {
+  /// The name for a new folder. Throws if [name] can not be used and is not to
+  /// be changed.
+  String _newFolderName(String name, bool renameWhenInvalidName) {
     if (name.isEmpty) {
       if (renameWhenInvalidName) {
         int i = 0;
@@ -936,8 +935,33 @@ class LocalFavoritesManager {
         throw Exception("Folder is existing");
       }
     }
+    return name;
+  }
+
+  /// create a folder
+  String createFolder(String name, [bool renameWhenInvalidName = false]) {
+    name = _newFolderName(name, renameWhenInvalidName);
     _createTable(name);
     saveData();
+    return name;
+  }
+
+  /// Create a folder that has [comics] from the start, see [addComics]. When
+  /// this throws there is no new folder.
+  ///
+  /// [sync] is stored with it, for the name that the folder gets.
+  String createFolderWith(String name, List<FavoriteItem> comics,
+      {bool renameWhenInvalidName = true,
+      int? order,
+      FolderSync Function(String name)? sync}) {
+    name = _newFolderName(name, renameWhenInvalidName);
+    var added = const <FavoriteItem>[];
+    _change((clock) {
+      _createTable(name);
+      if (sync != null) insertFolderSync(sync(name));
+      added = _insertAll(clock, name, comics, order, 1);
+    });
+    _onAdded(added);
     return name;
   }
 
@@ -978,41 +1002,84 @@ class LocalFavoritesManager {
 
   /// add comic to a folder
   ///
+  /// Throws if it could not be stored, then nothing changed.
+  ///
   /// This method will download cover to local, to avoid problems like changing url
-  void addComic(String folder, FavoriteItem comic, [int? order]) async {
-    _modifiedAfterLastCache = true;
+  void addComic(String folder, FavoriteItem comic, [int? order]) =>
+      addComics(folder, [comic], order: order);
+
+  /// Add all [comics] that are not in [folder] yet, either all or none. Returns
+  /// how many there were, or throws if they could not be stored.
+  ///
+  /// The first one gets [order], the others follow in [step]s. Without it they
+  /// get the place that the user has set.
+  int addComics(String folder, List<FavoriteItem> comics,
+      {int? order, int step = 1}) {
     if (!folderNames.contains(folder)) {
       throw Exception("Folder does not exists");
     }
-    final table = folder.replaceAll('"', '""');
-    var res = _db.select(
-      'select 1 from "$table" where target == ? and type == ?;',
-      [comic.target, comic.type.key],
-    );
-    if (res.isNotEmpty) {
-      return;
+    var added = const <FavoriteItem>[];
+    _change((clock) => added = _insertAll(clock, folder, comics, order, step));
+    _onAdded(added);
+    return added.length;
+  }
+
+  /// [addComics] for a button: an error is logged and is the result.
+  Res<bool> tryAddComics(String folder, List<FavoriteItem> comics) {
+    try {
+      addComics(folder, comics);
+      return const Res(true);
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "Favorites", "$e\n$s");
+      return Res.error("添加收藏失败".tl);
     }
-    order ??= appdata.settings[53] == "0"
-        ? maxValue(folder) + 1
-        : minValue(folder) - 1;
-    _change((clock) {
-      _db.execute("""
-        insert into main."$table" (target, name, author, type, tags, cover_path, time, display_order)
-        values (?, ?, ?, ?, ?, ?, ?, ?);
-      """, [
-        comic.target,
-        comic.name,
-        comic.author,
-        comic.type.key,
-        comic.tags.join(','),
-        comic.coverPath,
-        comic.time,
-        order,
-      ]);
-      clock.add(_key(folder, comic.target, comic.type.key));
-    });
+  }
+
+  List<FavoriteItem> _insertAll(FavoriteClock clock, String folder,
+      List<FavoriteItem> comics, int? order, int step) {
+    if (order == null) {
+      step = appdata.settings[53] == "0" ? 1 : -1;
+      order = (step > 0 ? maxValue(folder) : minValue(folder)) + step;
+    }
+    final added = <FavoriteItem>[];
+    final insert = _db.prepare("""
+      insert or ignore into main."${folder.replaceAll('"', '""')}"
+        (target, name, author, type, tags, cover_path, time, display_order)
+      values (?, ?, ?, ?, ?, ?, ?, ?);
+    """);
+    try {
+      for (final comic in comics) {
+        insert.execute([
+          comic.target,
+          comic.name,
+          comic.author,
+          comic.type.key,
+          comic.tags.join(','),
+          comic.coverPath,
+          comic.time,
+          order,
+        ]);
+        if (_db.getUpdatedRows() == 0) continue;
+        clock.add(_key(folder, comic.target, comic.type.key));
+        added.add(comic);
+        order = order! + step;
+      }
+    } finally {
+      insert.dispose();
+    }
+    return added;
+  }
+
+  void _onAdded(List<FavoriteItem> comics) {
     updateUI();
+    if (comics.isEmpty) return;
     saveData();
+    comics.forEach(_saveCover);
+  }
+
+  /// Runs in the background. A favorite does not depend on it, [getCover] loads
+  /// a missing one.
+  Future<void> _saveCover(FavoriteItem comic) async {
     try {
       var file =
           (await (ImageManager().getImage(comic.coverPath)).last).getFile();
@@ -1239,44 +1306,32 @@ class LocalFavoritesManager {
     saveData();
   }
 
-  void onReadEnd(String target, FavoriteType type) async {
-    _modifiedAfterLastCache = true;
-    bool isModified = false;
-    for (final folder in folderNames) {
-      var rows = _db.select("""
-        select * from "$folder"
-        where target == ? and type == ?;
-      """, [target, type.key]);
-      if (rows.isNotEmpty) {
-        isModified = true;
-        var newTime = DateTime.now()
-            .toIso8601String()
-            .replaceFirst("T", " ")
-            .substring(0, 19);
-        String updateLocationSql = "";
-        if (appdata.settings[54] == "1") {
-          int maxValue = _db.select("""
-            SELECT MAX(display_order) AS max_value
-            FROM "$folder";
-          """).firstOrNull?["max_value"] ?? 0;
-          updateLocationSql = "display_order = ${maxValue + 1},";
-        } else if (appdata.settings[54] == "2") {
-          int minValue = _db.select("""
-            SELECT MIN(display_order) AS min_value
-            FROM "$folder";
-          """).firstOrNull?["min_value"] ?? 0;
-          updateLocationSql = "display_order = ${minValue - 1},";
-        }
-        _db.execute("""
+  /// Throws if it could not be stored, then nothing changed.
+  void onReadEnd(String target, FavoriteType type) {
+    final folders = foldersOf(target, type);
+    if (folders.isNotEmpty) {
+      var newTime = DateTime.now()
+          .toIso8601String()
+          .replaceFirst("T", " ")
+          .substring(0, 19);
+      _transaction(() {
+        for (final folder in folders) {
+          String updateLocationSql = "";
+          if (appdata.settings[54] == "1") {
+            updateLocationSql = "display_order = ${maxValue(folder) + 1},";
+          } else if (appdata.settings[54] == "2") {
+            updateLocationSql = "display_order = ${minValue(folder) - 1},";
+          }
+          _db.execute("""
             UPDATE "$folder"
             SET 
               $updateLocationSql
               time = '$newTime'
             WHERE target == '${target.toParam}';
           """);
-      }
-    }
-    if (isModified) {
+        }
+      });
+      _modifiedAfterLastCache = true;
       updateUI();
     }
     saveData();
@@ -1306,10 +1361,10 @@ class LocalFavoritesManager {
         name = name_ + i.toString();
         i++;
       }
-      createFolder(name);
-      for (var json in data["comics"]) {
-        addComic(name, FavoriteItem.fromJson(json));
-      }
+      createFolderWith(
+          name,
+          [for (var json in data["comics"]) FavoriteItem.fromJson(json)],
+          renameWhenInvalidName: false);
       return (false, "");
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "IO", "Failed to load data.\n$e\n$s");

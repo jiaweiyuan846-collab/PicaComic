@@ -476,9 +476,8 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
             return Res.error("网络错误".tl);
           }
         } else {
-          LocalFavoritesManager()
-              .addComic(folder, FavoriteItem.fromEhentai(data!.toBrief()));
-          return const Res(true);
+          return LocalFavoritesManager().tryAddComics(
+              folder, [FavoriteItem.fromEhentai(data!.toBrief())]);
         }
       },
       cancelPlatformFavorite: () async {

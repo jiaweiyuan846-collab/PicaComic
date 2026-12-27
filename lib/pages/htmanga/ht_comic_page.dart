@@ -34,9 +34,8 @@ class HtComicPage extends BaseComicPage<HtComicInfo> {
         if (page == 0) {
           return HtmangaNetwork().addFavorite(data!.id, folder);
         } else {
-          LocalFavoritesManager()
-              .addComic(folder, FavoriteItem.fromHtcomic(data!.toBrief()));
-          return const Res(true);
+          return LocalFavoritesManager().tryAddComics(
+              folder, [FavoriteItem.fromHtcomic(data!.toBrief())]);
         }
       },
     ));

@@ -186,7 +186,12 @@ abstract class ComicTile extends StatelessWidget {
           child: FilledButton(
             child: const Text("确认"),
             onPressed: () {
-              LocalFavoritesManager().addComic(folder!, favoriteItem!);
+              final res = LocalFavoritesManager()
+                  .tryAddComics(folder!, [favoriteItem!]);
+              if (res.error) {
+                showToast(message: res.errorMessage!);
+                return;
+              }
               context.pop();
             },
           ),

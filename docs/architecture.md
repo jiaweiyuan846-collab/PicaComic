@@ -102,7 +102,7 @@ init → Dart 内置源 + QuickJS 脚本 → ComicSource.sources
 | `settings` 与 SharedPreferences | `lib/base.dart` 的 `Appdata.readSettings` 从 JSON 列表读取，兼容旧偏好。搜索、收藏标签、屏蔽词、首次使用标记等另存偏好。`readDataFromJson` 保留本机下载路径 `[22]` 与认证开关 `[13]` |
 | `comic_source/` 与 `cookies.db` | 源脚本和 `<key>.data` 同目录，`ComicSource.saveData` 直接序列化 JSON，可能含账号和令牌。`lib/network/cookie_jar.dart` 管理 SQLite Cookie |
 | `history.db` | `lib/foundation/history.dart` 的 `history` 表以 `target` 单列为主键，跨源相同目标有覆盖风险。`lib/foundation/image_favorites.dart` 共用此库，`image_favorites` 主键为 `(id, ep, page)`。`read_clock` 记阅读位置的先后，只有显示过的页才有，等于该行的 `time`。`read_removed` 暂存已删历史的时间，一周后清掉，供重看时比较。`favorite_clock` 记收藏加入和删除的先后，两者的新时间都取现在，且只比同一条目的旧时间晚（合并系列还要晚于同系列各册），放在这里是因为旧版会把收藏库里的每张表当成收藏夹 |
-| `local_favorite.db` | `lib/foundation/local_favorites.dart` 按文件夹建表，以 `(target, type)` 为主键，另有 `folder_order`、`folder_sync`。封面目录为 `favoritesCover`。网络收藏转本地见 `lib/network/net_fav_to_local.dart`。增删、移动收藏须经 `_change`，与 `favorite_clock` 同时写入 |
+| `local_favorite.db` | `lib/foundation/local_favorites.dart` 按文件夹建表，以 `(target, type)` 为主键，另有 `folder_order`、`folder_sync`。封面目录为 `favoritesCover`。网络收藏转本地见 `lib/network/net_fav_to_local.dart`。增删、移动收藏须经 `_change`，与 `favorite_clock` 同时写入。`addComic`、`addComics`（批量，一次写入）和 `createFolderWith`（新建并装满）写不进去会抛错且什么都不留，封面在之后后台下载。按钮用 `tryAddComics`，失败时提示返回的错误 |
 
 **类型编号不能混用。** 例如 `HistoryType.nhentai` 是 5，`FavoriteType.nhentai` 是 6，`ComicType` 还保留 `htFavorite`。自定义源 `intKey` 来自 `key.hashCode`，反查依赖已加载的源。重命名、停用和哈希冲突都可能影响旧记录解析。
 

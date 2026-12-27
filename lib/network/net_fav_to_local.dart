@@ -8,6 +8,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -109,23 +110,17 @@ void startConvert<T extends Object>(
     bool agreeSync,
     Object syncData) async {
   List<T> comics = await getFavorites(context, getFavoriteFunc, interval, null);
-  var name = folderName;
-  int i = 0;
-  while (LocalFavoritesManager().folderNames.contains(name)) {
-    name = folderName + i.toString();
-    i++;
-  }
-
-  LocalFavoritesManager().createFolder(name);
-  // 是否同步网络收藏
-  if (agreeSync) {
-    LocalFavoritesManager()
-        .insertFolderSync(FolderSync(name, key, jsonEncode(syncData)));
-  }
-  int order = 0;
-  for (var comic in comics) {
-    LocalFavoritesManager().addComic(name, toLocalFavoriteFunc(comic), order);
-    order++;
+  try {
+    LocalFavoritesManager().createFolderWith(
+        folderName, comics.map(toLocalFavoriteFunc).toList(),
+        order: 0,
+        // 是否同步网络收藏
+        sync: agreeSync
+            ? (name) => FolderSync(name, key, jsonEncode(syncData))
+            : null);
+  } catch (e, s) {
+    LogManager.addLog(LogLevel.error, "Favorites", "$e\n$s");
+    showToast(message: "添加收藏失败".tl);
   }
 }
 
@@ -135,10 +130,6 @@ void startFolderSync<T extends Object>(
   final folderName = folderSync.folderName;
   final syncDataObj = folderSync.syncDataObj;
 
-  final curAllComics = LocalFavoritesManager().getAllComics(folderName);
-  final minValue = LocalFavoritesManager().minValue(folderName);
-  final maxValue = LocalFavoritesManager().maxValue(folderName);
-  int addValue = 0;
   final loadComicObj = LoadComicClass();
   final fData = getFavoriteData(key);
   final total = int.parse(appdata.settings[71]);
@@ -155,25 +146,32 @@ void startFolderSync<T extends Object>(
       .toList()
       .reversed
       .toList(); // 翻转一下, 保证插入顺序最终和网络收藏一致
-  for (var comic in comicsWithRange) {
-    final temComic = FavoriteItem.fromBaseComic(comic);
-    final index =
-        curAllComics.indexWhere((element) => element.target == temComic.target);
-    if (index == -1) {
-      if (direction == "0") {
-        addValue += 1;
-      } else {
-        addValue -= 1;
-      }
-      LocalFavoritesManager().addComic(folderName, temComic,
-          direction == "0" ? maxValue + addValue : minValue + addValue);
-    }
+  final lastTime = folderSync.time;
+  try {
+    final manager = LocalFavoritesManager();
+    final current = {
+      for (final comic in manager.getAllComics(folderName)) comic.target
+    };
+    final added = manager.addComics(
+        folderName,
+        [
+          for (final comic in comicsWithRange.map(FavoriteItem.fromBaseComic))
+            if (!current.contains(comic.target)) comic
+        ],
+        order: direction == "0"
+            ? manager.maxValue(folderName) + 1
+            : manager.minValue(folderName) - 1,
+        step: direction == "0" ? 1 : -1);
+    folderSync.time = getCurTime();
+    manager.updateFolderSyncTime(folderSync);
+    showToast(
+        message: "本次更新数: ".tl +
+            added.toString() +
+            ", 上次更新时间: ".tl +
+            lastTime);
+  } catch (e, s) {
+    folderSync.time = lastTime;
+    LogManager.addLog(LogLevel.error, "Favorites", "$e\n$s");
+    showToast(message: "添加收藏失败".tl);
   }
-  showToast(
-      message: "本次更新数: ".tl +
-          addValue.abs().toString() +
-          ", 上次更新时间: ".tl +
-          folderSync.time);
-  folderSync.time = getCurTime();
-  LocalFavoritesManager().updateFolderSyncTime(folderSync);
 }
