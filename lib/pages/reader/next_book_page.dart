@@ -619,6 +619,7 @@ class _NextBookSheetState extends State<NextBookSheet>
   void _setOpen(bool value) {
     if (logic._nextBookOpen == value || logic.hdClosed) return;
     logic._nextBookOpen = value;
+    logic._cancelNextBookTimer();
     if (value) {
       logic.stopAutoReading();
     } else {
