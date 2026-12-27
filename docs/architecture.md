@@ -82,7 +82,7 @@ init → 6 个内置源 + QuickJS 自定义源 → ComicSource.sources
 ### 4.1 严格展示门控与进度落盘
 
 - **区分「目标位置」与「已看位置」**：`logic.order` / `logic.index` 仅表示当前定位；`logic.seen`（`SeenPosition`）只记录**实际已在屏幕上加载显示**（`_isShown`）的页。未显示任何图片就退出时，保留原有历史记录不变。
-- **完读判定与页数差防护**：`history.db` 新增 `finished` 列（旧记录为 `null`，由 `History.isFinished` 兼容推断）。判断是否读完本章必须同时满足 `seen.isLast` 与 `ReadingData.isChapterEnd(seen)`——后者通过 `_hasLocalPagesAfter` 检查本地下载目录是否存在比当前在线页表更多的页，避免把本地未看的后续页误记为看完。有章节漫画的首章首页与末章末页落盘为 `(0, 0)`，并置 `finished = true`；下次续看时 `ReadingData.start` 会对「已看完且停在末页」的漫画从 `(1, 0)` 重头打开。
+- **完读判定与页数差防护**：`history.db` 新增 `finished` 列（旧记录为 `null`，由 `History.isFinished` 兼容推断）。`ReadingData.isChapterEnd(seen)` 要求 `seen.isLast` 为真，并通过 `_hasLocalPagesAfter` 确认本地没有尚未展示的后续页。有章节漫画的首章首页和末章末页都存为 `(0, 0)`。首章首页本身不会置 `finished = true`，只有到达末章末页（`isEnd = readingData.isLastChapter(seen.order) && readingData.isChapterEnd(seen)` 为真）时才会置为 `true`。下次续看时，`ReadingData.start` 会对「已看完且停在末页」的漫画从 `(1, 0)` 重新打开。
 - **跨源撞号保护**：`ReadingData._findHistory()` 传入 `historyType`，`ComicReadingPage._tellHistoryConflict()` 在进入阅读器时通过 `HistoryManager().findOther` 提示撞号，不覆写另一漫画源的进度。
 - **合并系列阅读**（`SeriesReadingData` / `SeriesChapter`）：按标题解析（`SeriesTitle`）将多本本地单卷拼成虚拟章节列表，文件、历史与收藏仍归属各自单卷。`resolve(order)` 映射回单卷 `(ReadingData, ep)`；`_updateSeriesHistory` 逐卷保存历史并将同系列 `comicIds` 传入 `HistoryManager.saveReadHistory`，确保继续阅读时 `SeriesReadingData.resume` 能按最新时间回到最后阅读的卷与章；经过多本极短卷时，先前卷的时间戳减 `1ms` 保证晚于当前卷之前的顺序。
 
@@ -157,7 +157,7 @@ init → 6 个内置源 + QuickJS 自定义源 → ComicSource.sources
 ### 6.2 跨设备逻辑时钟与合并规则
 
 1. **服务端时钟校准**：每次 WebDAV HTTP 响应都会经拦截器调用 `SyncState.readClock(response.headers.value('date'))`，偏差在 2 分钟至 2 天之间时更新 `clockOffset`，使设备时钟不准的多端对齐到同一服务端时间轴。
-2. **单条目单调时钟**：阅读进度写入 `saveReadHistory` 时取 `tick = max(Webdav.now(time), last + 1)`，其中 `last` 仅取自当前条目自身的 `read_clock`、不撞号的 `read_removed` 以及合并系列同系列各卷时间——其他漫画的错误时间戳不会影响本条目的先后。收藏变动同理通过 `FavoriteClock._next` 按单条 `(foldedFolder, target, type)` 单调递增。
+2. **单条目单调时钟**：`saveReadHistory` 先取 `last = max(_lastTick(history.target, history.type, series), _readTime(latest))`，再取 `tick = max(Webdav.now(time), last + 1)`。`_lastTick` 汇总本条目的 `read_clock`、不撞号的 `read_removed` 及合并阅读时同系列其他卷的有效时间。`_readTime(latest)` 取库中当前记录的有效阅读时间，兼容没有 `read_clock` 的旧记录。记录不存在、仅打开详情未阅读或时间无效时返回 `0`。收藏变动同理通过 `FavoriteClock._next` 按单条 `(foldedFolder, target, type)` 单调递增。
 3. **历史合并（`HistoryManager.mergeBackup` / `_mergeRow`）**：
    - `readEpisode` 始终取并集；任一设备 `finished == 1` 即置为已完成；显式 `finished == 0` 在合入较新位置时保留，避免旧推断误判已看完。
    - 若远端记录无时钟（旧版导出），绝不覆盖本机已有阅读进度；时钟相同时按 `(ep, page)` 确定性决胜。
@@ -184,8 +184,11 @@ Webdav.syncData / uploadData / downloadData
        │    └─ 全成功记录 seen；若有 lostUpload 置 pending=true
        └─ publish()（仅上传路径）：
             ├─ version = max(now, last + 1) → exportDataToFile(includeDownload: false, merged: seen∪own)
-            ├─ 上传 upload-<ver>-<rand>.part → 校验大小或回读 _compare → 禁冲突重放 MOVE 为 <ver>.picadata
-            ├─ 二次回读 _compare → 记录 own 并清 parts → _prune 仅按 If-Match 删本机当日旧包
+            ├─ 上传 upload-<ver>-<rand>.part → 有大小信息时核对大小，仅缺失时回读 _compare
+            ├─ MOVE 为 <ver>.picadata（409 不重试）→ _find 检查正式包 → 必须回读 _compare
+            ├─ 比对通过后记录 own、从 parts 移除本次临时文件名 → _prune 清理旧包与残留临时文件
+            │    ├─ 本机当日旧包须与 own 身份匹配，且有 mTime 或非空 ETag（有 mTime 时可无 ETag）
+            │    └─ 仅当 ETag 以双引号（"）开头时，DELETE 才附带 If-Match
             └─ 若远端发现并发上传的 foreign 新包 → 触发一次补合并上传
 ```
 

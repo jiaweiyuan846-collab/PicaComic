@@ -64,10 +64,10 @@ Flutter / Dart 跨平台多图源漫画客户端，包名 `pica_comic`，当前�
 
 - **关键代码**：`lib/network/webdav.dart`（`Webdav`、`WebdavBackups`、`SyncState`）、`lib/foundation/history.dart`（`read_clock`、`read_removed`、`mergeBackup`）、`lib/foundation/local_favorites.dart`（`FavoriteClock`、`_change`、`mergeBackup`）、`lib/tools/io_tools.dart`（`importBackup`、`exportDataToFile`）。
 - **防回归要点**：
-  - 进度先后由 `history.db` 的 `read_clock` / `read_removed`（按 `(target, type)` 保留 7 天）和服务端 HTTP `Date` 头校正的 `SyncState.clockOffset` 共同决定；每条记录只比自身已知时钟（及合并系列同系列卷）更晚，其他漫画的异常时间戳不得污染本条目。
+  - `history.db` 中的 `read_clock` 按 `target` 存储阅读时钟，不按 7 天清理。删除历史时，触发器按 `(target, type)` 将已知时钟写入 `read_removed`，再移除对应的 `read_clock`。仅 `read_removed` 按 `tick` 保留最近 7 天的记录。进度写入时结合服务端 HTTP `Date` 校正的 `SyncState.clockOffset`，确保新时钟晚于本条目及合并阅读时同系列各卷的已知时间，其他漫画的异常时间戳不得污染本条目。
   - 收藏增删墓碑存于 `history.db` 的 `favorite_clock` 表（避免旧版把 `local_favorite.db` 内所有表当收藏夹），增删/移动必须走 `_change` 同事务落盘；一边删收藏、另一边离线后再同步时，旧设备不得把已删收藏带回；`restore` 与 `manual` 导入需区分语义。
   - 活跃阅读器打开时收到自动同步，必须保留 `settings[9]`、`[90]`、`[92]`（自动滚动中额外保留 `[91]`）及当前在看漫画的进度，不能把正在看的页面顶跳或改坏配置。
-  - 同步经 `Webdav.exclusive` 全局串行（互斥 `clearAppdata` 与手动导入）；上传先写 `.part`、校验并回读 `_compare` 后再 `MOVE` 为 `<version>.picadata`，仅按 `own` 与 `ETag`（`If-Match`）清理本机当日旧包；损坏包留存云端不擅自删除。
+  - 同步经 `Webdav.exclusive` 全局串行（互斥 `clearAppdata` 与手动导入）。上传先写 `.part`，有大小信息时核对大小，仅在缺失大小信息时回读比对（`_compare`）。`MOVE` 发布为 `<version>.picadata` 后必须回读比对，通过后才记录 `own` 并清理旧包。只清理与 `own` 身份匹配、且具备 `mTime` 或非空 `ETag` 的本机当日旧包。仅当 `ETag` 以双引号（`"`）开头时，删除请求才附带 `If-Match`。损坏包留存云端不擅自删除。
   - `isDeviceError`（`lib/tools/device_error.dart`）区分本机存储/锁库故障与云端包损坏，严禁把本机读失败当成备份损坏而降级旧快照。
 
 ### 2.5 下载、导出与导入队列
@@ -140,7 +140,7 @@ git diff --check
   powershell -ExecutionPolicy Bypass -File tool/build_windows.ps1 -Flutter <flutter.bat> -OutDir build/packages
   ```
   脚本会自动调用 `tool/get_packages.ps1 -InPlace`、校验下载 `nuget.exe` 的 SHA-256、设置 `CL=/MP4 /utf-8 /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`、通过 `dumpbin.exe` 校齐二进制依赖并复制 MSVC x64 CRT DLL、输出 `PicaComic-windows-x64-<short_sha>.zip`，并在 `finally` 中恢复 `pubspec.lock`、`analysis_options.yaml` 与各平台生成的插件注册文件。首次构建需要联网拉取依赖。
-- **启动冒烟验证**：`powershell -ExecutionPolicy Bypass -File tool/smoke_windows.ps1`（仅在无本机应用数据的干净环境中运行，持续检测 20 秒无崩溃、无外部连接并输出日志）。
+- **启动冒烟验证**：`powershell -ExecutionPolicy Bypass -File tool/smoke_windows.ps1` 仅在无本机应用数据的干净环境中运行。应用在 20 秒内退出即判失败。满 20 秒后，脚本仅采样一次并打印应用已建立的外部 TCP 连接数，不据此判定失败。CI 通过 `.github/workflows/test.yml` 中的防火墙规则阻断应用出站连接。
 - **传统脚本**：`python windows/build_windows.py` 额外处理 `fonts/NotoSansSC-Regular.ttf` 与 Inno Setup（`iscc`）安装包，但未做异常退出传播和 `finally` 模板恢复，运行后须人工检查 `git diff` 与产物目录。
 
 ### 5.2 iOS（Codemagic 与 GitHub Actions）及其他平台
