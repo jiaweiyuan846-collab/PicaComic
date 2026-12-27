@@ -73,18 +73,26 @@ class _ReviewReadingData extends PicacgReadingData {
   }
 }
 
+class _NoChapterReadingData extends _ReviewReadingData {
+  _NoChapterReadingData(String id, int length) : super(id, [length]);
+
+  @override
+  bool get hasEp => false;
+}
+
 void _writeDownloadedComic(
   String id, {
   required List<int> lengths,
   required List<int> downloadedEps,
   bool notify = true,
+  bool hasEp = true,
 }) {
   final dm = DownloadManager();
   final dirName = id;
   final baseDir = Directory('${dm.path}/$dirName')..createSync(recursive: true);
   for (final epZero in downloadedEps) {
     final epNum = epZero + 1;
-    final epDir = Directory('${baseDir.path}/$epNum')
+    final epDir = Directory(hasEp ? '${baseDir.path}/$epNum' : baseDir.path)
       ..createSync(recursive: true);
     for (int p = 0; p < lengths[epZero]; p++) {
       File('${epDir.path}/$p.png').writeAsBytesSync(kTinyPngBytes);
@@ -635,6 +643,63 @@ void main() {
       expect((snap.ep, snap.page, snap.maxPage), (0, 0, 4));
       expect(snap.readEpisode, {1, 2});
     });
+
+    for (final (shape, local, expected) in [
+      ('chapters', 6, (2, 4)),
+      ('chapters', 3, (0, 0)),
+      ('series', 6, (1, 4)),
+      ('series', 4, (0, 0)),
+      ('series without chapters', 6, (1, 4)),
+      ('series without chapters', 4, (0, 0)),
+    ]) {
+      testWidgets(
+          'last of $shape with 4 pages online and $local downloaded since '
+          'ends at $expected', (tester) async {
+        appdata.settings[9] = '1';
+        appdata.settings[90] = '1';
+        final id = 'rev_f4_${shape.replaceAll(' ', '_')}_$local';
+        final hasEp = !shape.contains('without');
+        _ReviewReadingData book(String id, int length) =>
+            (hasEp
+                ? _ReviewReadingData(id, [length])
+                : _NoChapterReadingData(id, length))
+              ..historyModel = FakeHistoryModel(id);
+        final ReadingData data;
+        if (shape == 'chapters') {
+          data = _ReviewReadingData(id, [3, 4])
+            ..historyModel = FakeHistoryModel(id);
+          _addHistory(data, ep: 1, page: 2, read: {1}, maxPage: 3);
+        } else {
+          final first = book('${id}_first', 3), last = book(id, 4);
+          _addHistory(first, ep: 1, page: 2, read: {1}, maxPage: 3);
+          _addHistory(last, ep: 0, page: 0, read: {});
+          data = SeriesReadingData('Series $id', [
+            SeriesChapter(first, 1, 'First'),
+            SeriesChapter(last, 1, 'Last'),
+          ]);
+        }
+
+        await h.open(tester, data, ep: 1, page: 2);
+        await _pumpAsyncDecode(tester, h);
+        expect(h.logic().chapters[2]?.urls.length, 4);
+        if (shape == 'chapters') {
+          _writeDownloadedComic(id, lengths: [3, local], downloadedEps: [1]);
+        } else {
+          _writeDownloadedComic(id,
+              lengths: [local], downloadedEps: [0], hasEp: hasEp);
+        }
+        await h.settle(tester);
+        h.logic().jumpToChapter(2);
+        await _pumpAsyncDecode(tester, h);
+        h.logic().jumpToPage(4);
+        await _pumpAsyncDecode(tester, h);
+        expect(h.logic().shownImages.map((e) => (e.$1.order, e.$2 + 1)),
+            contains((2, 4)));
+        await h.close(tester);
+        final saved = h.readDb(id)!;
+        expect((saved.ep, saved.page), expected);
+      });
+    }
 
     testWidgets(
         'bug4a: downloaded chapter with fewer pages than online breaks viewed/trailing pages and chapter-end finish',

@@ -1212,6 +1212,19 @@ class DownloadManager with _DownloadDb implements Listenable {
     return pageFiles(Directory("$path/${getDirectory(id)}")).length;
   }
 
+  /// Whether the downloaded chapter [ep] has more than [length] pages. It is 0
+  /// for a comic without chapters.
+  bool hasPagesAfter(String id, int ep, int length) {
+    final comic = _getComicWithDb(id);
+    if (comic == null || ep != 0 && !comic.downloadedEps.contains(ep - 1)) {
+      return false;
+    }
+    final folder = "$path/${getDirectory(id)}";
+    return pageFiles(Directory(ep == 0 ? folder : "$folder/$ep"))
+        .entries
+        .any((page) => page.key >= length && page.value.lengthSync() > 0);
+  }
+
   ///获取图片, 对于无章节的漫画, ep参数为0
   File getImage(String id, int ep, int index) {
     String downloadPath;

@@ -185,8 +185,8 @@ class ComicReadingPage extends StatelessWidget {
     history.readEpisode.add(ep);
     final isVolumeLastEp = !data.hasEp || ep == data.eps?.length;
     if (seen.order == readingData.eps!.length &&
-        seen.isLast &&
-        isVolumeLastEp) {
+        isVolumeLastEp &&
+        readingData.isChapterEnd(seen)) {
       history.ep = 0;
       history.page = 0;
     }
@@ -213,7 +213,8 @@ class ComicReadingPage extends StatelessWidget {
         history?.ep = 0;
         history?.page = 0;
       } else {
-        if (seen.order == readingData.eps?.length && seen.isLast) {
+        if (seen.order == readingData.eps?.length &&
+            readingData.isChapterEnd(seen)) {
           history?.ep = 0;
           history?.page = 0;
         } else {

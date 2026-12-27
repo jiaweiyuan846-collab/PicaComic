@@ -88,6 +88,25 @@ abstract class ReadingData {
     }
   }
 
+  /// Whether [seen] is really the end of its chapter. A list of pages that was
+  /// loaded online can be shorter than a version downloaded since then, the
+  /// pages after it were never shown.
+  bool isChapterEnd(SeenPosition seen) {
+    if (!seen.isLast) return false;
+    final (data, ep) = resolve(seen.order);
+    return !data._hasLocalPagesAfter(ep, seen.length);
+  }
+
+  bool _hasLocalPagesAfter(int ep, int length) {
+    try {
+      return downloaded &&
+          DownloadManager()
+              .hasPagesAfter(downloadId, hasEp ? ep : 0, length);
+    } catch (_) {
+      return false; // The library is not available.
+    }
+  }
+
   Future<String> _resolveOnlineUrl(int ep, int page) async {
     final urls = _onlineEpUrls[ep] ??
         await (_onlineEpRequests[ep] ??= () async {
