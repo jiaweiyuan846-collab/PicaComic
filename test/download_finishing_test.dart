@@ -15,6 +15,7 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
+import 'package:pica_comic/network/htmanga_network/ht_download_model.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/network/webdav.dart';
@@ -22,6 +23,21 @@ import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'fake_webdav.dart';
+
+/// Only counts how often it is started.
+class _CountedDownload extends DownloadingHtComic {
+  _CountedDownload(DownloadingHtComic item)
+      : super(item.comic, item.onFinish, item.onError, item.updateInfo,
+            item.id) {
+    directory = item.directory;
+    links = item.links;
+  }
+
+  int starts = 0;
+
+  @override
+  void start() => starts++;
+}
 
 /// The moment between the last page of a download and its library record.
 void main() {
@@ -255,6 +271,41 @@ void main() {
     await until(() => manager.downloading.isEmpty && !manager.isDownloading);
     expect(manager.isExists('Ht201'), isTrue);
     expect(manager.isExists('Ht202'), isTrue);
+  });
+
+  test('the last one is still recorded when paused meanwhile', () async {
+    final task = addComic();
+    await settle();
+    task.onFinish!();
+    expect((manager.downloading.isEmpty, manager.isDownloading), (true, true));
+    manager.pause();
+    expect(manager.isDownloading, isFalse);
+    await settle();
+    expect(manager.isExists('Ht201'), isTrue);
+    expect(manager.isDownloading, isFalse);
+    expect(savedIds(), isEmpty);
+  });
+
+  test('retrying at once starts it only once', () async {
+    final task = _CountedDownload(addComic() as DownloadingHtComic);
+    await settle();
+    manager.downloading
+      ..clear()
+      ..add(task);
+    final repair = breakLibrary();
+    void retry() {
+      if (!manager.error) return;
+      repair();
+      manager.start();
+    }
+
+    manager.addListener(retry);
+    addTearDown(() => manager.removeListener(retry));
+    task.onFinish!();
+    await settle();
+    expect(task.starts, 1);
+    expect(manager.downloading, [same(task)]);
+    expect(manager.isDownloading, isTrue);
   });
 
   test('it is not started or added again meanwhile', () async {

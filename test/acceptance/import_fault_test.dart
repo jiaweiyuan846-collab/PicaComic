@@ -4,6 +4,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 // ignore: depend_on_referenced_packages
@@ -36,6 +37,56 @@ final class _FailOnce extends IOOverrides {
   }
 }
 
+int _crc32(List<int> data) {
+  int crc = 0xffffffff;
+  for (final byte in data) {
+    crc ^= byte;
+    for (int i = 0; i < 8; i++) {
+      crc = crc.isOdd ? 0xedb88320 ^ (crc >> 1) : crc >> 1;
+    }
+  }
+  return crc ^ 0xffffffff;
+}
+
+/// A zip with uncompressed files.
+Uint8List _zip(List<(String, String)> files) {
+  final body = BytesBuilder(), directory = BytesBuilder();
+  Uint8List header(int length, Map<int, int> values) {
+    final data = ByteData(length);
+    values.forEach((at, value) => value > 0xffff || at == 0
+        ? data.setUint32(at, value, Endian.little)
+        : data.setUint16(at, value, Endian.little));
+    return data.buffer.asUint8List();
+  }
+
+  for (final (name, text) in files) {
+    final nameBytes = utf8.encode(name), content = utf8.encode(text);
+    final crc = _crc32(content), size = content.length;
+    final offset = body.length;
+    body
+      ..add(header(30, {
+        0: 0x04034b50, 4: 20, 14: crc, 18: size, 22: size, //
+        26: nameBytes.length
+      }))
+      ..add(nameBytes)
+      ..add(content);
+    directory
+      ..add(header(46, {
+        0: 0x02014b50, 4: 20, 6: 20, 16: crc, 20: size, 24: size, //
+        28: nameBytes.length, 42: offset
+      }))
+      ..add(nameBytes);
+  }
+  final start = body.length;
+  body
+    ..add(directory.toBytes())
+    ..add(header(22, {
+      0: 0x06054b50, 8: files.length, 10: files.length, //
+      12: directory.length, 16: start
+    }));
+  return body.toBytes();
+}
+
 class _BrokenFile implements File {
   final File file;
   final void Function() onRead;
@@ -62,6 +113,10 @@ class _BrokenFile implements File {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+/// In an isolate like in the app, zip_flutter crashes the process otherwise.
+Future<void> _extract(String zip, String target) =>
+    Isolate.run(() => extractZip(zip, target));
 
 void main() {
   late Directory root;
@@ -155,6 +210,11 @@ void main() {
               .writeAsBytesSync(otherDatabaseBytes(root))),
       'with changed content': () async =>
           corruptZipEntryPayload(newer, 'history.db'),
+      'whose app data is a folder': () async =>
+          _zip([('download/a.txt', 'a'), ('appdata/b.txt', 'b')]),
+      'with two files of one name': () async =>
+          _zip([('appdata', '{"a":1}'), ('appdata', '{"a":2}')]),
+      'with a path outside': () async => _zip([('../appdata', '{}')]),
       'that was cut off': () async =>
           Uint8List.sublistView(newer, 0, newer.length ~/ 2),
     };
@@ -178,16 +238,49 @@ void main() {
     }, skip: !(Platform.isWindows || Platform.isLinux || Platform.isMacOS));
   });
 
-  test('a zip that can not be saved here is not damaged', () {
+  test('a zip that can not be saved here is not damaged', () async {
     final zip = File('${root.path}/fine.zip')..writeAsBytesSync(newer);
     final target = root.createTempSync('blocked-');
     // The file can not be created.
     Directory('${target.path}/appdata').createSync();
-    expect(() => extractZip(zip.path, target.path),
+    await expectLater(_extract(zip.path, target.path),
         throwsA(isA<FileSystemException>()));
     zip.writeAsBytesSync(corruptZipEntryPayload(newer, 'history.db'));
-    expect(() => extractZip(zip.path, target.path), throwsFormatException);
+    await expectLater(_extract(zip.path, target.path), throwsFormatException);
   }, skip: zipMissing);
+
+  final anyCase = Platform.isWindows || Platform.isMacOS;
+  for (final (names, damaged) in [
+    (['a/b', 'a/c'], false),
+    (['a/', 'a/', 'a/b'], false),
+    (['a', 'a'], true),
+    (['a/b', 'A/b'], anyCase),
+    (['a/B', 'a/b'], anyCase),
+    (['a', 'a/b'], true),
+    (['a/b', 'a'], true),
+    (['a/', 'a'], true),
+    (['a?b'], Platform.isWindows),
+    (['a:b'], Platform.isWindows),
+    (['nul'], Platform.isWindows),
+    (['a.', 'a'], Platform.isWindows),
+    (['a' * 256], true),
+    (['../a'], true),
+    (['b/../../a'], true),
+    (['/a'], true),
+    ([r'..\a'], Platform.isWindows),
+  ]) {
+    final label = names.map((e) => e.length > 99 ? 'a long name' : e).join(', ');
+    test('a zip with $label is ${damaged ? '' : 'not '}damaged', () async {
+      final folder = root.createTempSync('names-').path;
+      File('$folder/a.zip').writeAsBytesSync(_zip([
+        for (final (i, name) in names.indexed)
+          (name, name.endsWith('/') ? '' : 'file $i')
+      ]));
+      final result = _extract('$folder/a.zip', '$folder/x/out');
+      await expectLater(result, damaged ? throwsFormatException : completes);
+      expect(File('$folder/x/a').existsSync(), isFalse);
+    }, skip: zipMissing);
+  }
 
   test('errors of SQLite are told apart', () {
     void read(int code) => readContent(() => throw SqliteException(code, ''));

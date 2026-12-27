@@ -1,16 +1,39 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:zip_flutter/zip_flutter.dart';
 
-typedef _Entry = ({int size, int crc, int packed, int method, int offset});
+typedef _Entry = ({
+  String name,
+  int size,
+  int crc,
+  int packed,
+  int method,
+  int offset
+});
 
 /// Size and CRC-32 of every file in a zip, read from its directory.
 ///
 /// Throws a [FormatException] when the zip is not complete.
 List<(int, int)> zipEntries(String path) =>
-    [for (final entry in _readDirectory(path)) (entry.size, entry.crc)];
+    _sizes(_readDirectory(path));
+
+List<(int, int)> _sizes(List<_Entry> entries) => [
+      for (final entry in entries)
+        if (!_isFolder(entry)) (entry.size, entry.crc)
+    ];
+
+bool _isFolder(_Entry entry) => entry.name.endsWith('/');
+
+String _decodeName(Uint8List name) {
+  try {
+    return utf8.decode(name);
+  } on FormatException {
+    return latin1.decode(name);
+  }
+}
 
 List<_Entry> _readDirectory(String path) {
   final file = File(path).openSync();
@@ -74,17 +97,15 @@ List<_Entry> _readDirectory(String path) {
         }
         e += 4 + u16(directory, e + 2);
       }
-      final isDirectory =
-          name > 0 && directory.getUint8(at + 46 + name - 1) == 0x2f;
-      if (!isDirectory) {
-        entries.add((
-          size: bytes,
-          crc: u32(directory, at + 16),
-          packed: packed,
-          method: u16(directory, at + 10),
-          offset: start,
-        ));
-      }
+      entries.add((
+        name: _decodeName(
+            Uint8List.sublistView(directory, at + 46, at + 46 + name)),
+        size: bytes,
+        crc: u32(directory, at + 16),
+        packed: packed,
+        method: u16(directory, at + 10),
+        offset: start,
+      ));
       at += 46 + name + extra + u16(directory, at + 32);
     }
     return entries;
@@ -95,13 +116,64 @@ List<_Entry> _readDirectory(String path) {
   }
 }
 
+final _separator = RegExp(Platform.isWindows ? r'[/\\]' : '/');
+
+/// Whether [name] points out of the folder that a zip is unpacked to.
+bool _isOutside(String name) =>
+    name.startsWith(_separator) ||
+    Platform.isWindows && name.startsWith(RegExp('[A-Za-z]:')) ||
+    name.split(_separator).contains('..');
+
+final _badWindowsName = RegExp(
+    r'[<>:"|?*\x00-\x1f]|^[. ]+$|^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\.|$)',
+    caseSensitive: false);
+
+/// Whether no file can have the [name] on this system.
+bool _isBadName(String name) => Platform.isWindows
+    ? name.length > 255 || _badWindowsName.hasMatch(name)
+    : utf8.encode(name).length > 255 || name.contains('\x00');
+
+/// Throws a [FormatException] if the names in a zip do not fit on this system,
+/// so that it can never be unpacked here.
+void _checkNames(String path) {
+  // Whether it is a file, by path.
+  final paths = <String, bool>{};
+  for (final entry in _readDirectory(path)) {
+    final parts = entry.name
+        .split(_separator)
+        .where((part) => part.isNotEmpty && part != '.')
+        .toList();
+    if (_isOutside(entry.name) ||
+        parts.isEmpty && !_isFolder(entry) ||
+        parts.any(_isBadName)) {
+      throw const FormatException('Bad name in the zip');
+    }
+    var path = '';
+    for (int i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (Platform.isWindows) part = part.replaceFirst(RegExp(r'[. ]+$'), '');
+      if (Platform.isWindows || Platform.isMacOS) part = part.toLowerCase();
+      path += '/$part';
+      final isFile = i == parts.length - 1 && !_isFolder(entry);
+      final other = paths[path];
+      if (other != null && (other || isFile)) {
+        throw const FormatException('Several files with one name in the zip');
+      }
+      paths[path] = isFile;
+    }
+  }
+}
+
 /// Unpack every file of a zip in memory. Throws a [FormatException] if one can
-/// not be unpacked, or is not what the directory of the zip says.
+/// not be unpacked, is not what the directory of the zip says, or has a name
+/// that is not possible here.
 void _checkContent(String path) {
+  _checkNames(path);
   final entries = _readDirectory(path);
   final file = File(path).openSync();
   try {
     for (final entry in entries) {
+      if (_isFolder(entry)) continue;
       if (entry.offset < 0) throw const FormatException('Damaged zip');
       file.setPositionSync(entry.offset);
       final header = ByteData.sublistView(file.readSync(30));
@@ -161,8 +233,12 @@ class _Content implements Sink<List<int>> {
 /// Only call this in an isolate that exits right after it. zip_flutter frees
 /// some memory twice, the second time in a later event of the isolate.
 void extractZip(String zip, String destination) {
+  final entries = _readDirectory(zip);
+  if (entries.any((entry) => _isOutside(entry.name))) {
+    throw const FormatException('Path outside of the folder in the zip');
+  }
   final missing = <(int, int), int>{};
-  for (final entry in zipEntries(zip)) {
+  for (final entry in _sizes(entries)) {
     missing[entry] = (missing[entry] ?? 0) + 1;
   }
   final sizes = {for (final (size, _) in missing.keys) size};

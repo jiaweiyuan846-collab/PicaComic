@@ -950,10 +950,15 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  /// Whether [_onFinish] still has to start the next download.
+  var _nextWaits = false;
+
   /// The next download waits until the finished one is in the library, it can
   /// be for the same comic. [_onFinish] starts it then.
   void _startFirst() {
-    if (_finishing.isEmpty) downloading.first.start();
+    if (_finishing.isNotEmpty) return;
+    _nextWaits = false;
+    downloading.first.start();
   }
 
   ///当一个下载任务完成时, 调用此函数
@@ -961,14 +966,15 @@ class DownloadManager with _DownloadDb implements Listenable {
     final queue = downloading;
     final task = queue.removeFirst();
     _finishing.add(task);
+    _nextWaits = true;
     await FolderWork.add(task.path, _record(task));
     // The queue of another library must not be written.
     if (!identical(queue, downloading)) return;
     await _saveInfo(flush: true);
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
-      //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停
-      if (isDownloading) _startFirst();
+      //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停, 或已重新开始
+      if (isDownloading && _nextWaits) _startFirst();
     } else {
       //标记状态为未在下载
       isDownloading = false;
@@ -979,7 +985,8 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///暂停下载
   void pause() {
     isDownloading = false;
-    downloading.first.pause();
+    // Empty while the last one is added to the library.
+    downloading.firstOrNull?.pause();
   }
 
   ///出现错误时调用此函数
