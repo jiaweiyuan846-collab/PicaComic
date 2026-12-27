@@ -1,147 +1,226 @@
 # Pica Comic 架构导览
 
-本文路径以仓库根目录为准。构建速查见 [AGENTS.md](../AGENTS.md)。排错时先确认图源 key、漫画原始 ID、下载 ID 和章节编号，再沿下图定位。相同漫画在不同层的标识可能不同。
+本文所有路径均以仓库根目录为准，工程规范、机器关命令与打包清单见 [AGENTS.md](../AGENTS.md)。排错时建议先确认 **图源 key、漫画原始 ID、下载 ID、章节编号与时钟表**，再沿对应模块链路定位——同一本漫画在不同存储层中的标识并不完全相同。
 
-## 1. 进程与页面
+## 1. 进程启动、导航与全局状态
 
 ```text
-main → init → MyApp → WelcomePage / AuthPage / MainPage
-init → Dart 内置源 + QuickJS 脚本 → ComicSource.sources
+main → init → MyApp → WelcomePage / AuthPage(pinned) / MainPage
+init → 6 个内置源 + QuickJS 自定义源 → ComicSource.sources
 
-探索 / 分类 / 搜索 → 图源回调 → 列表卡片 → ComicPage
-  ├─ 阅读 → ComicReadingPage → ReadingData
-  │    ├─ 已下载章节 → DownloadManager → 本地文件
-  │    └─ 其他章节 → 图源网络请求 → ImageManager → 磁盘缓存
-  └─ 下载 → DownloadManager → 各源下载模型 → 本地文件 + 完成索引
+探索 / 单源搜索 / 全源搜索(AllSearch) → 图源回调 → ComicTile → ComicPage
+  ├─ 阅读 → ComicReadingPage → ReadingData / SeriesReadingData
+  │    ├─ ChapterWindow（多章连续窗口）+ AutoScroll（连续匀速滚动）+ NextBookFinder（接着看）
+  │    ├─ 已下载章节 → DownloadManager → 本地文件（缺页可回退网络）
+  │    ├─ 未下载章节 → 图源网络请求 → ImageManager → CacheManager 磁盘缓存
+  │    └─ 可选按需超分 → HdWindow / HdLibrary → windows_hd（局域网 DirectML）
+  ├─ 下载与书库 → DownloadManager（downloading → _finishing → download.db）
+  │    └─ 本地查重与回收站（lib/library/） / iOS 文件流式备份（ios_files_backup.dart）
+  └─ 跨设备续看与备份 → HistoryManager / LocalFavoritesManager ↔ WebdavBackups（.picadata）
 ```
 
-- `lib/main.dart` 先让 `runWebViewTitleBarWidget(args)` 处理独立标题栏入口。主路径在 `runZonedGuarded` 内初始化 Flutter、等待 `init()`、设置网络代理、运行 `MyApp`，桌面随后用 `window_manager` 配置窗口。`MaterialApp` 使用 Material 3，首路由取决于 `firstUse[3]` 与认证开关 `settings[13]`。
-- `lib/init.dart` 先经 `App.init` 取得应用支持目录和缓存目录，读 `appdata`，建立 `SingleInstanceCookieJar`，配置代理、移动端后台任务及 Android 链接监听。检查下载路径和旧数据后，依次等待 `JsEngine().init()` 和 `ComicSource.init()`。随后 `Future.wait` 并行初始化下载、NH、JM、收藏、历史与翻译，最后设置缓存限制。自定义下载恢复时会按 key 强制查找图源，调整顺序会影响冷启动。
-- `init` 的外层异常会记入 `LogManager`，入口仍可继续进入 UI。若多个模块同时失效，先查 `Init`、`JS Engine`、`ComicSource` 的早期错误。默认日志为 `App.dataPath/log.txt`，Android 有外部目录时改用该目录，iOS 将文件目标置空。启动会删除旧日志文件。
-- `lib/foundation/app.dart` 的 `App.navigatorKey` 绑定根导航。`lib/pages/main_page.dart` 的 `MainPageState` 设置 `App.mainNavigatorKey`，处理登录、更新、续传提示和延迟同步。路由弹错层时核对使用的 context，尤其是侧栏和弹窗。
-- `lib/foundation/state_controller.dart` 维护进程内控制器列表。`put` 默认不自动移除，`find<T>` 从末尾按类型及可选 tag 查找。`StateBuilder` 用 `init` 注册时启用自动移除，并按 id 订阅 `update`。同类页面叠放时检查 tag、销毁和异步回调，避免更新到后打开的页面。
+- **入口与窗口**（`lib/main.dart`）：先由 `runWebViewTitleBarWidget(args)` 处理独立桌面 WebView 标题栏进程。主流程在 `runZonedGuarded` 内初始化绑定、等待 `init()`、设置代理并启动 `MyApp`，桌面端再通过 `window_manager` 恢复窗口尺寸与位置。首路由取决于 `firstUse[3]` 与生物识别开关 `settings[13]`。
+- **初始化顺序**（`lib/init.dart`）：`App.init()` 确定支持目录 `App.dataPath` 与缓存目录 `App.cachePath` → 配置日志文件（默认 `App.dataPath/log.txt`，Android 优先外部目录，iOS 置空，启动删除旧日志）→ `appdata.readData()` → 创建 `SingleInstanceCookieJar`、代理配置、缓存自动清理、Android Deep Link 与移动端 Workmanager → `checkDownloadPath()` 与 `_checkOldData()` → 串行等待 `JsEngine().init()` 与 `ComicSource.init()` → 并行初始化 `downloadManager`、`NhentaiNetwork`、`JmNetwork`、`LocalFavoritesManager`、`HistoryManager`、`AppTranslation` → 应用缓存大小上限。自定义下载恢复依赖已注册图源，调整 `JsEngine` / `ComicSource` 与 `downloadManager` 顺序会影响冷启动。
+- **前后台生命周期与应用锁**（`lib/main.dart`、`lib/pages/auth_page.dart`、`lib/foundation/app_page_route.dart`）：切后台启用遮罩并在 `settings[13] == "1"` 时调用 `AuthPage.show()` 压入 `AppPageRoute(pinned: true)`；异步任务结束关闭自身页面或弹窗时不会把 `pinned` 的锁屏页误关掉，且锁屏状态下阻止侧栏交互。距上次同步超过 2 小时（`7200000ms`）恢复前台时触发 `Webdav.syncData()`。
+- **导航与状态管理**（`lib/foundation/app.dart`、`lib/pages/main_page.dart`、`lib/foundation/state_controller.dart`）：`App.navigatorKey` 绑定根导航，`MainPageState` 绑定 `App.mainNavigatorKey` 并在启动延迟 `300ms` 后触发自动同步与剪贴板检查。`StateController` 维护进程内控制器表：`find<T>` 从末尾按类型与可选 tag 匹配，`findAll<T>` 供同步等跨页面协作（例如查询所有活跃的 `ComicReadingPageLogic` 与 `ComicPageLogic`）。
 
-## 2. 图源如何接入页面
+## 2. 内置与自定义图源注册机制
 
-`lib/comic_source/comic_source.dart` 定义 `ComicSource`，分类、收藏和解析器通过 `part` 组成同一库。`builtIn` 保存六个 Dart 实例，`sources` 保存本次加载的源。`init` 按 `lib/foundation/def.dart` 的 `builtInSources` 和 `lib/base.dart` 的 `isComicSourceEnabled` 读取 `settings[82]` 对应位，依次加载启用的内置源数据，再扫描 `App.dataPath/comic_source` 下的 `.js`。`reload` 清空 Dart 与 JS 两侧注册表后重建。
+`lib/comic_source/comic_source.dart` 定义 `ComicSource`，经 `part` 组合分类、收藏和解析器。`ComicSource.builtIn` 持有 6 个 Dart 内置实例，`ComicSource.sources` 持有本次实际启用的全部源。`ComicSource.init()` 按 `lib/foundation/def.dart` 的 `builtInSources` 与 `appdata.settings[82]` 加载启用的内置源，再扫描 `App.dataPath/comic_source/*.js`。`ComicSource.reload()` 同时重置 Dart 与 JS 两侧注册表并重建。
 
-| 注册 key | `lib/comic_source/built_in/` 下的文件 | 网络目录 | `ReadingData.downloadId` |
+| 注册 key | `lib/comic_source/built_in/` | 网络实现目录 | `ReadingData.downloadId` |
 | --- | --- | --- | --- |
-| `picacg` | `picacg.dart` | `lib/network/picacg_network/` | 原 ID |
+| `picacg` | `picacg.dart` | `lib/network/picacg_network/` | 原始 ID |
 | `ehentai` | `ehentai.dart` | `lib/network/eh_network/` | `getGalleryId` 提取的画廊编号 |
-| `jm` | `jm.dart` | `lib/network/jm_network/` | `jm` + ID |
-| `hitomi` | `hitomi.dart` | `lib/network/hitomi_network/` | `hitomi` + ID |
-| `htmanga` | `ht_manga.dart` | `lib/network/htmanga_network/` | `Ht` + ID，`HtReadingData.sourceKey` 写作 `htManga` |
-| `nhentai` | `nhentai.dart` | `lib/network/nhentai_network/` | `nhentai` + ID |
+| `jm` | `jm.dart` | `lib/network/jm_network/` | `"jm" + id` |
+| `hitomi` | `hitomi.dart` | `lib/network/hitomi_network/` | `"hitomi" + id` |
+| `htmanga` | `ht_manga.dart` | `lib/network/htmanga_network/` | `"Ht" + id`（注意 `HtReadingData.sourceKey` 为 `htManga`） |
+| `nhentai` | `nhentai.dart` | `lib/network/nhentai_network/` | `"nhentai" + id` |
 
-### 从搜索到详情
+### 2.1 从搜索到详情页
 
-1. `lib/pages/explore_page.dart` 汇总 `explorePages`，支持分区、分页和混排。`lib/pages/search_result_page.dart` 选取提供 `searchPageData` 的源，允许覆盖搜索结果构建器，通用列表调用 `loadPage`。
-2. 列表模型见 `lib/network/base_comic.dart`。`lib/network/res.dart` 的 `Res<T>` 以 `errorMessage` 表示错误，读 `data` 前应检查 `error`，空数据会抛异常。`ComicListBuilder` 约定 `subData` 是最大页数或空值。
-3. `lib/components/comic_tile.dart` 与 `lib/pages/comic_page.dart` 是卡片和详情分派点。六个内置源提供 `comicPageBuilder`。例如哔咔的 `searchPageData.loadPage` 调 `PicacgNetwork().search`，`PicacgComicPage.loadData` 调 `network.getComicInfo`，`read` 先经 `History.createIfNull` 再进入阅读器。对应 `lib/pages/picacg/comic_page.dart` 与 `lib/network/picacg_network/methods.dart`。
-4. 自定义源走 `_ComicPageImpl`，调用 `loadComicInfo` 得 `ComicInfoData`，章节选择交给阅读器或 `addCustomDownload`。排查某个内置源的详情时先看它自己的页面，通用实现可能没有执行。
+1. **探索与搜索**：`lib/pages/explore_page.dart` 聚合 `explorePages`；单源搜索走 `lib/pages/search_result_page.dart`；多源并发选版搜索走 `lib/pages/all_search.dart`（各源独立 24 秒超时、结果分组对比，详情见 [doc/ios-search-library.md](../doc/ios-search-library.md)）。
+2. **统一模型与错误返回**：列表模型见 `lib/network/base_comic.dart`；网络结果封装在 `lib/network/res.dart` 的 `Res<T>` 中，读取 `data` 前须先判 `error`。
+3. **详情分派**：`lib/components/comic_tile.dart` 与 `lib/pages/comic_page.dart` 负责卡片与详情分派。六个内置源各自提供 `comicPageBuilder`，自定义源走通用 `_ComicPageImpl`（调用 `loadComicInfo` 得 `ComicInfoData`）。
 
-### 脚本生命周期
+### 2.2 QuickJS 自定义源生命周期
 
-`lib/pages/settings/comic_source_settings.dart` 调 `ComicSourceParser.createAndParse` 写文件、解析并加入列表，解析抛错时删除新文件。启动扫描则记录单个失败并继续。扩展协议参考 [doc/comic_source.md](../doc/comic_source.md)，运行时以以下两端为准。
+- `lib/pages/settings/comic_source_settings.dart` 通过 `ComicSourceParser.createAndParse` 写盘、解析并注册，失败则清理新文件；冷启动扫描单个失败仅记日志不阻断其他源。协议规范见 [doc/comic_source.md](../doc/comic_source.md)。
+- `lib/foundation/js_engine.dart` 初始化 `FlutterQjs`、注入 `sendMessage` 桥并执行 `assets/init.js`，提供日志、数据读写、HTTP、HTML 解析、编解码、随机数与 Cookie 能力。JS 脚本具备完整网络与持久化读写权限，**只允许加载可信图源**。
+- `lib/comic_source/parser.dart` 校验首行 `class ... extends ComicSource`，执行实例化后检查 `name`、`key`、`version`、可选 `minAppVersion` 及重名冲突，并将回调包装成 Dart 函数；读回 `<key>.data` 后延迟 `50ms` 调脚本 `init()`。
 
-- `lib/foundation/js_engine.dart` 创建 `FlutterQjs`，注入 `sendMessage` 并执行 `assets/init.js`。Dart 接收日志、源数据读写、HTTP、HTML、转换、随机数和 Cookie 请求。脚本可访问网络和持久化数据，只加载可信代码。
-- `lib/comic_source/parser.dart` 要求首个非空行以 `class ` 开始并含 `extends ComicSource`。先执行并实例化，再检查 `name`、`key`、`version`、可选 `minAppVersion` 和重复 key。校验允许字母、数字、下划线，生成代码使用点访问，建议用字母或下划线开头。元数据检查发生在执行之后。
-- 解析器把 `search.load`、`comic.loadInfo`、`comic.loadEp`、`comic.onImageLoad` 等包装成 Dart 回调，读回 `<key>.data` 后延迟 50 ms 调用脚本 `init()`。注册完成时脚本初始化可能仍在等待。修改协议要同时验证导入、重载和下次冷启动。
+## 3. 请求、缓存、图片管线与局域网超分
 
-## 3. 请求、缓存和图片
+- **网络与代理**：`lib/network/http_client.dart` 的 `setNetworkProxy` 配置全局 `HttpOverrides`，`lib/network/http_proxy.dart` 的 `HttpProxyServer` 受 `settings[58]` 控制（规则见 [doc/hosts.md](../doc/hosts.md)）。`lib/network/app_dio.dart` 的 `logDio` 装配 `MyLogInterceptor` 与 `AppHttpAdapter`；其中 `AppHttpAdapter.responses` 统计收到服务器响应的次数，供离线探活区分「真正断网」与「服务器已回应但业务报错」。JS 引擎另挂 `CookieManagerSql` 与 `CloudflareInterceptor`。
+- **文本缓存**：`lib/network/cache_network.dart` 的 `CachedNetwork.get` 以 URL 为缓存键；通过 Zone 键 `CachedNetwork.skipCache: true` 可强制跳过缓存（用于网络探活等场景）。
+- **图片加载与本地优先**：`lib/foundation/image_manager.dart` 的 `ImageManager` 返回 `Stream<DownloadProgress>`（JM 可触发 `startRecombineAndWriteImage`）。阅读器加载每页时，`ReadingData.loadImage` 会先实时检查 `_findLocalImage`（即使该章最初以在线方式打开，只要后来下载完成，断网时也能直接读到本地文件）；若已下载章节缺某页，`FileImageProvider` 会触发 `_loadOnlineFallbackBytes` 按需在线回退。
+- **磁盘缓存防误删**：`lib/foundation/cache_manager.dart` 将索引写在 `App.dataPath/cache.db`、文件写在 `App.cachePath/cache/<0..99>/<md5>`。通过 `_writing` 集合追踪尚未写完的文件路径，保证并发清理 `checkCache` / `clear` 不会误删正在写入的缓存文件。
+- **局域网超分（HD）**：`lib/hd/client.dart`、`lib/hd/library.dart`、`lib/hd/panel.dart` 与 `windows_hd/` 构成局域网配对式 2× 超分链路，支持整本离线替换/副本模式和阅读器内按需 `HdWindow`（当前页及后续两页预增强，切后台或翻页自动取消过期任务）。完整安全与配对协议见 [doc/lan-hd.md](../doc/lan-hd.md)。
 
-`lib/network/http_client.dart` 的 `setNetworkProxy` 设置 `HttpOverrides`，`lib/network/http_proxy.dart` 的 `HttpProxyServer` 受 `settings[58]` 控制，配置见 [doc/hosts.md](../doc/hosts.md)。`lib/network/app_dio.dart` 的 `logDio` 组合 `MyLogInterceptor` 和 `AppHttpAdapter`，后者可用 HTTP/2 或 IO 适配器。JS 引擎另挂 `CookieManagerSql` 和 `CloudflareInterceptor`。各调用点可自行创建 Dio，定位请求问题要看具体实例。
+## 4. 阅读器状态机
 
-- `lib/network/cache_network.dart` 的 `CachedNetwork.get` 可选 Cookie 和缓存。缓存键采用 URL，命中直接返回本地文本与状态码 200。请求头和账号没有参与该键，切换账号时应检查缓存影响。
-- `lib/foundation/image_manager.dart` 的 `ImageManager` 返回 `Stream<DownloadProgress>`。普通图走 `getImage`，EH、Hitomi、JM 有专门入口，JM 可触发 `startRecombineAndWriteImage`。`lib/foundation/image_loader/cached_image.dart` 的 `CachedImageProvider` 可走 `getCustomThumbnail`，封面和正文要分别验证。
-- `lib/foundation/cache_manager.dart` 的 `CacheManager` 将索引写在 `App.dataPath/cache.db`，文件写在 `App.cachePath/cache`。`findCache` 检查记录与文件存在性，过期清理在 `checkCache` 中处理。读图内存缓存、可清理的磁盘缓存和正式下载目录各有生命周期。
-- **自定义源在线正常、下载异常** 时，对比 `getCustomImage` 与 `lib/network/custom_download_model.dart` 的 `CustomDownloadingItem._getImage`。前者可覆盖 URL、方法、请求体和请求头，还会执行 `onResponse` 并校验返回的字节类型。后者提取 URL 和请求头交给普通 `getImage`。两条路径对脚本配置的支持有差异。
-
-## 4. 下载队列与离线文件
-
-核心在 `lib/network/download.dart` 和 `lib/network/download_model.dart`。`DownloadManager` 是实现 `Listenable` 的单例，持有队列与完成索引。`DownloadingItem` 表示进行中的工作，`DownloadedItem` 表示已入库的漫画。
+`lib/pages/reader/comic_reading_page.dart` 是 `pica_reader` 库入口，协同 13 个 `part` 文件管理六种阅读模式（`ReadingMethod`：`leftToRight`、`rightToLeft`、`topToBottom`、`topToBottomContinuously`、`twoPage`、`twoPageReversed`，双页首单开关存于 `appdata.implicitData[1]`）。进入阅读器时清空 `BaseImageProvider` 内存缓存并将上限提高至 `100 MiB`，退出时还原至 `50 MiB`（切换下一本 `replaced == true` 时保留给新阅读器）。
 
 ```text
-详情选章 → AddDownloadExt → downloading 队尾 → _saveInfo → newDownload.json
-                              ↓ 空闲时启动队首
-          onStart → getLinks → downloadCover → 按章调度多张图片
-                              ↓              ↘ 出错 → retry → 暂停并通知
-              _onFinish → toDownloadedItem → download.db → 启动下一项
+进入阅读器 → loadEp(initialEp) → ChapterWindow.open
+  │
+  ├─ 图片渲染回报 → setImageStatus(viewId, idx, owner, status)
+  │    └─ _isShown == true → _updateSeen() → 更新 seen & 经过章节 → _updateHistory() → history.db
+  │
+  ├─ 连续阅读(settings[90]=="1") → preloadNextChapter() → ChapterWindow.extend(prev/next)
+  │    └─ 失败 → ChapterGap 显示错误与手动「重试」，不标已读
+  │
+  ├─ 匀速自动滚动(settings[91], 连续模式) → AutoScrollBar Ticker → _autoScroll(passed)
+  │    └─ _screenStatus != loaded / 手指按住 / 遮挡 / 切后台 → 立即停滚
+  │    └─ isFinished → stopAutoReading() → _openNextBookLater()
+  │
+  └─ 末章末页看完(settings[92]=="1") → NextBookView（分页）/ NextBookSheet（连续覆盖层）
+       └─ NextBookFinder（同系列 → 同收藏夹 → 本机同作者 → 在线同作者 / 离线仅本地）
+            └─ openNext() → replaced=true 交接至新 ComicReadingPage
 ```
 
-1. 默认目录为 `App.dataPath/download`，`settings[22]` 可指定路径。启动先经 `lib/tools/io_tools.dart` 的 `checkDownloadPath`，再由管理器 `_getPath` 确定目录，Android 还会创建 `.nomedia`。排查“下载消失”时先核对实际路径。
-2. 普通任务按队首逐本执行，同一章由 `_scheduleTasks` 按 `settings[79]` 限制并发。`_ImageDownloadWrapper` 消费进度流，按字节识别扩展名并写入以页下标命名的文件。`start` 按页等待结果，推进计数并保存进度。`pause` 递增 `_runtimeKey` 使旧循环失效，`stop` 还会清理目录。失败重试按 4、8、16、32 秒退避，超过次数后触发 `_onError`。
-3. 恢复依赖 `newDownload.json` 的 `downloading` 数组。`toBaseMap` 保存 `type.index`、章节链接、目录、进度和 `finishedTasks`，`downloadingItemFromMap` 按整数分派。`_getInfo` 将整轮读取放在同一异常处理内，单个坏项或缺失自定义源可能导致原文件被删除并按已读队列重写。排障先复制队列。`MainPageState._checkDownload` 会询问是否继续。
-4. 完成时 `_onFinish` 把队首移到 `_finishing`，`_record` 统计大小后由 `_addToDb` 将 ID、目录、大小、时间及模型 JSON 写入 `download.db` 的 `download` 表，再保存队列。入库前 `_finishing` 里的任务不在 `downloading` 中，但仍随队列保存和导出，下一项也等它入库后才开始。入库失败会放回队首并报错。`getDirectory` 负责 ID 到目录名的映射。普通封面为 `cover.jpg`，有章节时图片放在章节号子目录，无章节时直接放漫画目录。`_initDb` 仅在数据库缺失时尝试迁移旧 `info.json`，仅留图片无法依靠这段逻辑重建完整索引。
-5. `_getComicFromJson` 依次识别含连字符的自定义 ID、内置前缀、纯数字 EH 和兜底哔咔。自定义 `generateId` 可先用 `matchBriefIdReg` 取第一个捕获组，再拼 `<source>-<id>`。改 ID 格式要同步核对入队、反序列化、收藏和读图。
+### 4.1 严格展示门控与进度落盘
 
-两个特殊入口容易漏查。`lib/network/favorite_download.dart` 的 `FavoriteDownloading` 按收藏类型补详情并委托具体下载模型。`lib/network/eh_network/eh_download_model.dart` 的 `EhDownloadingItem` 仅在 `downloadType == 0` 时走普通流程，归档模式另用 `_IsolateDownloader`、`FileDownloader` 和 ZIP 解压。
+- **区分「目标位置」与「已看位置」**：`logic.order` / `logic.index` 仅表示当前定位；`logic.seen`（`SeenPosition`）只记录**实际已在屏幕上加载显示**（`_isShown`）的页。未显示任何图片就退出时，保留原有历史记录不变。
+- **完读判定与页数差防护**：`history.db` 新增 `finished` 列（旧记录为 `null`，由 `History.isFinished` 兼容推断）。判断是否读完本章必须同时满足 `seen.isLast` 与 `ReadingData.isChapterEnd(seen)`——后者通过 `_hasLocalPagesAfter` 检查本地下载目录是否存在比当前在线页表更多的页，避免把本地未看的后续页误记为看完。有章节漫画的首章首页与末章末页落盘为 `(0, 0)`，并置 `finished = true`；下次续看时 `ReadingData.start` 会对「已看完且停在末页」的漫画从 `(1, 0)` 重头打开。
+- **跨源撞号保护**：`ReadingData._findHistory()` 传入 `historyType`，`ComicReadingPage._tellHistoryConflict()` 在进入阅读器时通过 `HistoryManager().findOther` 提示撞号，不覆写另一漫画源的进度。
+- **合并系列阅读**（`SeriesReadingData` / `SeriesChapter`）：按标题解析（`SeriesTitle`）将多本本地单卷拼成虚拟章节列表，文件、历史与收藏仍归属各自单卷。`resolve(order)` 映射回单卷 `(ReadingData, ep)`；`_updateSeriesHistory` 逐卷保存历史并将同系列 `comicIds` 传入 `HistoryManager.saveReadHistory`，确保继续阅读时 `SeriesReadingData.resume` 能按最新时间回到最后阅读的卷与章；经过多本极短卷时，先前卷的时间戳减 `1ms` 保证晚于当前卷之前的顺序。
 
-## 5. 阅读器与进度
+### 4.2 连续阅读窗口（`ChapterWindow`）
 
-`lib/pages/reader/comic_reading_page.dart` 是 `pica_reader` 库入口。下列文件均位于 `lib/pages/reader/`。
+- 位于 `lib/pages/reader/reading_chapters.dart`。所有已加载章节按固定全局下标排列，两章之间隔一个 `ChapterGap` 索引；向前加载上一章使用**负数下标**，避免重排列表导致视口跳动。
+- `load(order)` 对同章并发请求做去重（`_requests`）；`epoch` 在清空/关闭时递增，丢弃过期回调；`releaseImages` 在滚动时自动回收距当前页较远（默认保留前 10、后 30）的已解码图片以控内存。
+- 章节加载失败记录在 `_errors[order]`，`ChapterGap` 展示失败信息与重试按钮，且不会触发自动重试死循环或误记已读。
 
-- `ComicReadingPage` 构造时注册 `ComicReadingPageLogic`。`loadInfo` 等待 `ReadingData.loadEp(logic.order)`，成功后更新 `logic.urls`，失败则设置 `errorMessage`。`reading_logic.dart` 管翻页、跳章、键盘和自动翻页，`auto_scroll.dart` 管上下连续模式的匀速自动滚动，`next_book.dart` 和 `next_book_page.dart` 管看完后的接着看页，`touch_control.dart` 管触控，`tool_bar.dart` 和 `eps_view.dart` 管工具栏与选章。
-- `reading_data.dart` 先查 `downloadId` 是否入库，再按章判断。命中时由 `getEpLength` 或 `getComicLength` 统计文件数，返回等长空字符串列表，`createImageProvider` 选 `FileImageProvider`，最终调用 `getImageAsync`。有空 URL 可能正是本地路径生效。未下载章节调用 `loadEpNetwork`，再由 `StreamImageProvider` 消费网络图片流。哔咔通过 `getComicContent` 加载页列表，自定义源用 `loadComicPages`。
-- `reading_type.dart` 定义左右、上下、连续和双页模式。`image_view.dart` 使用 `ScrollablePositionedList.builder` 或 `PhotoViewGallery.builder`，按 `settings[28]` 预加载。阅读器进入和退出时清理 `BaseImageProvider` 缓存并分别将上限设为 100 MiB 和 50 MiB。
-- `logic.index` 变化触发 `_updateHistory`，通过 `HistoryManager.saveReadHistory` 保存。章节漫画的首章首页和末章末页会把进度写为 `(0, 0)`，无章节漫画首页也归零，是否看完过另记在 `finished` 列，旧记录为空，用 `History.isFinished` 判断。入口通过 `findSync(readingData.id)` 查历史，更新处强制解包 `history!`，新阅读入口需要先确保历史存在。
+### 4.3 匀速自动滚动（`AutoScroll` / `AutoScrollBar`）
+
+- 位于 `lib/pages/reader/auto_scroll.dart`，仅在上到下连续模式下生效。由 `AutoScrollBar` 内部的 `Ticker` 驱动 `_autoScroll(passed)`，单帧步进时间上限 `100ms`，防止主线程卡顿导致一次跳过多屏。
+- 停止/暂停守卫：`_screenStatus` 检查所有可见图片及即将到达的下一章分隔点，只要有图片仍在加载或失败即暂停滚动并展示「等待加载」或「重试」；弹窗遮挡（`_route?.isCurrent == false`）、工具栏展开、触屏按住（`TapController.fingers > 0`）、惯性滚动（`position.isScrollingNotifier.value`）或应用生命周期切入 `hidden`/`paused`/`detached` 时均自动暂停或停止。
+- 亮屏保活：Windows 平台在自动滚动期间经 `lib/tools/keep_screen_on.dart` 的 `setWindowsDisplayRequired` 调用 `kernel32.dll` 的 `SetThreadExecutionState`，停止后还原。
+
+### 4.4 看完后的「接着看」页（`NextBookFinder` / `NextBookView` / `NextBookSheet`）
+
+- 当末页显示（`hasSeenEnd`）且 `settings[92] == "1"` 时，后台提前调用 `nextBook.loadLocal()` 准备推荐；真正打开页面时才由 `start()` 发起在线同作者搜索。
+- 分页模式将其作为末章之后的过渡页（`NextBookView`），连续模式通过底部上拉手势或自动滚动结束后延迟触发的 `NextBookSheet` 覆盖在末页之上，保持列表原位；下滑或向上滚轮即可退回末页。
+- `NextBookFinder._canConnect` 挑选可探测源（排除未登录哔咔或已卸载自定义源），在 `CachedNetwork.skipCache: true` 的 Zone 内限时 5 秒探测连通性；离线时进入 `isOffline` 模式，仅显示可离线打开的已下载漫画（`NextBook.opensOffline`），并记录 `_hidden` 供恢复联网后重试。
+- 页面内置就地整理能力：移动本地收藏夹（`_MoveFavoriteSheet`）与删除当前本下载（受 `DownloadManager().isQueued` 保护，保留阅读记录与收藏）。
+
+### 4.5 编号约定速查
 
 | 场景 | 编号约定 |
 | --- | --- |
-| 章节 | 阅读器 `order` 从 1 开始，`downloadedEps` 存零基下标，`checkEpDownloaded` 检查 `ep - 1`。无章节读图传 `ep = 0` |
-| 页码 | 展示页通常从 1 开始，分页模式有跳章占位页，图片列表与文件从 0 开始。双页恢复另看 `_getIndex`、`_getPage` |
-| 自定义源 | 章节 ID 按 `eps.keys` 的顺序取。`CustomReadingData.loadEpNetwork` 接受无章节，`buildImageKey` 却使用 `eps!`，需覆盖无章节在线读图 |
+| 章节 | 阅读器 `order` 从 1 开始；`DownloadedItem.downloadedEps` 存 0 基下标；`checkEpDownloaded(ep)` 查 `ep - 1`；无章节漫画读图传 `ep = 0` |
+| 页码 | 展示页码与 `SeenPosition.page` 从 1 开始；图片 URL 列表与本地文件下标从 0 开始；分页模式存在跳章/接着看占位页；双页换算见 `ReadingMethod.galleryPageOf` |
+| 自定义源 | 章节 ID 按 `eps.keys` 顺序索引；无章节自定义源在线读图须同步核对 `CustomReadingData.buildImageKey` |
 
-## 6. 本地数据与同步
+## 5. 下载队列、离线书库与导入导出队列
 
-`App.dataPath` 来自 `getApplicationSupportDirectory`，`App.cachePath` 来自 `getApplicationCacheDirectory`。下表的相对文件名以支持目录为基准，下载目录另按第 4 节处理。
+核心实现位于 `lib/network/download.dart`（`DownloadManager`）与 `lib/network/download_model.dart`（`DownloadingItem`、`DownloadedItem`、`FolderWork`）。
 
-| 数据 | 实现与兼容边界 |
+```text
+选章入队 → AddDownloadExt → downloading 队尾 → _saveInfo → newDownload.json(.tmp 原子改名)
+                                  ↓ 空闲时启动队首
+  start → getLinks → downloadCover(isUsableImage) → _scheduleTasks(并发 settings[79])
+                                  ↓ 每页 .part + isUsableImage 校验后落盘    ↘ 退避重试(4/8/16/32s) → _onError
+  _onFinish → 移出 downloading 放入 _finishing → 写入 finishingAt 到 newDownload.json
+            → FolderWork 串行 _record() → 写入 download.db → 移出 _finishing → 启动下一项
+```
+
+1. **目录与队列持久化**：默认下载路径 `App.dataPath/download`，可由 `settings[22]` 覆盖（iOS 容器路径变更时自动回退支持目录；Android 创建 `.nomedia`）。`newDownload.json` 写入经 `_writeInfo` 串行排队并先写 `newDownload.json.tmp` 再原子改名；`_getInfo` 按条目容错，单个损坏任务或已移除的自定义源不会拖垮其余队列。
+2. **完成入库两步空档防护（`_finishing` + `finishingAt`）**：任务全部页面下载完毕后，`_onFinish` 将其从 `downloading` 移到 `_finishing`，经 `FolderWork.add` 串行执行 `_record`：先写入带 `finishingAt` 时间戳的队列文件（最多重试 3 次），确认落盘后再把记录写入 `download.db`，随后才移除 `_finishing` 并启动队首下一项。此期间导出（`copyIndex`）与队列保存均同时包含 `_finishing` 和 `downloading`；若写库失败，任务回退到 `downloading` 队首并报错；冷启动时 `_isRecorded` 只清理已带 `finishingAt` 且库内时间戳 `>= finishingAt` 的项。
+3. **文件命名与完整度校验**：`lib/tools/page_files.dart` 的 `pageNumber` / `pageFiles` 统一识别页文件并忽略封面与临时文件；`lib/tools/image_check.dart` 的 `isUsableImage`（`isWholeImage` 校验 JPEG/PNG/GIF/WebP/AVIF/HEIC/BMP/TIFF 尾标或结构，未知格式回退主线程 `canDecode`）拦截截断图。`lib/tools/io_tools.dart` 的 `_isUnfinished` 统一排除 `.<ep>-<page>.part`、`cover.jpg.tmp`、`newDownload.json.tmp`、`temp.zip*`、`.archive`、`.pica-hd-work` 与 `.pica-del-*`。
+4. **换目录与整库替换**：
+   - `updatePath` 在下载、入库或切换进行中直接拒绝，并禁止与 `App.dataPath` 重叠；迁移通过 `copyDirectory` 逐字节校验并打开目标 `download.db` 验证后才由 `appdata.saveDownloadPath` 原子改写 `settings`，任何失败自动回滚并保留无法确认的外部文件（`CopyLeftovers` / `OriginalsLostException`）。
+   - 手动导入包含下载库时，`DownloadManager.checkLibrary` 在独立 `Isolate.run` 中全量核验数据库 `PRAGMA quick_check(1)`、每本目录与图片完整性：数据库或索引不可用抛 `UnusableLibrary`；仅部分漫画缺页/坏图抛 `IncompleteLibrary`，可经用户确认跳过残缺本并保留本机原有版本，其余交由 `replaceLibrary` 原子切换与可回滚清理。
+5. **导出队列与旧备份保护**：`exportComic` / `exportComics` / `exportDataToFile` 在独立 `Isolate.run` 中由 `_CheckedZip` 打包并在关闭后调用 `zipEntries`（`lib/tools/zip_check.dart`）核验条目数与文件大小；落盘优先写入同目录 `.part` 再原子改名，目录不可写时回退 `_writeInPlace` 先备份旧文件到 staging，覆写失败还原旧文件或保全到 `App.dataPath/<name>.bak`（`_OldBackupMoved`）。
+6. **特殊下载与书库扩展**：
+   - 收藏批量下载走 `lib/network/favorite_download.dart`（`FavoriteDownloading`）；EH 归档模式走 `lib/network/eh_network/eh_download_model.dart` + `lib/network/file_downloader.dart` + `zip_check.dart`。
+   - 本地书库指纹查重、系列分组与可逆回收站位于 `lib/library/`（`fingerprint.dart`、`scan.dart`、`recycle.dart`、`series.dart`），详情见 [doc/ios-search-library.md](../doc/ios-search-library.md)。
+   - iOS 独立文件共享与流式备份位于 `lib/tools/ios_files_backup.dart`（Documents 下 `PicaComic_Backup`，使用 `pica_metadata.json` 与 `.pica_part` 临时文件，独立于 WebDAV）。
+
+## 6. 跨设备续看与 WebDAV 同步数据流
+
+### 6.1 本地数据分布与存储边界
+
+以下相对路径以 `App.dataPath` 为基准（下载目录见第 5 节）：
+
+| 文件 / 目录 | 实现与关键边界 |
 | --- | --- |
-| `settings` 与 SharedPreferences | `lib/base.dart` 的 `Appdata.readSettings` 从 JSON 列表读取，兼容旧偏好。搜索、收藏标签、屏蔽词、首次使用标记等另存偏好。`readDataFromJson` 保留本机下载路径 `[22]` 与认证开关 `[13]` |
-| `comic_source/` 与 `cookies.db` | 源脚本和 `<key>.data` 同目录，`ComicSource.saveData` 直接序列化 JSON，可能含账号和令牌。`lib/network/cookie_jar.dart` 管理 SQLite Cookie |
-| `history.db` | `lib/foundation/history.dart` 的 `history` 表以 `target` 单列为主键，这是旧版留下的限制：不同漫画源的编号相同时只能存一本。`HistoryType.conflictsWith` 判断是否撞号，撞号时保住原来那条，另一本当作没有记录、进度不保存，阅读器打开时提示。读取时把漫画源传给 `findSync`，写入由 `addHistory`、`saveReadHistory` 检查。漫画源认不出来的旧记录照常使用。`lib/foundation/image_favorites.dart` 共用此库，`image_favorites` 主键为 `(id, ep, page)`。`read_clock` 记阅读位置的先后，只有显示过的页才有，等于该行的 `time`。`read_removed` 按 `(target, type)` 暂存已删历史的时间，一周后清掉，重看时只与不撞号的记录比较（打开数据库时在事务内升级表结构并替换同名触发器）。`favorite_clock` 记收藏加入和删除的先后，两者的新时间都取现在，且只比同一条目的旧时间晚（合并系列还要晚于同系列各册），放在这里是因为旧版会把收藏库里的每张表当成收藏夹 |
-| `local_favorite.db` | `lib/foundation/local_favorites.dart` 按文件夹建表，以 `(target, type)` 为主键，另有 `folder_order`、`folder_sync`。封面目录为 `favoritesCover`。网络收藏转本地见 `lib/network/net_fav_to_local.dart`。增删、移动收藏须经 `_change`，与 `favorite_clock` 同时写入。`addComic`、`addComics`（批量，一次写入）和 `createFolderWith`（新建并装满）写不进去会抛错且什么都不留，封面在之后后台下载。按钮用 `tryAddComics`，失败时提示返回的错误 |
+| `settings` 与 SharedPreferences | `lib/base.dart` 维护字符串数组 `settings`（当前 `[0..92]`）、`firstUse`、`blockingKeyword`、`favoriteTags`、`searchHistory` 与不同步的 `implicitData`。`readDataFromJson` 始终保留本机下载目录 `[22]` 与认证开关 `[13]`；自动同步额外保留本机 WebDAV 配置 `[45]` |
+| `comic_source/` 与 `cookies.db` | 自定义源脚本及 `<key>.data`（可能含账号/令牌）；`lib/network/cookie_jar.dart` 维护 SQLite Cookie 并在导入前用 `CookieJarSql.check` 验完整性 |
+| `history.db` | 含 5 张核心表：`history`（主键单列 `target`，含 `max_page`、`finished`）、`image_favorites`（联合主键 `(id, ep, page)`）、`read_clock`（`target -> tick`，仅记录真正显示过的阅读位置）、`read_removed`（`(target, type) -> tick`，经触发器 `remove_read_clock` 写入并保留 7 天）、`favorite_clock`（`(folder, target, type) -> (tick, deleted)`，放在 `history.db` 中兼容把 `local_favorite.db` 全表当收藏夹的旧版本） |
+| `local_favorite.db` | 每个收藏夹一张表，主键 `(target, type)`，辅表 `folder_order`、`folder_sync`，封面缓存在 `favoritesCover/`。所有增删改移动均经 `_change` 附加 `history.db` 在同一事务中更新 `favorite_clock`；批量写用 `addComics` / `createFolderWith`（全成或全滚），按钮入口用 `tryAddComics` 反馈错误 |
+| `webdav_sync.json` | 仅存本机（`SyncState`），记录当前远端地址 SHA-256 `location`、`seen`、`deferred`、`own`、`parts`、`pending` 与服务端时钟偏差 `clockOffset`，采用 `.tmp` 原子替换 |
 
-**类型编号不能混用。** 例如 `HistoryType.nhentai` 是 5，`FavoriteType.nhentai` 是 6，`ComicType` 还保留 `htFavorite`。自定义源 `intKey` 来自 `key.hashCode`，反查依赖已加载的源。重命名、停用和哈希冲突都可能影响旧记录解析。
+> **类型编号不可混用**：例如 `HistoryType.nhentai` 为 `5`，`FavoriteType.nhentai` 为 `6`，`ComicType` 还包含 `htFavorite`；自定义源 `intKey` 取 `key.hashCode`，反查依赖已加载图源。
 
-### 导出、WebDAV 与恢复
+### 6.2 跨设备逻辑时钟与合并规则
 
-- `lib/tools/io_tools.dart` 的 `exportDataToFile` 用 `compute` 调 `_exportData`，把 `appdata`、收藏库、历史库、Cookie 库及图源目录中的文件写入 ZIP 格式的 `.picadata`，可选递归加入下载目录。与单独导出漫画 ZIP 或 PDF 分开处理。
-- `lib/network/webdav.dart` 的 `Webdav.uploadData` 读取 `settings[45]` 的配置，将秒级时间戳写入 `[46]`，调用 `exportDataToFile(false, ...)` 上传快照，排除下载文件。`downloadData` 选远端最大数字版本，常规同步遇同版本会跳过。主页面初始化和相隔超过两小时的生命周期检查会触发 `syncData`。多设备写入时注意时间戳与整包覆盖风险。
-- `importData` 先释放 Cookie 与下载管理器，解压到 `dataTemp`。`DownloadManager.dispose` 会对队列逐项调用 `stop`，可能清理未完成的文件。通过版本检查后，收藏与历史经 `local_favorite_temp.db`、`history_temp.db` 中转，图源目录、Cookie 和包内携带的下载目录可直接替换本机数据。`finally` 重载图源、Cookie、下载管理器并清理临时目录。之后应用偏好、读取收藏并更新历史。
-- **旧快照也要测试。** 传入路径时启用版本检查，旧版本在解压回调里提前返回 JSON，外层记录版本提示后仍会执行 `readDataFromJson`。手动选文件和 WebDAV 传路径的行为有差异。恢复测试应在隔离副本上比较设置、收藏、历史和下载文件，避免依赖单个返回值。
+1. **服务端时钟校准**：每次 WebDAV HTTP 响应都会经拦截器调用 `SyncState.readClock(response.headers.value('date'))`，偏差在 2 分钟至 2 天之间时更新 `clockOffset`，使设备时钟不准的多端对齐到同一服务端时间轴。
+2. **单条目单调时钟**：阅读进度写入 `saveReadHistory` 时取 `tick = max(Webdav.now(time), last + 1)`，其中 `last` 仅取自当前条目自身的 `read_clock`、不撞号的 `read_removed` 以及合并系列同系列各卷时间——其他漫画的错误时间戳不会影响本条目的先后。收藏变动同理通过 `FavoriteClock._next` 按单条 `(foldedFolder, target, type)` 单调递增。
+3. **历史合并（`HistoryManager.mergeBackup` / `_mergeRow`）**：
+   - `readEpisode` 始终取并集；任一设备 `finished == 1` 即置为已完成；显式 `finished == 0` 在合入较新位置时保留，避免旧推断误判已看完。
+   - 若远端记录无时钟（旧版导出），绝不覆盖本机已有阅读进度；时钟相同时按 `(ep, page)` 确定性决胜。
+   - 正在阅读器中打开且已显示过的漫画（`reading` 集合），若远端位置更新但本机仍在屏幕上阅读，则保住本机当前屏幕位置并将时钟推进到 `max(Webdav.now(), tick + 1)`。
+4. **收藏合并与删除传播（`LocalFavoritesManager.mergeBackup`）**：
+   - 与 `HistoryManager.mergeBackup` 通过 SQLite `ATTACH DATABASE` 在**同一个 `BEGIN IMMEDIATE` 事务**内提交或回滚。
+   - 收藏夹名按 ASCII 大小写折叠（`_foldName`）对齐，保留本机既有大小写。
+   - 常规同步尊重较新的 `deleted = 1` 墓碑并删除对应条目（超过 `FavoriteClock.maxDeleted = 20000` 条后按最旧淘汰）；`restore` 允许把本机已删的云端条目恢复并赋予新时钟；`manual` 仅增不删。
+
+### 6.3 WebDAV 拉取、校验、导入与发布状态机
+
+```text
+Webdav.syncData / uploadData / downloadData
+  └─ Webdav.exclusive（全局串行，与手动 importData / clearAppdata 互斥）
+       ├─ pull()：readDir → 按版本号降序 candidates
+       │    ├─ 跳过已知(_isKnown) / 已被新包 merged 覆盖 / 首次同步超过 24h 的 deferred 旧包
+       │    ├─ 下载到缓存并校验 Content-Length → importBackup()
+       │    │    ├─ Isolate.run(extractZip) + zip_check 防路径穿越与非法名
+       │    │    ├─ 先全量校验 appdata / history.db / local_favorite.db / cookies.db
+       │    │    ├─ 区分 isDeviceError（本机故障中止）与 FormatException（包损坏记 _damaged 并降级旧包）
+       │    │    ├─ 活跃阅读器保护：保留 settings[9]/[90]/[92]（滚动中含 [91]）
+       │    │    ├─ 快照 appdata / comic_source / cookies → 单事务合并双库 → 失败全量回滚
+       │    │    └─ 内部回滚再失败 → 保护原件到 App.dataPath/import_recovery
+       │    └─ 全成功记录 seen；若有 lostUpload 置 pending=true
+       └─ publish()（仅上传路径）：
+            ├─ version = max(now, last + 1) → exportDataToFile(includeDownload: false, merged: seen∪own)
+            ├─ 上传 upload-<ver>-<rand>.part → 校验大小或回读 _compare → 禁冲突重放 MOVE 为 <ver>.picadata
+            ├─ 二次回读 _compare → 记录 own 并清 parts → _prune 仅按 If-Match 删本机当日旧包
+            └─ 若远端发现并发上传的 foreign 新包 → 触发一次补合并上传
+```
 
 ## 7. 平台边界
 
-| 平台 | 原生入口与 Dart 对接 |
+| 平台 | 原生入口与 Dart 通道 |
 | --- | --- |
-| Android | `android/app/src/main/kotlin/com/github/pacalini/pica_comic/MainActivity.kt` 处理音量事件、截图限制、代理、常亮和系统设置。对照 `lib/tools/key_down_event.dart`、`lib/tools/block_screenshot.dart`、`lib/tools/keep_screen_on.dart`、`lib/network/http_client.dart`。`lib/tools/background_service.dart` 的 Workmanager 回调用于哔咔打卡，漫画队列在应用内执行 |
-| iOS | `ios/Runner/AppDelegate.swift` 注册通知、代理、常亮和音量通道。`VolumeStreamHandler` 仅保存或清空事件接收器，未见发送音量事件的实现。`ios/Runner/Info.plist` 开启文件共享与就地打开。`lib/tools/ios_files_backup.dart` 在 Documents 下创建 `PicaComic_Backup`，使用 `pica_metadata.json` 和 `.pica_part` 临时文件，独立于 WebDAV |
-| Windows | `windows/runner/main.cpp` 创建 Win32 窗口并把参数交给 Dart。`lib/main.dart` 使用名为 `font` 的字体，打包脚本才注入 `fonts/NotoSansSC-Regular.ttf`。自动滚动时的常亮由 `lib/tools/keep_screen_on.dart` 经 `dart:ffi` 调用 `SetThreadExecutionState` |
-| macOS | `macos/Runner/MainFlutterWindow.swift` 创建 Flutter 控制器、注册插件并调用 `hiddenWindowAtLaunch`，窗口显示逻辑还需看 Dart 入口 |
-| Linux | `linux/my_application.cc` 创建 GTK 宿主、传递启动参数并注册插件。WebView 依赖与构建包见下节 |
+| **Android** | `android/app/src/main/kotlin/com/github/pacalini/pica_comic/MainActivity.kt` 处理音量键、防截屏、系统代理、屏幕常亮与系统设置，对照 `lib/tools/key_down_event.dart`、`block_screenshot.dart`、`keep_screen_on.dart`、`lib/network/http_client.dart`。`lib/tools/background_service.dart` 的 Workmanager 仅用于哔咔打卡，漫画下载在进程内执行 |
+| **iOS** | `ios/Runner/AppDelegate.swift` 注册通知、代理、常亮与音量通道（`VolumeStreamHandler` 目前仅维护接收器，未发真实音量事件）。`ios/Runner/Info.plist` 开启文件共享与就地打开，配合 `lib/tools/ios_files_backup.dart` 做 Documents 目录流式备份 |
+| **Windows** | `windows/runner/main.cpp` 创建 Win32 宿主并透传参数。`lib/main.dart` 指定字体族 `font`（传统脚本 `windows/build_windows.py` 会注入 `fonts/NotoSansSC-Regular.ttf`）。自动滚动常亮由 `lib/tools/keep_screen_on.dart` 通过 `dart:ffi` 调用 `kernel32.dll` 的 `SetThreadExecutionState` |
+| **macOS** | `macos/Runner/MainFlutterWindow.swift` 注册插件并调用 `hiddenWindowAtLaunch`，窗口显示与恢复由 Dart 侧 `window_manager` 控制 |
+| **Linux** | `linux/my_application.cc` 创建 GTK 宿主并注册插件，依赖 `gtk3` 与 `webkit2gtk-4.1` |
 
-`lib/pages/webview.dart` 中 `AppWebview` 使用 `flutter_inappwebview`，`DesktopWebview` 封装 `desktop_webview_window`。检查跨端登录时同时核对 WebView 可用性、Cookie 传递以及主窗口和独立窗口的生命周期。
+跨端 WebView 位于 `lib/pages/webview.dart`：移动端与 macOS 使用 `flutter_inappwebview`（`AppWebview`），Windows / Linux 使用 `desktop_webview_window`（`DesktopWebview`）。排查登录态与 Cloudflare 过盾时须分别核对两端 Cookie 回传与窗口生命周期。
 
-## 8. 从源码到构建产物
+## 8. 构建、CI 与已知风险边界
 
-本地命令见 [开工指南](../AGENTS.md)。`.github/workflows/` 下四个工作流均仅声明 `workflow_dispatch`，构建任务使用 Flutter stable x64。以下按仓库配置列出，运行时还需核对 runner 镜像、Action 版本与实际上传结果。
+### 8.1 自动化构建与检查流水线
 
-| 工作流 | 执行步骤与交付物 |
-| --- | --- |
-| `main.yml` · Build IOS | `macos-15-intel` 优先 Xcode 16.4，缺失时沿用默认版本。`flutter pub get` 后仅对 `lib/tools/ios_files_backup.dart` 执行 `flutter analyze --no-fatal-infos --no-fatal-warnings lib/tools/ios_files_backup.dart`。`flutter build ios --release --no-codesign` 后把 `Runner.app` 移到 `Payload/`，在 `build/ios/iphoneos` 内执行 `zip -r app-ios.ipa Payload`，上传未签名 IPA |
-| `main.yml` · Build_MacOS | 输入 `build_macos` 默认关闭。开启后独立运行 `flutter build macos --release`，以 `macos-build.zip` 为 artifact 名上传 `build/macos/Build/Products/Release/pica_comic.app` |
-| `ios_simulator.yml` | `macos-15` 直接切换 Xcode 16.4，运行 `flutter build ios --simulator --no-codesign`，以 `build_files` 上传模拟器目录。使用 `actions/upload-artifact@v3` 和写死的 runner 路径，迁移时优先检查这两处 |
-| `linux.yml` | `ubuntu-latest` 安装 Ninja、GTK、WebKit 和 `flutter_to_debian`，运行 `python3 debian/build.py` 与 `dart run flutter_to_arch`。清理 Arch 中间文件后，`deb_build` 来自 `build/linux/x64/release/debian`，`arch_build` 来自 `build/linux/arch/` |
-| `delete_old_workflows.yml` | 手动清理运行记录，默认保留 30 天、每工作流至少 6 次，可指定过滤条件与 `dry_run` |
+| 配置入口 | 触发方式 | 环境与主要步骤 |
+| --- | --- | --- |
+| `.github/workflows/test.yml` | 推送 `jiaweiyuan846-collab/**` 或手动 | `windows-2022` + 固定 Flutter `3.50.3`（校验 commit）。`Check` 作业运行 `get_packages.ps1` → `build_zip_library.ps1` → `check.ps1 -Jobs 4`；`Windows_App` 作业编译 Release、配置出站防火墙断网并跑 `smoke_windows.ps1` |
+| `codemagic.yaml` · `ios-unsigned` | 手动（Codemagic 控制台） | `mac_mini_m2` + 固定 Flutter `3.50.3` + Xcode `16.4` + CocoaPods `default`，编译无签名 `Runner.app` 并打包 `build/ios/iphoneos/app-ios.ipa` |
+| `.github/workflows/main.yml` · `Build_IOS` | 手动 `workflow_dispatch` | `macos-26` + Flutter `stable` `arm64`（优先 Xcode 16.4），分析 `lib/tools/ios_files_backup.dart` 后构建并打包未签名 `app-ios.ipa` |
+| `.github/workflows/main.yml` · `Build_MacOS` | 手动且 `build_macos=true` | `macos-15-intel` + Flutter `stable` `x64`（优先 Xcode 16.4），构建并上传 `pica_comic.app` |
+| `.github/workflows/ios_simulator.yml` | 手动 `workflow_dispatch` | `macos-15` + Xcode 16.4，构建无签名 iOS 模拟器包（注意使用了较旧的 `actions/upload-artifact@v3` 与 runner 绝对路径） |
+| `.github/workflows/linux.yml` | 手动 `workflow_dispatch` | `ubuntu-latest` 安装 Ninja/GTK/WebKit，运行 `debian/build.py` 与 `flutter_to_arch` 产出 `.deb` 与 Arch 包 |
+| `.github/workflows/delete_old_workflows.yml` | 手动 `workflow_dispatch` | 清理旧 Actions 运行记录（默认保留 30 天、每工作流至少 6 次） |
 
-本地构建另有三处差异。
+本地 Windows 便携版构建请使用 `tool/build_windows.ps1 -Flutter <flutter.bat> -OutDir build/packages`（详见 [AGENTS.md](../AGENTS.md)）。现有 CI 仅产出未签名包或构建产物，不含自动打标签与发布 GitHub Release；应用内更新检测（`lib/network/update.dart`）通过对比 `Pacalini/PicaComic` 最新 Release 与 `lib/foundation/def.dart` 的 `appVersion` 完成。
 
-- Android 的 `android/app/build.gradle` 配置 `arm64-v8a`、`x86_64` 和通用 APK，自定义输出名带版本号。签名文件在 Gradle 配置时读取。
-- 在干净的 Windows 工作区用 Flutter 3.50.3 和 VS 2022 C++ 工具运行 `powershell -ExecutionPolicy Bypass -File tool/build_windows.ps1 -Flutter E:\PicaDevSDK\flutter\bin\flutter.bat -OutDir build\packages`，即可安装锁定依赖、编译、检查 DLL 并生成带提交号的 x64 便携 ZIP。脚本退出时恢复锁文件和生成文件，首次构建需要联网，启动测试另见 `tool/smoke_windows.ps1`。
-- `windows/build_windows.py` 临时追加字体配置，调用 `flutter build windows`，用 `tar` 打包 `build/windows/x64/runner/Release`，再填充 `windows/build.iss` 并调用 `iscc`。检查 `build/windows` 下的 ZIP、安装包及安装脚本枚举的 DLL。
-- `debian/build.py` 暂时替换 `debian/debian.yaml` 和 `debian/gui/pica-comic.desktop` 的版本，调用 `flutter build linux` 和 `$HOME/.pub-cache/bin/flutter_to_debian`。两套 Python 脚本都未用 `check=True` 强制传播子进程失败，也没有用 `finally` 保证模板恢复。核对构建日志、产物时间与工作树差异。
+### 8.2 已知风险与架构边界
 
-**发布边界**　现有工作流上传 Actions 产物，没有创建标签、发布 GitHub Release 或运行完整测试套件的步骤。`lib/network/update.dart` 的 `getLatestVersion` 查询 `Pacalini/PicaComic` 的最新 Release，`checkUpdate` 与 `lib/foundation/def.dart` 的 `appVersion` 比较。排查“构建成功但收不到更新”时核对 Release、标签和应用内版本。
+- **`history.db` 单列主键限制**：出于兼容旧版数据库考虑，`history` 表仍以 `target` 单列为主键。跨源相同 ID 时采用「保护原条目、后开条目不落盘并弹窗提示」策略，无法同时为两个不同图源的同 ID 作品各自保存进度。
+- **自定义源在线与下载行为差异**：在线阅读 `ImageManager.getCustomImage` 支持脚本覆写方法/请求体及 `onResponse` 字节校验；`lib/network/custom_download_model.dart` 的 `CustomDownloadingItem._getImage` 仅提取 URL 与请求头交给普通 `getImage`。遇到「在线正常但下载失败」的自定义源优先对照这两条路径。
+- **旧版客户端混用同步**：旧版客户端不写 `read_clock` 与 `favorite_clock`，其上传快照不含逻辑时钟且可能删除新设备备份；新版通过 `SyncState.outdated` 一次性重查与 `lostUpload` 补传机制尽量保护数据，但旧版端仍无法感知新版删除墓碑。
+- **压缩库测试隔离限制**：`zip_flutter` 原生库在 Flutter 测试主 isolate 中直接解压可能触发进程随机崩溃，所有解压测试与业务导入均须置于独立 `Isolate.run` 中执行。
+- **真机与外部依赖盲区**：未签名 iOS 包需自行签名；真机滚动与触控手感、真实 WebDAV 服务端方言（如 ETag / MOVE / Content-Length 差异）、真实图源站防爬变化与长时阅读内存表现无法完全由离线单测覆盖，发版前需真机验证。
