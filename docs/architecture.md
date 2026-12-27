@@ -140,6 +140,7 @@ init → Dart 内置源 + QuickJS 脚本 → ComicSource.sources
 本地构建另有三处差异。
 
 - Android 的 `android/app/build.gradle` 配置 `arm64-v8a`、`x86_64` 和通用 APK，自定义输出名带版本号。签名文件在 Gradle 配置时读取。
+- 在干净的 Windows 工作区用 Flutter 3.50.3 和 VS 2022 C++ 工具运行 `powershell -ExecutionPolicy Bypass -File tool/build_windows.ps1 -Flutter E:\PicaDevSDK\flutter\bin\flutter.bat -OutDir build\packages`，即可安装锁定依赖、编译、检查 DLL 并生成带提交号的 x64 便携 ZIP。脚本退出时恢复锁文件和生成文件，首次构建需要联网，启动测试另见 `tool/smoke_windows.ps1`。
 - `windows/build_windows.py` 临时追加字体配置，调用 `flutter build windows`，用 `tar` 打包 `build/windows/x64/runner/Release`，再填充 `windows/build.iss` 并调用 `iscc`。检查 `build/windows` 下的 ZIP、安装包及安装脚本枚举的 DLL。
 - `debian/build.py` 暂时替换 `debian/debian.yaml` 和 `debian/gui/pica-comic.desktop` 的版本，调用 `flutter build linux` 和 `$HOME/.pub-cache/bin/flutter_to_debian`。两套 Python 脚本都未用 `check=True` 强制传播子进程失败，也没有用 `finally` 保证模板恢复。核对构建日志、产物时间与工作树差异。
 
