@@ -2,6 +2,7 @@ import "dart:async";
 
 import "package:collection/collection.dart";
 import "package:flutter/material.dart";
+import "package:pica_comic/network/webdav.dart";
 import "package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart";
 import "package:pica_comic/base.dart";
 import "package:pica_comic/comic_source/comic_source.dart";
@@ -611,7 +612,11 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
 
 mixin class _LocalFavoritesManager {
   void deleteFolder(String folder) {
-    showConfirmDialog(App.globalContext!, "确认删除".tl, "此操作无法撤销, 是否继续?".tl, () {
+    final message = [
+      if (Webdav.enabled) "已开启同步, 其中的漫画也会从其他设备的收藏里删除".tl,
+      "此操作无法撤销, 是否继续?".tl,
+    ].join("\n");
+    showConfirmDialog(App.globalContext!, "确认删除".tl, message, () {
       App.globalBack();
       LocalFavoritesManager().deleteFolder(folder);
       final controller = StateController.find<FavoritesPageController>();

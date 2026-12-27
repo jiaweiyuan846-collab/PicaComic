@@ -104,8 +104,8 @@ class NextBook {
     return (history, history?.isFinished(chapters) ?? false);
   }
 
-  /// 有网络时从哪一章打开, 与[ComicReadingPage.openNext]相同
-  int get _startEp => max(1, _record.$1?.ep ?? 0);
+  /// 有网络时从哪一章打开
+  int get _startEp => download!.readingData.start.$1;
 
   /// 不联网就能从[_startEp]打开. 只有缺少章节时才需要查阅读记录
   bool get isLocal {

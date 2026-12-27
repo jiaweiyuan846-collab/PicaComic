@@ -6,6 +6,7 @@ import '../hd/panel.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pica_comic/foundation/pair.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 
@@ -554,9 +555,7 @@ class DownloadPage extends StatelessWidget {
 
   void showInfo(Series<DownloadedItem> series, DownloadPageLogic logic,
       BuildContext context) {
-    final view = series.merged
-        ? DownloadedSeriesInfoView(series, logic)
-        : DownloadedComicInfoView(series.items.first, logic);
+    final view = _DownloadedInfoView(series, logic);
     if (UiMode.m1(context)) {
       showModalBottomSheet(context: context, builder: (context) => view);
     } else {
@@ -985,6 +984,56 @@ class DownloadPage extends StatelessWidget {
               ],
             ));
   }
+}
+
+/// 信息面板. 漫画在阅读器中被删除后, 更新内容或关闭面板
+class _DownloadedInfoView extends StatefulWidget {
+  const _DownloadedInfoView(this.series, this.logic);
+
+  final Series<DownloadedItem> series;
+
+  final DownloadPageLogic logic;
+
+  @override
+  State<_DownloadedInfoView> createState() => _DownloadedInfoViewState();
+}
+
+class _DownloadedInfoViewState extends State<_DownloadedInfoView> {
+  late var series = widget.series;
+
+  late final _updater = Pair<Object?, void Function()>(null, _onUpdate);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.logic.stateUpdaters.add(_updater);
+  }
+
+  @override
+  void dispose() {
+    widget.logic.stateUpdaters.remove(_updater);
+    super.dispose();
+  }
+
+  void _onUpdate() {
+    if (!mounted) return;
+    final ids = {for (final comic in series.items) comic.id};
+    final current = widget.logic.baseComics
+        .where((e) => e.items.any((comic) => ids.contains(comic.id)))
+        .firstOrNull;
+    if (current == null) {
+      // 上面可能还有阅读器, 只关闭这一层
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) route.navigator?.removeRoute(route);
+    } else if (series.merged) {
+      setState(() => series = current);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => series.merged
+      ? DownloadedSeriesInfoView(series, widget.logic)
+      : DownloadedComicInfoView(series.items.first, widget.logic);
 }
 
 class DownloadedComicInfoView extends StatefulWidget {

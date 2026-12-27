@@ -10,6 +10,9 @@ enum ReadingMethod {
   twoPage,
   twoPageReversed;
 
+  static ReadingMethod get current =>
+      values[int.parse(appdata.settings[9]) - 1];
+
   bool get isTwoPage => this == ReadingMethod.twoPage
       || this == ReadingMethod.twoPageReversed;
 
