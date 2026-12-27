@@ -5,12 +5,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/download_page.dart';
+import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
@@ -518,6 +522,125 @@ void main() {
       expect(h.logic().data.title, 'Book local');
       await h.close(tester);
     });
+  });
+
+  test('only one left at its very end starts over', () {
+    (int, int) start(String id, int ep, int page, bool finished,
+        {int eps = 2, bool chapters = true, String mode = '1'}) {
+      appdata.settings[9] = mode;
+      final data = _Data(id, List.filled(eps, 5), id, '', chapters);
+      HistoryManager().addHistory(History(HistoryType(_key.hashCode),
+          DateTime.now(), id, '', '', ep, page, id, {1, ep}, 5)
+        ..finished = finished);
+      return data.start;
+    }
+
+    expect(start('end', 2, 5, true), (1, 0));
+    expect(start('unfinished', 2, 5, false), (2, 5));
+    expect(start('earlier', 1, 5, true), (1, 5));
+    expect(start('again', 2, 3, true), (2, 3));
+    expect(start('plain', 1, 5, true, chapters: false), (1, 0));
+    expect(start('spread', 1, 4, true, chapters: false, mode: '5'), (1, 0));
+    expect(start('page', 1, 4, true, chapters: false), (1, 4));
+  });
+
+  group('the panel of a download', () {
+    Future<void> openPanel(WidgetTester tester, String text) async {
+      const size = Size(500, 900);
+      await tester.binding.setSurfaceSize(size);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (context, child) => OverlayWidget(child!),
+        home: const DownloadPage(),
+      ));
+      await h.waitForAsyncIo(tester);
+      await tester.tap(find.text(text));
+      await h.waitForAsyncIo(tester);
+    }
+
+    Future<void> leave(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3));
+    }
+
+    testWidgets('closes below the next comic, which stays open',
+        (tester) async {
+      appdata.settings[9] = '1';
+      for (final id in ['first', 'second']) {
+        download(id);
+        favorite('F', id);
+      }
+      await openPanel(tester, 'Book first');
+      await tester.tap(find.text('阅读'));
+      await h.waitForAsyncIo(tester);
+      await h.flingPage(tester, '1');
+      await h.waitForAsyncIo(tester);
+      await tester.tap(find.text('删除下载'));
+      await h.settle(tester);
+      await tester.tap(find.text('确认'));
+      await h.waitForAsyncIo(tester);
+      await tester.tap(find.text('看下一本'));
+      await h.waitForAsyncIo(tester);
+      expect(h.logic().data.title, 'Book second');
+      expect(find.text('阅读', skipOffstage: false), findsNothing);
+
+      App.navigatorKey.currentState!.pop();
+      await h.waitForAsyncIo(tester);
+      expect(StateController.findOrNull<ComicReadingPageLogic>(), isNull);
+      expect(find.text('Book first'), findsNothing);
+      expect(find.text('Book second'), findsOneWidget);
+      await leave(tester);
+    });
+
+    testWidgets('of a series lists what is left', (tester) async {
+      download('s 第1卷');
+      download('s 第2卷');
+      await openPanel(tester, 'Book s');
+      expect(find.text('继续阅读'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await DownloadManager().delete(['$_key-s 第1卷']);
+        await StateController.find<DownloadPageLogic>().reload();
+      });
+      await h.settle(tester);
+      expect(find.text('继续阅读'), findsNothing);
+      expect(find.text('阅读'), findsOneWidget);
+      expect(find.text('Book s 第2卷'), findsWidgets);
+      expect(find.textContaining('第1卷'), findsNothing);
+      await leave(tester);
+    });
+  });
+
+  testWidgets('a folder shows other comics of the same number', (tester) async {
+    favorite('F', 'old');
+    final page = StateController.put(FavoritesPageController())
+      ..current = 'F'
+      ..isNetwork = false;
+    addTearDown(page.dispose);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: App.navigatorKey,
+      home: Scaffold(
+        body: ComicsPageView(
+          folder: 'F',
+          onClick: (_) => true,
+          onLongPressed: (_) {},
+          selectedComics: const [],
+        ),
+      ),
+    ));
+    expect(find.text('Book old'), findsOneWidget);
+    favorites.deleteComicWithTarget('F', 'old', FavoriteType(_key.hashCode));
+    favorite('F', 'new');
+    favorites.updateUI();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Book old'), findsNothing);
+    expect(find.text('Book new'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
   });
 
   testWidgets('searches the author after opening, and again after a failure',

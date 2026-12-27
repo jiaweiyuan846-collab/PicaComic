@@ -34,8 +34,12 @@ abstract class ReadingData {
 
   History? _history;
 
-  /// 章节数, 没有章节时为0
-  int? get chapterCount => hasEp ? eps?.length : 0;
+  /// 章节数, 没有章节时为0. 列表为空时只有一章, 例如禁漫的单话漫画
+  int? get chapterCount {
+    if (!hasEp) return 0;
+    final eps = this.eps;
+    return eps == null ? null : max(1, eps.length);
+  }
 
   bool isLastChapter(int ep) => !hasEp || ep == chapterCount;
 
@@ -45,6 +49,23 @@ abstract class ReadingData {
   History? _findHistory() {
     final history = HistoryManager().findSync(id);
     return history?..finished = history.isFinished(chapterCount);
+  }
+
+  /// 接着看时从哪里打开. 看完过而且停在末尾的从头开始
+  (int ep, int page) get start {
+    final history = this.history;
+    if (history == null) return (1, 0);
+    final ep = max(1, history.ep), page = history.page;
+    final maxPage = history.maxPage;
+    // 双页方式中保存的是最后两张中的第一张
+    final last = ReadingMethod.current.isTwoPage ? page + 1 : page;
+    if (history.finished == true &&
+        isLastChapter(ep) &&
+        maxPage != null &&
+        last >= maxPage) {
+      return (1, 0);
+    }
+    return (ep, page);
   }
 
   /// Creates the history when [historyModel] is known.

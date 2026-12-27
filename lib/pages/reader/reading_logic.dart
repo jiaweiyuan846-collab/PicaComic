@@ -830,8 +830,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     update();
   }
 
-  ReadingMethod get readingMethod =>
-      ReadingMethod.values[int.parse(appdata.settings[9]) - 1];
+  ReadingMethod get readingMethod => ReadingMethod.current;
 
   void jumpToNextPage() {
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
@@ -923,9 +922,8 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   }
 
   void jumpToNextChapter() {
-    var eps = data.eps;
     showFloatingButtonValue = 0;
-    if (!data.hasEp || order == eps?.length) {
+    if (order >= chapterCount) {
       if(readingMethod != ReadingMethod.topToBottomContinuously){
         jumpByDeviceType(galleryPageOf(length));
       } else {
