@@ -73,7 +73,7 @@ init → Dart 内置源 + QuickJS 脚本 → ComicSource.sources
 1. 默认目录为 `App.dataPath/download`，`settings[22]` 可指定路径。启动先经 `lib/tools/io_tools.dart` 的 `checkDownloadPath`，再由管理器 `_getPath` 确定目录，Android 还会创建 `.nomedia`。排查“下载消失”时先核对实际路径。
 2. 普通任务按队首逐本执行，同一章由 `_scheduleTasks` 按 `settings[79]` 限制并发。`_ImageDownloadWrapper` 消费进度流，按字节识别扩展名并写入以页下标命名的文件。`start` 按页等待结果，推进计数并保存进度。`pause` 递增 `_runtimeKey` 使旧循环失效，`stop` 还会清理目录。失败重试按 4、8、16、32 秒退避，超过次数后触发 `_onError`。
 3. 恢复依赖 `newDownload.json` 的 `downloading` 数组。`toBaseMap` 保存 `type.index`、章节链接、目录、进度和 `finishedTasks`，`downloadingItemFromMap` 按整数分派。`_getInfo` 将整轮读取放在同一异常处理内，单个坏项或缺失自定义源可能导致原文件被删除并按已读队列重写。排障先复制队列。`MainPageState._checkDownload` 会询问是否继续。
-4. 完成时 `_onFinish` 移除队首，`_addToDb` 将 ID、目录、大小、时间及模型 JSON 写入 `download.db` 的 `download` 表，再保存队列。`getDirectory` 负责 ID 到目录名的映射。普通封面为 `cover.jpg`，有章节时图片放在章节号子目录，无章节时直接放漫画目录。`_initDb` 仅在数据库缺失时尝试迁移旧 `info.json`，仅留图片无法依靠这段逻辑重建完整索引。
+4. 完成时 `_onFinish` 把队首移到 `_finishing`，`_record` 统计大小后由 `_addToDb` 将 ID、目录、大小、时间及模型 JSON 写入 `download.db` 的 `download` 表，再保存队列。入库前 `_finishing` 里的任务不在 `downloading` 中，但仍随队列保存和导出，下一项也等它入库后才开始。入库失败会放回队首并报错。`getDirectory` 负责 ID 到目录名的映射。普通封面为 `cover.jpg`，有章节时图片放在章节号子目录，无章节时直接放漫画目录。`_initDb` 仅在数据库缺失时尝试迁移旧 `info.json`，仅留图片无法依靠这段逻辑重建完整索引。
 5. `_getComicFromJson` 依次识别含连字符的自定义 ID、内置前缀、纯数字 EH 和兜底哔咔。自定义 `generateId` 可先用 `matchBriefIdReg` 取第一个捕获组，再拼 `<source>-<id>`。改 ID 格式要同步核对入队、反序列化、收藏和读图。
 
 两个特殊入口容易漏查。`lib/network/favorite_download.dart` 的 `FavoriteDownloading` 按收藏类型补详情并委托具体下载模型。`lib/network/eh_network/eh_download_model.dart` 的 `EhDownloadingItem` 仅在 `downloadType == 0` 时走普通流程，归档模式另用 `_IsolateDownloader`、`FileDownloader` 和 ZIP 解压。

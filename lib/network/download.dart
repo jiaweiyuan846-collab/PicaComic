@@ -109,6 +109,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       () =>
           path != root ||
           _changingPath ||
+          _finishing.isNotEmpty ||
           downloading.isNotEmpty ||
           isDownloading,
       (id, json) {
@@ -155,6 +156,11 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///下载队列
   var downloading = Queue<DownloadingItem>();
+
+  /// Downloads whose pages are complete, but which are not in the library yet.
+  /// They are not in [downloading] any more, but still saved and exported with
+  /// it, so that they are always in one of both.
+  var _finishing = <DownloadingItem>[];
 
   ///是否正在下载
   bool isDownloading = false;
@@ -225,7 +231,10 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///更换下载目录
   Future<String> updatePath(String newPath, {bool transform = true}) async {
-    if (_changingPath || downloading.isNotEmpty || isDownloading) {
+    if (_changingPath ||
+        _finishing.isNotEmpty ||
+        downloading.isNotEmpty ||
+        isDownloading) {
       return "请在下载任务完成后进行操作".tl;
     }
     _changingPath = true;
@@ -572,7 +581,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       for (final row in _db!.select("SELECT directory FROM download")) {
         owned.add(sanitizeFileName(row["directory"]));
       }
-      for (final item in downloading) {
+      for (final item in _finishing.followedBy(downloading)) {
         if (item.directory != null) owned.add(item.directory!);
       }
       if (recycleBin.exists) {
@@ -756,9 +765,10 @@ class DownloadManager with _DownloadDb implements Listenable {
     _saveTimer = null;
     if (path != null) clearExpectedLayouts(path);
     // 仅释放资源, 不能删除未完成的下载
-    downloading.forEach((e) => e.pause());
+    _finishing.followedBy(downloading).forEach((e) => e.pause());
     // The old queue stays as it is, it may still have to be saved.
     downloading = Queue();
+    _finishing = [];
     isDownloading = false;
     _db?.dispose();
     _db = null;
@@ -771,6 +781,19 @@ class DownloadManager with _DownloadDb implements Listenable {
     await _getPath();
     await _getInfo();
     await _initDb();
+    // The app was closed before the queue was saved without them.
+    downloading.removeWhere(_isRecorded);
+  }
+
+  /// Whether everything that [item] downloads is in the library.
+  bool _isRecorded(DownloadingItem item) {
+    if (!isExists(item.id)) return false;
+    if (!item.haveEps) return true;
+    final links = item.links;
+    if (links == null || links.isEmpty) return false;
+    final downloaded = _getComicWithDb(item.id)?.downloadedEps;
+    return downloaded != null &&
+        links.keys.every((ep) => ep == 0 || downloaded.contains(ep - 1));
   }
 
   /// Completes when nothing is written to the library any more. That can take
@@ -792,7 +815,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       if (saved.existsSync()) saved.copySync(queue.path);
       return const {};
     }
-    queue.writeAsStringSync(_encodeQueue(downloading));
+    queue.writeAsStringSync(_encodeQueue(_finishing.followedBy(downloading)));
     final folders = {
       for (final row in _db!.select("SELECT * FROM download")) ...[
         sanitizeFileName(row["directory"]),
@@ -800,7 +823,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           "${sanitizeFileName(row["directory"])}/${ep + 1}"
       ]
     };
-    for (final item in downloading) {
+    for (final item in _finishing.followedBy(downloading)) {
       // Not known before the first start, more chapters of a comic use its own.
       final folder =
           item.directory ?? (isExists(item.id) ? getDirectory(item.id) : null);
@@ -842,14 +865,16 @@ class DownloadManager with _DownloadDb implements Listenable {
     // 批量添加任务时, 尚未开始的写入会包含之后的变化
     if (_writeQueued) return _writing!;
     _writeQueued = true;
-    // [dispose] can replace both before it is written.
+    // [dispose] can replace all of them before it is written.
+    final finishing = _finishing;
     final queue = downloading;
     final file = "$path${pathSep}newDownload.json";
     return _writing = (_writing ?? Future.value()).then((_) async {
       _writeQueued = false;
       try {
         var temp = File("$file.tmp");
-        await temp.writeAsString(_encodeQueue(queue), flush: true);
+        await temp.writeAsString(_encodeQueue(finishing.followedBy(queue)),
+            flush: true);
         await temp.rename(file);
       } catch (e, s) {
         LogManager.addLog(
@@ -865,7 +890,8 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// move comic to first
   void moveToFirst(DownloadingItem item) {
-    if (_changingPath) return;
+    // It may have finished before the page was updated.
+    if (_changingPath || !downloading.contains(item)) return;
     if (downloading.first == item) {
       return;
     }
@@ -884,13 +910,15 @@ class DownloadManager with _DownloadDb implements Listenable {
     return id;
   }
 
-  ///当一个下载任务完成时, 调用此函数
-  void _onFinish() async {
-    var task = downloading.removeFirst();
+  /// Add [task] to the library. It is put back into the queue if that fails.
+  Future<void> _record(DownloadingItem task) async {
+    final finishing = _finishing;
     final dir = task.directory!;
-    await FolderWork.add(task.path, () async {
+    void remove() => finishing.removeWhere((e) => identical(e, task));
+    try {
       final item = await task.toDownloadedItem();
-      if (_db == null) return;
+      // Released meanwhile, the saved queue still has it.
+      if (!identical(finishing, _finishing)) return;
       if (task.haveEps && isExists(task.id)) {
         final current = _getComicWithDb(task.id)?.downloadedEps;
         if (current != null) {
@@ -904,12 +932,43 @@ class DownloadManager with _DownloadDb implements Listenable {
         }
       }
       _addToDb(item, dir);
-    }());
+      remove();
+    } catch (e, s) {
+      if (!identical(finishing, _finishing)) return;
+      LogManager.addLog(LogLevel.error, "Download",
+          "Failed to add a finished download to the library\n$e\n$s");
+      remove();
+      downloading.addFirst(task);
+      _onError();
+    }
+  }
+
+  /// Wait for finished downloads of [ids] that are not in the library yet.
+  Future<void> _recorded(Set<String> ids) async {
+    for (final task in _finishing.toList()) {
+      if (ids.contains(task.id)) await FolderWork.of(task.path);
+    }
+  }
+
+  /// The next download waits until the finished one is in the library, it can
+  /// be for the same comic. [_onFinish] starts it then.
+  void _startFirst() {
+    if (_finishing.isEmpty) downloading.first.start();
+  }
+
+  ///当一个下载任务完成时, 调用此函数
+  void _onFinish() async {
+    final queue = downloading;
+    final task = queue.removeFirst();
+    _finishing.add(task);
+    await FolderWork.add(task.path, _record(task));
+    // The queue of another library must not be written.
+    if (!identical(queue, downloading)) return;
     await _saveInfo(flush: true);
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
       //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停
-      if (isDownloading) downloading.first.start();
+      if (isDownloading) _startFirst();
     } else {
       //标记状态为未在下载
       isDownloading = false;
@@ -936,7 +995,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (_changingPath) return;
     _error = false;
     if (isDownloading) return;
-    downloading.first.start();
+    _startFirst();
     isDownloading = true;
   }
 
@@ -959,13 +1018,14 @@ class DownloadManager with _DownloadDb implements Listenable {
       notifications.endProgress();
     } else if (startNext) {
       isDownloading = true;
-      downloading.first.start();
+      _startFirst();
     }
     _saveInfo(flush: true);
   }
 
   /// 是否已在下载队列中
-  bool isQueued(String id) => downloading.any((e) => e.id == id);
+  bool isQueued(String id) =>
+      _finishing.followedBy(downloading).any((e) => e.id == id);
 
   /// 高清版本已覆盖原图, 重新统计大小并丢弃旧图片的缓存
   Future<void> pagesReplaced(Iterable<String> ids) async {
@@ -1089,8 +1149,9 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///删除已下载的漫画
   Future<void> delete(List<String> ids) async {
-    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final targets = ids.toSet();
+    if (_finishing.isNotEmpty) await _recorded(targets);
+    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final activePaths = <String, Set<String>>{};
     for (final item in downloading) {
       if (targets.contains(item.id) && item.directory != null) {
@@ -1160,6 +1221,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// return error message when error, or null if success.
   Future<String?> deleteEpisode(DownloadedItem comic, int ep) async {
+    if (_finishing.isNotEmpty) await _recorded({comic.id});
     if (_changingPath) return "请在下载任务完成后进行操作".tl;
     String? staged;
     String? target;
@@ -1305,6 +1367,8 @@ DownloadingItem downloadingItemFromMap(
 extension AddDownloadExt on DownloadManager {
   void _enqueue(DownloadingItem item) {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
+    // Already complete, only more chapters can be added.
+    if (!item.haveEps && _finishing.contains(item)) return;
     downloading.addLast(item);
     _startQueue();
   }
@@ -1313,7 +1377,7 @@ extension AddDownloadExt on DownloadManager {
     _saveInfo(flush: true);
     if (!isDownloading) {
       _error = false;
-      downloading.first.start();
+      _startFirst();
       isDownloading = true;
     }
   }
