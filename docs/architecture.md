@@ -119,7 +119,7 @@ init → Dart 内置源 + QuickJS 脚本 → ComicSource.sources
 | --- | --- |
 | Android | `android/app/src/main/kotlin/com/github/pacalini/pica_comic/MainActivity.kt` 处理音量事件、截图限制、代理、常亮和系统设置。对照 `lib/tools/key_down_event.dart`、`lib/tools/block_screenshot.dart`、`lib/tools/keep_screen_on.dart`、`lib/network/http_client.dart`。`lib/tools/background_service.dart` 的 Workmanager 回调用于哔咔打卡，漫画队列在应用内执行 |
 | iOS | `ios/Runner/AppDelegate.swift` 注册通知、代理、常亮和音量通道。`VolumeStreamHandler` 仅保存或清空事件接收器，未见发送音量事件的实现。`ios/Runner/Info.plist` 开启文件共享与就地打开。`lib/tools/ios_files_backup.dart` 在 Documents 下创建 `PicaComic_Backup`，使用 `pica_metadata.json` 和 `.pica_part` 临时文件，独立于 WebDAV |
-| Windows | `windows/runner/main.cpp` 创建 Win32 窗口并把参数交给 Dart。`lib/main.dart` 使用名为 `font` 的字体，打包脚本才注入 `fonts/NotoSansSC-Regular.ttf` |
+| Windows | `windows/runner/main.cpp` 创建 Win32 窗口并把参数交给 Dart。`lib/main.dart` 使用名为 `font` 的字体，打包脚本才注入 `fonts/NotoSansSC-Regular.ttf`。自动滚动时的常亮由 `lib/tools/keep_screen_on.dart` 经 `dart:ffi` 调用 `SetThreadExecutionState` |
 | macOS | `macos/Runner/MainFlutterWindow.swift` 创建 Flutter 控制器、注册插件并调用 `hiddenWindowAtLaunch`，窗口显示逻辑还需看 Dart 入口 |
 | Linux | `linux/my_application.cc` 创建 GTK 宿主、传递启动参数并注册插件。WebView 依赖与构建包见下节 |
 
