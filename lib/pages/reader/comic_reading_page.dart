@@ -257,6 +257,40 @@ class ComicReadingPage extends StatelessWidget {
     HistoryManager().saveReadHistory(history!, updateMePage);
   }
 
+  /// 编号与其它漫画源的漫画相同时不保存进度, 打开时说明原因
+  void _tellHistoryConflict() {
+    String short(String title) => title.characters.length > 20
+        ? "${title.characters.take(20)}…"
+        : title;
+    final data = readingData;
+    final series = data is SeriesReadingData;
+    final conflicts = [
+      for (final book
+          in series ? {for (final c in data.chapters) c.data} : {data})
+        if (HistoryManager().findOther(book.id, book.historyType)
+            case final other?)
+          (book, other)
+    ];
+    if (conflicts.isEmpty) return;
+    final (book, other) = conflicts.first;
+    final name = !series
+        ? "这本".tl
+        : (conflicts.length > 1 ? "《@name》等@count本" : "《@name》").tlParams({
+            "count": conflicts.length.toString(),
+            "name": short(book.title),
+          });
+    showToast(
+      message: "@book和《@title》（@source）编号相同，只能记住一本的进度，这次不记。想改记这一本，先在历史记录里删掉那本。"
+          .tlParams({
+        "book": name,
+        "source": other.type.sourceName.tl,
+        "title": short(other.title),
+      }),
+      maxLines: 10,
+      duration: const Duration(seconds: 4),
+    );
+  }
+
   bool get useDarkBackground => appdata.appSettings.useDarkBackground;
 
   @override
@@ -281,6 +315,7 @@ class ComicReadingPage extends StatelessWidget {
       BaseImageProvider.clearCache();
       BaseImageProvider.setCacheSizeLimit(100 * 1024 * 1024);
       logic.openEpsView = openEpsDrawer;
+      Future.microtask(_tellHistoryConflict);
       if (useDarkBackground) {
         Future.microtask(() =>
             StateController.findOrNull<WindowFrameController>()

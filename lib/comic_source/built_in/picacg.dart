@@ -219,7 +219,8 @@ class _PicComicTile extends ComicTile {
         if (res.error) {
           showToast(message: res.errorMessage ?? "Error");
         } else {
-          var history = await HistoryManager().find(comic.id);
+          var history = await HistoryManager()
+              .find(comic.id, HistoryType.picacg);
           if (history == null) {
             history = History(
               HistoryType.picacg,

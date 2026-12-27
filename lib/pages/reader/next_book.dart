@@ -98,7 +98,8 @@ class NextBook {
       // 收藏没有保存章节数
       _ => null,
     };
-    final history = HistoryManager().findSync(target);
+    final history = HistoryManager()
+        .findSync(target, item?.type.historyType ?? data!.historyType);
     final isRead = history != null &&
         (data?.isFinished(history) ?? history.isFinished(chapters));
     return (history, isRead);
@@ -240,7 +241,7 @@ class _FavoriteHistory with HistoryMixin {
   String get target => item.target;
 
   @override
-  HistoryType get historyType => HistoryType(item.type.key);
+  HistoryType get historyType => item.type.historyType;
 }
 
 /// 查找接着看的漫画: 先是本机已有的同系列, 同收藏夹和同作者, 再搜索作者.

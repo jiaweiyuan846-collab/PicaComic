@@ -45,6 +45,9 @@ abstract class ComicTile extends StatelessWidget {
   /// Comic ID, used to identify a comic.
   String? get comicID => null;
 
+  /// The source of [comicID] in the history.
+  HistoryType? get historyType => favoriteItem?.type.historyType;
+
   bool get showFavorite => true;
 
   void showBlockPane() {
@@ -269,7 +272,7 @@ abstract class ComicTile extends StatelessWidget {
         ? LocalFavoritesManager().isExist(comicID!)
         : false;
     var history = appdata.settings[73] == '1'
-        ? HistoryManager().findSync(comicID!)
+        ? HistoryManager().findSync(comicID!, historyType)
         : null;
     if (history?.page == 0) {
       history!.page = 1;

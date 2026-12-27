@@ -32,6 +32,9 @@ abstract class ReadingData {
   /// Used to create the reading history if there is none yet.
   HistoryMixin? historyModel;
 
+  HistoryType get historyType =>
+      historyModel?.historyType ?? favoriteType.historyType;
+
   History? _history;
 
   /// 章节数, 没有章节时为0. 列表为空时只有一章, 例如禁漫的单话漫画
@@ -47,7 +50,7 @@ abstract class ReadingData {
 
   /// 旧记录没有[History.finished], 须在阅读位置改变之前推断
   History? _findHistory() {
-    final history = HistoryManager().findSync(id);
+    final history = HistoryManager().findSync(id, historyType);
     return history?..finished = isFinished(history);
   }
 

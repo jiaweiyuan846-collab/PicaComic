@@ -601,6 +601,11 @@ class ComicPageLogic<T extends Object> extends StateController {
   bool? favoriteOnPlatform;
   String Function()? _getId;
 
+  HistoryType? get _historyType => switch (data) {
+        final HistoryMixin comic => comic.historyType,
+        _ => null,
+      };
+
   void get(Future<Res<T>> Function() loadData,
       Future<bool> Function(T) loadFavorite, String Function() getId) async {
     _getId = getId;
@@ -617,7 +622,7 @@ class ComicPageLogic<T extends Object> extends StateController {
       favorite = await loadFavorite(res.data);
     }
     loading = false;
-    history = await HistoryManager().find(getId());
+    history = await HistoryManager().find(getId(), _historyType);
     update();
   }
 
@@ -631,7 +636,7 @@ class ComicPageLogic<T extends Object> extends StateController {
   /// A sync can bring the progress of another device while the page is open.
   void reloadHistory() {
     if (loading || data == null) return;
-    updateHistory(HistoryManager().findSync(_getId!()));
+    updateHistory(HistoryManager().findSync(_getId!(), _historyType));
   }
 
   updateHistory(History? newHistory) {

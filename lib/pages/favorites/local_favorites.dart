@@ -667,7 +667,8 @@ class LocalFavoriteTile extends ComicTile {
           if (res.error) {
             showToast(message: res.errorMessage ?? "Error");
           } else {
-            var history = await HistoryManager().find(comic.target);
+            var history = await HistoryManager()
+                .find(comic.target, HistoryType.picacg);
             if (history == null) {
               history = History(
                 HistoryType.picacg,
@@ -872,6 +873,9 @@ class LocalFavoriteTile extends ComicTile {
 
   @override
   String get comicID => comic.target;
+
+  @override
+  HistoryType get historyType => comic.type.historyType;
 
   void editTags() {
     showDialog(

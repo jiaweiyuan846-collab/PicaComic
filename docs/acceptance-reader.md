@@ -16,6 +16,7 @@
 - `NB` = `test/next/next_book_page_test.dart`（第二批「看完一本后的接着看页」，20 条：全部通过）
 - `NT` = `test/acceptance/reader_next_book_test.dart`（接着看页的补充用例，29 条：全部通过）
 - `NR` = `test/acceptance/next_book_review_test.dart`（接着看页预审，26 条：全部通过）
+- `HS` = `test/acceptance/history_source_test.dart`（不同漫画源编号相同，16 条：修复前 11 条失败，修复后全部通过）
 
 ---
 
@@ -26,7 +27,7 @@
 | 入口（含代码补查入口） | 正常基线 | 图转圈 / 地址到图未到退出 | 图片加载失败 | 章节地址失败 / 断网恢复 | 极短章 / 末章 / 退出后旧请求 | 出题时状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **从详情/历史打开（首开无记录）** | `RG`: `baseline: brand-new comic records read` (1/4/5) | `RG`: `rule1: brand-new comic with held image` (1~6) | `RG`: `rule1: brand-new comic whose first image fails` (1/4/5) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | **FAIL（真问题 #1）** |
-| **从详情/历史打开（已有记录）** | `RC`: `pages, history and images agree` (5/6 含首单); `history_test.dart`（损坏行恢复） | `RC`: `when the comic is opened at another chapter` | `RG`: `rule2: reopening with existing history preserves DB` (1~6) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | PASS |
+| **从详情/历史打开（已有记录）** | `RC`: `pages, history and images agree` (5/6 含首单); `history_test.dart`（损坏行恢复）；`HS`（编号相同的另一源漫画不共用、不改动） | `RC`: `when the comic is opened at another chapter` | `RG`: `rule2: reopening with existing history preserves DB` (1~6) | `RC`: `if the reader cannot show anything` | `RC`: `nothing is loaded after the reader was closed` | PASS |
 | **滚动/翻页进下一章** | `RC`: `scrolling goes on` / `turning pages enters the next chapter` (1~3/5/6); `PR`: `audit2 paged matrix` (1~3/5/6) | `RC`: `until an image is shown after scrolling/turning` (1/4/5/6) | `RC`: `because chapter 1/2 failed are not read` | `RC`: `a failed chapter can be loaded again` / `a page waits`; `PR`: `matrix offline to online` (1~6) | `RC`: `short chapters` / `last chapter ends`; `PR`: `audit1 100 chapters` / `memory 30x15` / `edges preload` (1~6) | PASS |
 | **回到上一章** | `RC`: `scrolling back shows the end`; `PR`: `audit3 single first spread backward` (5/6) | `RG`: `returning to previous chapter keeps current DB while prev images are held` (1~6) | 同左（`FakeImage.broken` 与 `held` 走同一 `_isShown` 门控） | `RG`: `returning to previous chapter with failed URL` (1~6); `PR`: `audit3 prev failure retry anchor` | `PR`: `audit3 late next after turning back` / `scrolling away while prev loads` | PASS |
 | **章节列表里选章 (`EpsView`)** | `PR`: `audit2+timed slider drag/tap and EpsView reverse locate` | `RC`: `until the image of a chosen chapter is shown` (1/4/5) | `RC`: `while the image fails, then changed once` (1/4/5) | `RC`: `until a chosen chapter is shown` (1/4/5); `RG`: `refresh_() and re-selecting current chapter` | `RC`: `although a short chapter cannot reach the top` / `when another chapter is chosen before`; `PR`: `audit2 jump away during preload` | PASS |
@@ -143,6 +144,7 @@
 - 从已下载的信息面板打开，看的时候删掉了下载，面板随之关闭，不影响正在看的下一本。合并系列只删掉一部分时，面板只列剩下的。
 - 「看过」只用于看到过最后一页的漫画，看过之后重看也不取消。阅读器把它记在 `history` 表的 `finished` 列。旧记录没有这一列，只在能确定时推断：无章节漫画停在最后一页，或已知章节数的多话漫画位置归零且末话已读。其它情况显示「看到第几页」，例如旧记录中的单话漫画，以及只收藏、不知道有几话的漫画。
 - 上下连续方式中，末页比屏幕高时，看到它的底边才算看完。
+- 不同漫画源的编号相同时，后看的一本当作没有记录：不显示「看过」和页码，从第 1 页打开，进度不保存，原来那条一点不变。每次打开阅读器提示一次和哪一本撞号，先在历史记录里删掉那本就能改记这一本。合并系列里只有撞号的那一册不记。两边的漫画源有一边认不出来时不算撞号（`HS` 覆盖）。
 
 ### 用例清单（20 条全部通过）
 
