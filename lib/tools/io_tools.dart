@@ -21,6 +21,7 @@ import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/pages/comic_page.dart' show ComicPageLogic;
 import 'package:pica_comic/pages/reader/comic_reading_page.dart'
     show ComicReadingPageLogic;
+import 'package:pica_comic/tools/device_error.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/zip_check.dart';
@@ -1102,7 +1103,7 @@ Future<bool> importData(
       UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
       FormatException() => "文件已损坏, 当前的数据未改动".tl,
       StateError() => e.message,
-      _ => null,
+      _ => importMessage, // from reading the backup
     };
     return false;
   }
@@ -1111,7 +1112,8 @@ Future<bool> importData(
 /// Merge a backup and return its app data.
 ///
 /// The backup is unpacked and checked first. If it is damaged, a
-/// [FormatException] is thrown and nothing was changed. The version of the
+/// [FormatException] is thrown and nothing was changed. Anything else means that
+/// the backup may be fine, but this device failed. The version of the
 /// backup is only saved after everything else, so an interrupted import is
 /// repeated. Never starts an upload.
 ///
@@ -1175,18 +1177,31 @@ Future<Map<String, dynamic>> importBackup(String file,
           item.renameSync(library.path);
         }
       }
-      json = jsonDecode(File('$staging/appdata').readAsStringSync());
-      List<String>.from(json["firstUse"]);
-      version = int.parse(
-          List<String>.from(json["settings"]).elementAtOrNull(46) ?? "1");
+      final Uint8List data;
+      try {
+        data = File('$staging/appdata').readAsBytesSync();
+      } on PathNotFoundException {
+        // Everything in the backup was unpacked.
+        throw const FormatException('No app data in the backup');
+      }
+      (json, version) = readContent(() {
+        // Not by reading a string from the file, that does not tell a wrong
+        // encoding from a failed read.
+        final json = jsonDecode(utf8.decode(data)) as Map<String, dynamic>;
+        List<String>.from(json["firstUse"]);
+        List<String>.from(json["blockingKeywords"] ?? []);
+        List<String>.from(json["favoriteTags"] ?? []);
+        final settings = List<String>.from(json["settings"]);
+        return (json, int.parse(settings.elementAtOrNull(46) ?? "1"));
+      });
       final historyFile = File('$staging/history.db');
-      final (rows, favoriteImages, ticks, skipped) =
-          HistoryManager.readBackup(historyFile);
+      final (rows, favoriteImages, ticks, skippedRows) =
+          readContent(() => HistoryManager.readBackup(historyFile));
       clock = ticks;
-      favoriteClock = FavoriteClock.readBackup(historyFile);
-      unreadable = skipped;
+      favoriteClock = readContent(() => FavoriteClock.readBackup(historyFile));
+      unreadable = skippedRows;
       history = rows;
-      for (final h in json.remove("history") as List? ?? []) {
+      for (final h in readContent(() => json.remove("history") as List? ?? [])) {
         try {
           history.add(HistoryManager.toRow(History.fromMap(h)));
         } catch (_) {
@@ -1195,19 +1210,20 @@ Future<Map<String, dynamic>> importBackup(String file,
       }
       images = favoriteImages;
       final old = File('$staging/localFavorite');
-      favorites = LocalFavoritesManager.readBackup(
-          old.existsSync() ? old : File('$staging/local_favorite.db'));
+      favorites = readContent(() => LocalFavoritesManager.readBackup(
+          old.existsSync() ? old : File('$staging/local_favorite.db')));
       // Older versions merge a backup without the progress and the deletions in
       // it, so theirs do not contain all of it.
       older = clock.isEmpty && favoriteClock.isEmpty;
       if (older) json.remove("merged");
       if (cookies.existsSync() && cookies.lengthSync() > 0) {
-        CookieJarSql.check(cookies);
+        readContent(() => CookieJarSql.check(cookies));
       }
-    } on FormatException {
-      rethrow;
     } catch (e) {
-      throw FormatException('Damaged backup: $e');
+      if (isDeviceError(e)) {
+        importMessage = "本机读写文件失败, 请检查剩余空间和权限后重试".tl;
+      }
+      rethrow;
     }
 
     if (again && older) return json;

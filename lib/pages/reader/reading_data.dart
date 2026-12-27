@@ -48,8 +48,16 @@ abstract class ReadingData {
   /// 旧记录没有[History.finished], 须在阅读位置改变之前推断
   History? _findHistory() {
     final history = HistoryManager().findSync(id);
-    return history?..finished = history.isFinished(chapterCount);
+    return history?..finished = isFinished(history);
   }
+
+  /// [History.isFinished], unless that is only inferred from the position and
+  /// the downloaded version goes on after it.
+  bool isFinished(History history) =>
+      history.isFinished(chapterCount) &&
+      (history.finished != null ||
+          history.ep == 0 ||
+          !_hasLocalPagesAfter(history.ep, history.maxPage ?? 0));
 
   /// 接着看时从哪里打开. 看完过而且停在末尾的从头开始
   (int ep, int page) get start {
@@ -62,7 +70,8 @@ abstract class ReadingData {
     if (history.finished == true &&
         isLastChapter(ep) &&
         maxPage != null &&
-        last >= maxPage) {
+        last >= maxPage &&
+        !_hasLocalPagesAfter(ep, maxPage)) {
       return (1, 0);
     }
     return (ep, page);
@@ -117,6 +126,25 @@ abstract class ReadingData {
     } else {
       _localEps.remove(ep);
       return await loadEpNetwork(ep);
+    }
+  }
+
+  /// Whether [seen] is really the end of its chapter. A list of pages that was
+  /// loaded online can be shorter than a version downloaded since then, the
+  /// pages after it were never shown.
+  bool isChapterEnd(SeenPosition seen) {
+    if (!seen.isLast) return false;
+    final (data, ep) = resolve(seen.order);
+    return !data._hasLocalPagesAfter(ep, seen.length);
+  }
+
+  bool _hasLocalPagesAfter(int ep, int length) {
+    try {
+      return downloaded &&
+          DownloadManager()
+              .hasPagesAfter(downloadId, hasEp ? ep : 0, length);
+    } catch (_) {
+      return false; // The library is not available.
     }
   }
 

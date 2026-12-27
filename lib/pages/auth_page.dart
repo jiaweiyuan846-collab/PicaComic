@@ -1,6 +1,7 @@
 import 'package:flutter/scheduler.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:pica_comic/pages/main_page.dart';
@@ -13,11 +14,44 @@ class AuthPage extends StatefulWidget {
 
   static bool initial = true;
 
+  /// Lock the app above everything that is open. Tasks that finish meanwhile
+  /// may close their own pages, but not this one, even if it was not built yet
+  /// because the app is in the background.
+  static void show() {
+    initial = false;
+    lock = true;
+    Navigator.of(App.globalContext!).push(AppPageRoute<dynamic>(
+        builder: (context) => const AuthPage(), pinned: true));
+  }
+
   @override
   State<AuthPage> createState() => _AuthPageState();
 }
 
 class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
+  ModalRoute<dynamic>? _route;
+
+  bool _unlocked = false;
+
+  void _setPinned(bool value) {
+    if (_route case final AppPageRoute route) route.pinned = value;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    _setPinned(!_unlocked);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // All pages were replaced, the app may be locked again.
+    if (!_unlocked) AuthPage.lock = false;
+    super.dispose();
+  }
+
   @override
   void initState() {
     AuthPage.lock = true;
@@ -79,12 +113,16 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
     var res =
         await LocalAuthentication().authenticate(localizedReason: "需要身份验证".tl);
     inProgress = false;
-    if (res) {
+    if (res && mounted) {
+      _unlocked = true;
       AuthPage.lock = false;
+      _setPinned(false);
       if (AuthPage.initial) {
         App.offAll(() => const MainPage());
-      } else {
+      } else if (_route!.isCurrent) {
         App.globalBack();
+      } else {
+        _route!.navigator?.removeRoute(_route!);
       }
     }
   }

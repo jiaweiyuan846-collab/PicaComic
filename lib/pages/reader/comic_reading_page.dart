@@ -203,11 +203,9 @@ class ComicReadingPage extends StatelessWidget {
     history.page = seen.page;
     history.maxPage = seen.length;
     history.readEpisode.add(ep);
-    final isVolumeLastEp = data.isLastChapter(ep);
-    if (seen.isLast && isVolumeLastEp) history.finished = true;
-    if (seen.order == readingData.eps!.length &&
-        seen.isLast &&
-        isVolumeLastEp) {
+    final isEnd = data.isLastChapter(ep) && readingData.isChapterEnd(seen);
+    if (isEnd) history.finished = true;
+    if (isEnd && seen.order == readingData.eps!.length) {
       history.ep = 0;
       history.page = 0;
     }
@@ -229,12 +227,14 @@ class ComicReadingPage extends StatelessWidget {
       return;
     }
     if (history == null) return;
+    final isEnd = readingData.isLastChapter(seen.order) &&
+        readingData.isChapterEnd(seen);
     if (readingData.hasEp) {
       if (seen.order == 1 && seen.page == 1) {
         history?.ep = 0;
         history?.page = 0;
       } else {
-        if (seen.isLast && readingData.isLastChapter(seen.order)) {
+        if (isEnd) {
           history?.ep = 0;
           history?.page = 0;
         } else {
@@ -253,9 +253,7 @@ class ComicReadingPage extends StatelessWidget {
     }
     history!.maxPage = seen.length;
     history!.readEpisode.add(seen.order);
-    if (seen.isLast && readingData.isLastChapter(seen.order)) {
-      history!.finished = true;
-    }
+    if (isEnd) history!.finished = true;
     HistoryManager().saveReadHistory(history!, updateMePage);
   }
 

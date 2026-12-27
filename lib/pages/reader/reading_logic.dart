@@ -370,9 +370,13 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
       history.ep = ep;
       history.page = pageOf(target);
       history.maxPage = chapters[target]!.urls.length;
-      if (target < order &&
-          history.page == history.maxPage &&
-          book.isLastChapter(ep)) {
+      final end = (
+        order: target,
+        page: history.page,
+        length: history.maxPage!,
+        isLast: target < order && history.page == history.maxPage
+      );
+      if (book.isLastChapter(ep) && data.isChapterEnd(end)) {
         history.finished = true;
       }
       // 继续阅读时从最后保存的漫画开始, 因此须早于当前漫画
@@ -389,7 +393,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
 
   /// 最后一章的最后一页是否显示过
   bool get hasSeenEnd =>
-      seen != null && seen!.order >= chapterCount && seen!.isLast;
+      seen != null && seen!.order >= chapterCount && data.isChapterEnd(seen!);
 
   /// 最后的过渡页是否为接着看页, 仅用于分页阅读方式
   bool get _endsWithNextBook => showNextBookPage && order >= chapterCount;

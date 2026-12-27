@@ -30,6 +30,7 @@ import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/pages/download_page.dart';
+import 'package:pica_comic/tools/device_error.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
@@ -351,6 +352,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         rows = manager._db!.select("SELECT * FROM download").toList();
       } catch (e) {
         Log.error("IO", "The library of a backup is not usable\n$e");
+        if (isDeviceError(e)) rethrow;
         throw UnusableLibrary("备份的下载索引无法打开".tl);
       }
       if (!hadIndex) {
@@ -1208,6 +1210,19 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// 获取漫画的长度, 适用于无章节的漫画
   Future<int> getComicLength(String id) async {
     return pageFiles(Directory("$path/${getDirectory(id)}")).length;
+  }
+
+  /// Whether the downloaded chapter [ep] has more than [length] pages. It is 0
+  /// for a comic without chapters.
+  bool hasPagesAfter(String id, int ep, int length) {
+    final comic = _getComicWithDb(id);
+    if (comic == null || ep != 0 && !comic.downloadedEps.contains(ep - 1)) {
+      return false;
+    }
+    final folder = "$path/${getDirectory(id)}";
+    return pageFiles(Directory(ep == 0 ? folder : "$folder/$ep"))
+        .entries
+        .any((page) => page.key >= length && page.value.lengthSync() > 0);
   }
 
   ///获取图片, 对于无章节的漫画, ep参数为0

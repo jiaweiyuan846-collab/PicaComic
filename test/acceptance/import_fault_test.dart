@@ -1,0 +1,202 @@
+// A backup that this device could not read is not a damaged backup.
+@Timeout(Duration(minutes: 3))
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/js_engine.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/tools/device_error.dart';
+import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/zip_check.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'sync_harness.dart';
+
+/// The first read of the unpacked app data fails.
+final class _FailOnce extends IOOverrides {
+  bool failed = false;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (failed || !path.contains('import_staging') || !path.endsWith('/appdata')) {
+      return file;
+    }
+    return _BrokenFile(file, () => failed = true);
+  }
+}
+
+class _BrokenFile implements File {
+  final File file;
+  final void Function() onRead;
+
+  _BrokenFile(this.file, this.onRead);
+
+  Never _fail() {
+    onRead();
+    throw FileSystemException('The disk did not answer', path);
+  }
+
+  @override
+  String get path => file.path;
+
+  @override
+  bool existsSync() => file.existsSync();
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) => _fail();
+
+  @override
+  Uint8List readAsBytesSync() => _fail();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  late Directory root;
+  late ExtendedFakeWebdav server;
+  late Uint8List older, newer;
+
+  setUpAll(() async {
+    root = await initTestApp();
+    HttpOverrides.global = null;
+    SingleInstanceCookieJar('${root.path}/cookies.db');
+    Directory('${root.path}/comic_source').createSync(recursive: true);
+    appdata.settings[82] = '000000000000';
+    try {
+      await JsEngine().init();
+    } catch (_) {}
+    await HistoryManager().init();
+    await LocalFavoritesManager().init();
+    Future<Uint8List> backup(String version, String mode) async {
+      appdata.settings[9] = mode;
+      appdata.settings[46] = version;
+      final path =
+          await exportDataToFile(false, '${root.path}/$version.picadata');
+      return File(path).readAsBytesSync();
+    }
+
+    older = await backup('100', '1');
+    newer = await backup('200', '2');
+  });
+
+  setUp(() async {
+    server = ExtendedFakeWebdav();
+    await server.start();
+    resetSync();
+    appdata.settings[45] = server.config;
+    appdata.settings[46] = '300';
+    appdata.settings[9] = '3';
+    await appdata.updateSettings(false);
+    server.files
+      ..['/100.picadata'] = older
+      ..['/200.picadata'] = newer;
+  });
+
+  tearDown(() async {
+    appdata.settings[45] = '';
+    await Webdav.idle;
+    await server.stop();
+    resetSync();
+  });
+
+  List saved() =>
+      jsonDecode(File('${root.path}/settings').readAsStringSync()) as List;
+
+  group('restoring from the cloud', skip: zipMissing, () {
+    test('one failed read does not bring back an older backup', () async {
+      final fault = _FailOnce();
+      final ok = await IOOverrides.runWithIOOverrides(
+          () => Webdav.downloadData(server.config), fault);
+      expect(fault.failed, isTrue);
+      expect(ok, isFalse);
+      expect(Webdav.problem, isNot(contains('损坏')));
+      expect((appdata.settings[46], appdata.settings[9]), ('300', '3'));
+      expect((saved()[46], saved()[9]), ('300', '3'));
+      expect(server.requests, isNot(contains('GET /100.picadata')));
+
+      // The backup was fine.
+      expect(await Webdav.downloadData(server.config), isTrue);
+      expect(appdata.settings[46], '200');
+    });
+
+    final damages = <String, Future<Uint8List> Function()>{
+      'without app data': () => repackZip(root, newer,
+          (folder) => File('${folder.path}/appdata').deleteSync()),
+      for (final MapEntry(key: name, value: data) in <String, List<int>>{
+        'whose app data is not UTF-8': [0x7b, 0xff, 0xfe, 0x7d],
+        'whose app data is not JSON': utf8.encode('{"settings": ['),
+        'whose app data has other types': utf8.encode(
+            '{"settings": ["1"], "firstUse": [], "favoriteTags": 1}'),
+      }.entries)
+        name: () => repackZip(root, newer,
+            (folder) => File('${folder.path}/appdata').writeAsBytesSync(data)),
+      for (final name in ['history.db', 'local_favorite.db', 'cookies.db'])
+        'whose $name is no database': () => repackZip(
+            root,
+            newer,
+            (folder) => File('${folder.path}/$name')
+                .writeAsBytesSync(List.filled(5000, 7))),
+      'without the history table': () => repackZip(
+          root,
+          newer,
+          (folder) => File('${folder.path}/history.db')
+              .writeAsBytesSync(otherDatabaseBytes(root))),
+      'with changed content': () async =>
+          corruptZipEntryPayload(newer, 'history.db'),
+      'that was cut off': () async =>
+          Uint8List.sublistView(newer, 0, newer.length ~/ 2),
+    };
+    for (final MapEntry(key: name, value: damage) in damages.entries) {
+      test('a backup $name is replaced by the previous one', () async {
+        server.files['/200.picadata'] = await damage();
+        expect(await Webdav.downloadData(server.config), isTrue);
+        expect((appdata.settings[46], appdata.settings[9]), ('100', '1'));
+        expect(Webdav.problem, contains('较早的一份'));
+      });
+    }
+
+    test('a file is not called damaged when this device failed', () async {
+      FileSelectorPlatform.instance = TestFilePicker(
+          (File('${root.path}/manual.picadata')..writeAsBytesSync(newer)).path);
+      final fault = _FailOnce();
+      expect(await IOOverrides.runWithIOOverrides(importData, fault), isFalse);
+      expect(fault.failed, isTrue);
+      expect(importMessage, contains('本机读写文件失败'));
+      expect(appdata.settings[46], '300');
+    }, skip: !(Platform.isWindows || Platform.isLinux || Platform.isMacOS));
+  });
+
+  test('a zip that can not be saved here is not damaged', () {
+    final zip = File('${root.path}/fine.zip')..writeAsBytesSync(newer);
+    final target = root.createTempSync('blocked-');
+    // The file can not be created.
+    Directory('${target.path}/appdata').createSync();
+    expect(() => extractZip(zip.path, target.path),
+        throwsA(isA<FileSystemException>()));
+    zip.writeAsBytesSync(corruptZipEntryPayload(newer, 'history.db'));
+    expect(() => extractZip(zip.path, target.path), throwsFormatException);
+  }, skip: zipMissing);
+
+  test('errors of SQLite are told apart', () {
+    void read(int code) => readContent(() => throw SqliteException(code, ''));
+    // Extended codes too: IOERR_READ, BUSY_SNAPSHOT.
+    for (final code in [5, 6, 7, 8, 10, 13, 14, 266, 517]) {
+      expect(() => read(code), throwsA(isA<SqliteException>()));
+    }
+    for (final code in [1, 11, 26, 267]) {
+      expect(() => read(code), throwsFormatException);
+    }
+  });
+}

@@ -89,19 +89,19 @@ class NextBook {
         : item.type == FavoriteType.hitomi
             ? id.replaceFirst("hitomi", "")
             : item.target;
-    final chapters = data != null
-        ? data.chapterCount
-        : switch (item!.type.comicType) {
-            ComicType.ehentai ||
-            ComicType.hitomi ||
-            ComicType.htManga ||
-            ComicType.nhentai =>
-              0,
-            // 收藏没有保存章节数
-            _ => null,
-          };
+    final chapters = switch (item?.type.comicType) {
+      ComicType.ehentai ||
+      ComicType.hitomi ||
+      ComicType.htManga ||
+      ComicType.nhentai =>
+        0,
+      // 收藏没有保存章节数
+      _ => null,
+    };
     final history = HistoryManager().findSync(target);
-    return (history, history?.isFinished(chapters) ?? false);
+    final isRead = history != null &&
+        (data?.isFinished(history) ?? history.isFinished(chapters));
+    return (history, isRead);
   }
 
   /// 有网络时从哪一章打开
