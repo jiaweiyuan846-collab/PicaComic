@@ -404,7 +404,8 @@ class LocalFavoritesManager {
   /// Throws if it is not usable.
   static List<FavoriteItemWithFolderInfo> readBackup(File file) {
     if (file.uri.pathSegments.last == "localFavorite") {
-      final json = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      final json =
+          jsonDecode(utf8.decode(file.readAsBytesSync())) as Map<String, dynamic>;
       return [
         for (final folder in json.keys)
           for (final comic in json[folder])

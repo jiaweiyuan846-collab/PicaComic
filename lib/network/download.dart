@@ -30,6 +30,7 @@ import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/download.dart';
 import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/pages/download_page.dart';
+import 'package:pica_comic/tools/device_error.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
@@ -351,6 +352,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         rows = manager._db!.select("SELECT * FROM download").toList();
       } catch (e) {
         Log.error("IO", "The library of a backup is not usable\n$e");
+        if (isDeviceError(e)) rethrow;
         throw UnusableLibrary("备份的下载索引无法打开".tl);
       }
       if (!hadIndex) {

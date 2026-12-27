@@ -4,10 +4,15 @@ import 'dart:typed_data';
 
 import 'package:zip_flutter/zip_flutter.dart';
 
+typedef _Entry = ({int size, int crc, int packed, int method, int offset});
+
 /// Size and CRC-32 of every file in a zip, read from its directory.
 ///
 /// Throws a [FormatException] when the zip is not complete.
-List<(int, int)> zipEntries(String path) {
+List<(int, int)> zipEntries(String path) =>
+    [for (final entry in _readDirectory(path)) (entry.size, entry.crc)];
+
+List<_Entry> _readDirectory(String path) {
   final file = File(path).openSync();
   try {
     final length = file.lengthSync();
@@ -47,7 +52,7 @@ List<(int, int)> zipEntries(String path) {
     }
 
     final directory = read(offset, size);
-    final entries = <(int, int)>[];
+    final entries = <_Entry>[];
     int at = 0;
     for (int i = 0; i < count; i++) {
       if (at + 46 > size || u32(directory, at) != 0x02014b50) {
@@ -56,15 +61,30 @@ List<(int, int)> zipEntries(String path) {
       final name = u16(directory, at + 28);
       final extra = u16(directory, at + 30);
       var bytes = u32(directory, at + 24);
-      if (bytes == 0xffffffff) {
-        for (int e = at + 46 + name; e + 12 <= at + 46 + name + extra;) {
-          if (u16(directory, e) == 1) bytes = u64(directory, e + 4);
-          e += 4 + u16(directory, e + 2);
+      var packed = u32(directory, at + 20);
+      var start = u32(directory, at + 42);
+      for (int e = at + 46 + name; e + 12 <= at + 46 + name + extra;) {
+        if (u16(directory, e) == 1) {
+          // Only has the values that do not fit above.
+          var value = e + 4;
+          int next() => u64(directory, (value += 8) - 8);
+          if (bytes == 0xffffffff) bytes = next();
+          if (packed == 0xffffffff) packed = next();
+          if (start == 0xffffffff) start = next();
         }
+        e += 4 + u16(directory, e + 2);
       }
       final isDirectory =
           name > 0 && directory.getUint8(at + 46 + name - 1) == 0x2f;
-      if (!isDirectory) entries.add((bytes, u32(directory, at + 16)));
+      if (!isDirectory) {
+        entries.add((
+          size: bytes,
+          crc: u32(directory, at + 16),
+          packed: packed,
+          method: u16(directory, at + 10),
+          offset: start,
+        ));
+      }
       at += 46 + name + extra + u16(directory, at + 32);
     }
     return entries;
@@ -75,9 +95,68 @@ List<(int, int)> zipEntries(String path) {
   }
 }
 
+/// Unpack every file of a zip in memory. Throws a [FormatException] if one can
+/// not be unpacked, or is not what the directory of the zip says.
+void _checkContent(String path) {
+  final entries = _readDirectory(path);
+  final file = File(path).openSync();
+  try {
+    for (final entry in entries) {
+      if (entry.offset < 0) throw const FormatException('Damaged zip');
+      file.setPositionSync(entry.offset);
+      final header = ByteData.sublistView(file.readSync(30));
+      if (header.lengthInBytes < 30 ||
+          header.getUint32(0, Endian.little) != 0x04034b50) {
+        throw const FormatException('Damaged zip');
+      }
+      file.setPositionSync(entry.offset +
+          30 +
+          header.getUint16(26, Endian.little) +
+          header.getUint16(28, Endian.little));
+      final content = _Content();
+      final Sink<List<int>> input = switch (entry.method) {
+        0 => content,
+        8 => ZLibDecoder(raw: true).startChunkedConversion(content),
+        _ => throw const FormatException('Damaged zip'),
+      };
+      for (int left = entry.packed; left > 0;) {
+        final data = file.readSync(min(left, 1 << 18));
+        if (data.isEmpty) throw const FormatException('Incomplete zip');
+        left -= data.length;
+        input.add(data);
+      }
+      input.close();
+      if (content.size != entry.size || content.crc != entry.crc) {
+        throw const FormatException('Damaged zip');
+      }
+    }
+  } finally {
+    file.closeSync();
+  }
+}
+
+class _Content implements Sink<List<int>> {
+  int size = 0;
+  int _crc = 0xffffffff;
+
+  int get crc => _crc ^ 0xffffffff;
+
+  @override
+  void add(List<int> data) {
+    size += data.length;
+    _crc = _updateCrc(_crc, data, data.length);
+  }
+
+  @override
+  void close() {}
+}
+
 /// Extract a zip and check every file of it. zip_flutter ignores all errors
 /// while extracting, so compare what arrived with the directory of the zip.
 /// This does not depend on how the names were encoded.
+///
+/// Throws a [FormatException] if the zip is damaged, and a
+/// [FileSystemException] if it is fine but could not be saved here.
 ///
 /// Only call this in an isolate that exits right after it. zip_flutter frees
 /// some memory twice, the second time in a later event of the isolate.
@@ -88,7 +167,12 @@ void extractZip(String zip, String destination) {
   }
   final sizes = {for (final (size, _) in missing.keys) size};
   Directory(destination).createSync(recursive: true);
-  ZipFile.openAndExtract(zip, destination);
+  try {
+    ZipFile.openAndExtract(zip, destination);
+  } on ZipException catch (e) {
+    _checkContent(zip);
+    throw FileSystemException('Could not unpack: $e', destination);
+  }
   for (final file
       in Directory(destination).listSync(recursive: true, followLinks: false)) {
     if (file is! File) continue;
@@ -100,7 +184,10 @@ void extractZip(String zip, String destination) {
       left == 1 ? missing.remove(entry) : missing[entry] = left - 1;
     }
   }
-  if (missing.isNotEmpty) throw const FormatException('Damaged zip');
+  if (missing.isNotEmpty) {
+    _checkContent(zip);
+    throw FileSystemException('Could not save every file', destination);
+  }
 }
 
 final _table = Uint32List.fromList([
@@ -109,15 +196,20 @@ final _table = Uint32List.fromList([
         .fold(i, (c, _) => c.isOdd ? 0xedb88320 ^ (c >> 1) : c >> 1)
 ]);
 
+int _updateCrc(int crc, List<int> data, int length) {
+  for (int i = 0; i < length; i++) {
+    crc = _table[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
+  }
+  return crc;
+}
+
 int _crc32(File file) {
   final input = file.openSync();
   final buffer = Uint8List(1 << 18);
   int crc = 0xffffffff;
   try {
     for (int n; (n = input.readIntoSync(buffer)) > 0;) {
-      for (int i = 0; i < n; i++) {
-        crc = _table[(crc ^ buffer[i]) & 0xff] ^ (crc >> 8);
-      }
+      crc = _updateCrc(crc, buffer, n);
     }
   } finally {
     input.closeSync();
