@@ -560,6 +560,139 @@ void main() {
     }
   });
 
+  test('unwritable queue while finishing does not record and keeps pages safe on cancel',
+      () async {
+    // Chapterless comic: blocked queue never records into DB.
+    final comic = addComic();
+    await settle();
+    final queue = File('${manager.path}/newDownload.json');
+    final tempBlock = Directory('${manager.path}/newDownload.json.tmp');
+    tempBlock.createSync();
+    comic.onFinish!();
+    await settle();
+    expect(manager.isExists('Ht201'), isFalse);
+    expect(manager.error, isTrue);
+    expect(manager.isDownloading, isFalse);
+    expect(manager.downloading, [same(comic)]);
+    expect(queue.readAsStringSync().contains('"finishingAt"'), isFalse);
+
+    manager.dispose();
+    await settle();
+    tempBlock.deleteSync();
+    await manager.init();
+    expect(manager.isExists('Ht201'), isFalse);
+    expect(manager.isQueued('Ht201'), isTrue);
+    manager.cancel('Ht201');
+    await settle();
+
+    // Multi-chapter comic: Ep 1 already recorded, Ep 2 finishing fails to save
+    // queue; restarting and canceling Ep 2 must keep Ep 1 and its pages intact.
+    addChapter(1).onFinish!();
+    await settle();
+    expect(await chapters(), [0]);
+    final ep1Page = File('${manager.path}/Series/1/0.png');
+    expect(ep1Page.existsSync(), isTrue);
+
+    final ep2 = addChapter(2);
+    await settle();
+    tempBlock.createSync();
+    ep2.onFinish!();
+    await settle();
+    expect(await chapters(), [0]);
+    expect(manager.error, isTrue);
+    expect(manager.downloading, [same(ep2)]);
+
+    manager.dispose();
+    await settle();
+    tempBlock.deleteSync();
+    await manager.init();
+    expect(await chapters(), [0]);
+    expect(manager.isQueued('series'), isTrue);
+
+    manager.cancel('series');
+    await settle();
+    expect(manager.isExists('series'), isTrue);
+    expect(await chapters(), [0]);
+    expect(ep1Page.existsSync(), isTrue);
+  });
+
+  test('unwritable queue on first chapter never creates a phantom duplicate after restart',
+      () async {
+    final task = addChapter(1);
+    await settle();
+    final tempBlock = Directory('${manager.path}/newDownload.json.tmp')
+      ..createSync();
+    task.onFinish!();
+    await settle();
+    expect(manager.isExists('series'), isFalse);
+    expect(manager.error, isTrue);
+    expect(manager.downloading, [same(task)]);
+
+    manager.dispose();
+    await settle();
+    tempBlock.deleteSync();
+    await manager.init();
+    final indexed = manager.isExists('series');
+    final queued = manager.isQueued('series');
+    expect(indexed, isFalse);
+    expect(queued, isTrue);
+    final firstPage = File('${manager.path}/Series/1/0.png');
+    expect(firstPage.existsSync(), isTrue);
+    manager.cancel('series');
+    await settle();
+    expect(manager.isExists('series'), isFalse);
+  });
+
+  test('transient unwritable queue retries and records on second attempt',
+      () async {
+    final task = addComic();
+    await settle();
+    final tempBlock = Directory('${manager.path}/newDownload.json.tmp')
+      ..createSync();
+    task.onFinish!();
+    // Unblock after the first failed write, before the 200ms retry.
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    tempBlock.deleteSync();
+    await settle();
+    expect(manager.isExists('Ht201'), isTrue);
+    expect(manager.error, isFalse);
+    expect(manager.downloading, isEmpty);
+    expect(savedIds(), isEmpty);
+  });
+
+  test('locked database during finishing keeps task retryable without uncaught errors',
+      () async {
+    final task = addComic();
+    await settle();
+    final db = sqlite3.open('${manager.path}/download.db');
+    final faults = <Object>[];
+    try {
+      db.execute('BEGIN EXCLUSIVE');
+      runZonedGuarded<void>(() {
+        task.onFinish!();
+      }, (e, _) {
+        faults.add(e);
+      });
+      await settle();
+      expect(manager.downloading, [same(task)]);
+      expect(manager.error, isTrue);
+      expect(manager.isDownloading, isFalse);
+      expect(task.finishingAt, isNull);
+      expect(faults, isEmpty);
+    } finally {
+      db.execute('ROLLBACK');
+      db.dispose();
+    }
+    expect(manager.isExists('Ht201'), isFalse);
+
+    await resume();
+    await settle();
+    expect(manager.isExists('Ht201'), isTrue);
+    expect(manager.error, isFalse);
+    expect(manager.downloading, isEmpty);
+    expect(savedIds(), isEmpty);
+  });
+
   // 1x1 valid GIF without trailing 0x3b trailer: isWholeImage returns null,
   // canDecode returns true.
   final gifNoTrailer = base64Decode(
