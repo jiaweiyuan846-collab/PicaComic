@@ -473,6 +473,60 @@ void main() {
     });
 
     testWidgets(
+        '4 pages online and 6 downloaded since: neither device goes back to the start or shows 看过',
+        (tester) async {
+      registerSource();
+      await runOnB(tester, () async {
+        appdata.settings[9] = '4';
+        appdata.settings[92] = '1';
+        addFav('Shelf', 'b2_longer', title: 'Book Longer');
+        addFav('Shelf', 'b2_other', title: 'Book Other');
+      });
+      await runOnA(tester, () async {
+        appdata.settings[9] = '1';
+        appdata.settings[92] = '1';
+        await appdata.writeData(false);
+        addFav('Shelf', 'b2_longer', title: 'Book Longer');
+        addFav('Shelf', 'b2_other', title: 'Book Other');
+      });
+
+      makeComic('b2_longer', [4], chapters: false, title: 'Book Longer');
+      final comic = _DownloadedLaterData('b2_longer', [4],
+          chapters: false, comicTitle: 'Book Longer');
+      await h.open(tester, comic);
+      expect(h.logic().length, 4);
+      downloadComic('b2_longer', pages: 6, title: 'Book Longer');
+      h.logic().jumpToPage(4);
+      await h.settle(tester);
+      expect(h.logic().seen, (order: 1, page: 4, length: 4, isLast: true));
+      expect(h.logic().hasSeenEnd, isFalse);
+      await h.close(tester);
+
+      await runOnA(tester, upload);
+      await runOnB(tester, download);
+      registerSource();
+      for (final slot in [cluster.deviceA, cluster.deviceB]) {
+        final row = slot.readHistoryRow('b2_longer')!;
+        expect((row['ep'], row['page'], row['finished']), (1, 4, 0),
+            reason: slot.name);
+      }
+
+      // The list on the other device.
+      final other = makeComic('b2_other', [1], title: 'Book Other');
+      await h.open(tester, other);
+      await h.scroll(tester, 400);
+      await h.settle(tester);
+      h.logic().jumpToNextPage();
+      await pumpRun(tester, 600, step: 50);
+      await h.waitForAsyncIo(tester);
+      expect(h.logic().isAtNextBook, isTrue);
+      expect(find.text('Book Longer'), findsOneWidget);
+      expect(find.textContaining('看到第4页'), findsWidgets);
+      expect(find.textContaining('看过'), findsNothing);
+      await h.close(tester);
+    });
+
+    testWidgets(
         'broken or held last page stops auto-scroll and neither device marks finished',
         (tester) async {
       registerSource();
@@ -1712,6 +1766,14 @@ class _TogetherReadingData extends FakeReadingData {
 
   @override
   FavoriteType get favoriteType => FavoriteType(_kSourceKey.hashCode);
+}
+
+class _DownloadedLaterData extends _TogetherReadingData {
+  _DownloadedLaterData(super.id, super.lengths,
+      {super.chapters, super.comicTitle});
+
+  @override
+  bool get downloaded => DownloadManager().isExists(downloadId);
 }
 
 class _TogetherHistoryModel with HistoryMixin {

@@ -699,7 +699,22 @@ void main() {
         final saved = h.readDb(id)!;
         expect((saved.ep, saved.page), expected);
         // Pages that were never shown are not read.
-        expect(saved.finished, expected == (0, 0));
+        expect(HistoryManager().findSync(id)!.finished, expected == (0, 0));
+      });
+    }
+
+    for (final (local, finished) in [(6, false), (4, true)]) {
+      testWidgets(
+          'an old record at 4 / 4 with $local pages downloaded is '
+          '${finished ? '' : 'not '}finished', (tester) async {
+        final id = 'rev_f4_old_$local';
+        final data = _ReviewReadingData(id, [3, 4])
+          ..historyModel = FakeHistoryModel(id);
+        _writeDownloadedComic(id, lengths: [3, local], downloadedEps: [1]);
+        _addHistory(data, ep: 2, page: 4, read: {1, 2}, maxPage: 4);
+        expect(HistoryManager().findSync(id)!.finished, isNull);
+        expect(data.history!.finished, finished);
+        expect(data.start, finished ? (1, 0) : (2, 4));
       });
     }
 
