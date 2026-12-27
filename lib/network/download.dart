@@ -840,7 +840,9 @@ class DownloadManager with _DownloadDb implements Listenable {
   Timer? _saveTimer;
 
   /// Null if nothing is being written.
-  Future<void>? _writing;
+  Future<bool>? _writing;
+
+  List<DownloadingItem>? _writeFinishing;
 
   bool _writeQueued = false;
 
@@ -848,42 +850,54 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///
   /// 编码整个队列(包含所有图片链接)的开销很大, 因此进度更新最多每秒写入一次.
   /// 队列本身发生变化时应当使用[flush]立即写入. 丢失一秒内的进度只会重新下载几张图片.
-  Future<void> _saveInfo({bool flush = false}) async {
+  /// [flush]为true时返回此次是否成功写入磁盘.
+  Future<bool> _saveInfo({bool flush = false}) async {
     notifyListeners();
     if (!flush) {
       _saveTimer ??= Timer(const Duration(seconds: 1), () {
         _saveTimer = null;
         _writeInfo();
       });
-      return;
+      return false;
     }
     _saveTimer?.cancel();
     _saveTimer = null;
-    await _writeInfo();
+    return _writeInfo();
   }
 
   /// 依次写入, 并且先写入临时文件, 避免中断后留下损坏的队列
-  Future<void> _writeInfo() {
-    // 批量添加任务时, 尚未开始的写入会包含之后的变化
-    if (_writeQueued) return _writing!;
-    _writeQueued = true;
+  Future<bool> _writeInfo() {
     // [dispose] can replace all of them before it is written.
     final finishing = _finishing;
     final queue = downloading;
     final file = "$path${pathSep}newDownload.json";
-    return _writing = (_writing ?? Future.value()).then((_) async {
-      _writeQueued = false;
+    // 批量添加任务时, 尚未开始的写入会包含之后的变化
+    if (_writeQueued && identical(_writeFinishing, finishing)) {
+      return _writing!;
+    }
+    _writeQueued = true;
+    _writeFinishing = finishing;
+    late final Future<bool> current;
+    current = (_writing ?? Future.value(true)).then((_) async {
+      if (identical(_writing, current)) {
+        _writeQueued = false;
+        _writeFinishing = null;
+      }
+      var saved = false;
       try {
         var temp = File("$file.tmp");
         await temp.writeAsString(_encodeQueue(finishing.followedBy(queue)),
             flush: true);
         await temp.rename(file);
+        saved = true;
       } catch (e, s) {
         LogManager.addLog(
             LogLevel.error, "IO", "Failed to save download queue\n$e\n$s");
       }
-      if (!_writeQueued) _writing = null;
+      if (identical(_writing, current)) _writing = null;
+      return saved;
     });
+    return _writing = current;
   }
 
   static String _encodeQueue(Iterable<DownloadingItem> queue) => jsonEncode({
@@ -912,25 +926,34 @@ class DownloadManager with _DownloadDb implements Listenable {
     return id;
   }
 
-  /// Save the finishing mark to the queue before writing [task] to the library.
-  Future<void> _finish(
-      DownloadingItem task, Queue<DownloadingItem> queue) async {
-    final existingTime = _dbTime(task.id);
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final startedAt =
-        existingTime != null && existingTime >= now ? existingTime + 1 : now;
-    task.finishingAt = startedAt;
-    await _saveInfo(flush: true);
-    if (!identical(queue, downloading)) return;
-    await _record(task, startedAt);
-  }
-
-  /// Add [task] to the library. It is put back into the queue if that fails.
-  Future<void> _record(DownloadingItem task, int startedAt) async {
+  /// Save the finishing mark to disk, then add [task] to the library.
+  /// Put it back into the queue if any step fails.
+  Future<void> _record(DownloadingItem task) async {
     final finishing = _finishing;
-    final dir = task.directory!;
     void remove() => finishing.removeWhere((e) => identical(e, task));
     try {
+      final dir = task.directory!;
+      final existingTime = _dbTime(task.id);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final startedAt =
+          existingTime != null && existingTime >= now ? existingTime + 1 : now;
+      task.finishingAt = startedAt;
+
+      var saved = false;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          if (!identical(finishing, _finishing)) return;
+        }
+        saved = await _saveInfo(flush: true);
+        if (!identical(finishing, _finishing)) return;
+        if (saved) break;
+      }
+      if (!saved) {
+        throw const FileSystemException(
+            'Failed to save finishing mark to queue');
+      }
+
       final item = await task.toDownloadedItem();
       // Released meanwhile, the saved queue still has it.
       if (!identical(finishing, _finishing)) return;
@@ -985,7 +1008,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     final task = queue.removeFirst();
     _finishing.add(task);
     _nextWaits = true;
-    await FolderWork.add(task.path, _finish(task, queue));
+    await FolderWork.add(task.path, _record(task));
     // The queue of another library must not be written.
     if (!identical(queue, downloading)) return;
     await _saveInfo(flush: true);
