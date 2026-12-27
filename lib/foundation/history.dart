@@ -333,6 +333,9 @@ class HistoryManager {
             SELECT target, max(tick) FROM (
               SELECT * FROM read_clock WHERE target = old.target
               UNION ALL SELECT * FROM read_removed WHERE target = old.target
+              UNION ALL SELECT old.target, old.time
+                WHERE typeof(old.time) = 'integer'
+                  AND (old.ep > 0 OR old.readEpisode NOT IN ('', '[]'))
             ) GROUP BY target;
           DELETE FROM read_clock WHERE target = old.target;
         END;
@@ -351,8 +354,18 @@ class HistoryManager {
   void _stamp(String target, int tick) => _db.execute(
       "INSERT OR REPLACE INTO read_clock VALUES (?, ?);", [target, tick]);
 
+  /// When the position of [history] was read, or 0. Opening the page of a comic
+  /// creates an entry, but nothing was read then.
+  static int _readTime(History? history) {
+    if (history == null || history.ep == 0 && history.readEpisode.isEmpty) {
+      return 0;
+    }
+    final time = history.time.millisecondsSinceEpoch;
+    return Webdav.isTick(time) ? time : 0;
+  }
+
   /// The latest time this device knows of [target], and of the other comics in
-  /// its [series].
+  /// its [series]. Positions of older versions only have [_readTime].
   int _lastTick(String target, [Iterable<String> series = const []]) => [
         for (final (table, column, id) in [
           ('read_clock', 'tick', target),
@@ -384,9 +397,8 @@ class HistoryManager {
       _db.execute("UPDATE history SET finished = 1 WHERE target = ?;", [target]);
     }
     final stamp = _tickOf(target);
-    // Opening the page of a comic creates an entry, but nothing was read then.
     final read = local.ep > 0 || local.readEpisode.isNotEmpty;
-    final mine = max(stamp ?? 0, read ? local.time.millisecondsSinceEpoch : 0);
+    final mine = max(stamp ?? 0, _readTime(local));
     final remoteEpisodes = History._parseEpisodes(row[8])!;
     final readEpisode = {...local.readEpisode, ...remoteEpisodes}.join(',');
     final ep = row[6] as int, page = row[7] as int;
@@ -606,13 +618,18 @@ class HistoryManager {
       """, toRow(newItem));
     } else {
       _ensureClock();
-      // The time of a position that was read belongs to its tick.
+      // The time of a position that was read belongs to its tick. Without one
+      // it never goes back, whoever continues has to be later.
       _db.execute("""
         update history
         set time = ?
         where target == ?
           and time is not (select tick from read_clock where target == ?);
-      """, [Webdav.now(), newItem.target, newItem.target]);
+      """, [
+        max(Webdav.now(), _readTime(_readRows(res).first)),
+        newItem.target,
+        newItem.target
+      ]);
     }
     saveData();
     _cachedHistory?[newItem.target] = true;
@@ -629,8 +646,9 @@ class HistoryManager {
     try {
       final latest = findSync(history.target);
       _ensureClock();
-      final tick =
-          max(Webdav.now(time), _lastTick(history.target, series) + 1);
+      final last =
+          max(_lastTick(history.target, series), _readTime(latest));
+      final tick = max(Webdav.now(time), last + 1);
       history.time = DateTime.fromMillisecondsSinceEpoch(tick);
       if (latest != null) {
         history.readEpisode = {...latest.readEpisode, ...history.readEpisode};

@@ -306,4 +306,69 @@ void main() {
       });
     });
   });
+
+  group('progress of an older version with a time in the future',
+      skip: zipMissing, () {
+    /// A has page 12 of an older version, its clock was 6 hours ahead.
+    Future<void> prepare() async {
+      clocksAreFast();
+      await onA(() async {
+        await download();
+        await HistoryManager().addHistory(makeHistory('book',
+            ep: 4, page: 12, readEpisode: {4}, time: DateTime.now()));
+        forgetClocks();
+        await upload();
+      });
+    }
+
+    Future<void> expectPage(int page) async {
+      await onA(() async {
+        await download();
+        await upload();
+      });
+      await onB(() async {
+        await download();
+        await upload();
+      });
+      await onA(download);
+      for (final device in [cluster.deviceA, cluster.deviceB]) {
+        expect(device.readHistoryRow('book')?['page'], page,
+            reason: device.name);
+      }
+    }
+
+    test('who continues from it is later', () async {
+      await prepare();
+      await onB(() async {
+        await download();
+        expect(page('book'), 12);
+        await read('book', 15, ep: 4, episodes: {4});
+        await upload();
+      });
+      await expectPage(15);
+    });
+
+    test('also after the comic was opened', () async {
+      await prepare();
+      await onB(() async {
+        await download();
+        // What the reader does first.
+        await HistoryManager().addHistory(makeHistory('book', page: 1));
+        await read('book', 15, ep: 4, episodes: {4});
+        await upload();
+      });
+      await expectPage(15);
+    });
+
+    test('also after its history was removed', () async {
+      await prepare();
+      await onB(() async {
+        await download();
+        HistoryManager().remove('book');
+        await read('book', 3);
+        await upload();
+      });
+      await expectPage(3);
+    });
+  });
 }
