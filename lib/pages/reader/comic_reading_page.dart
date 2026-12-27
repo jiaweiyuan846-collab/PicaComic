@@ -211,7 +211,8 @@ class ComicReadingPage extends StatelessWidget {
       history.ep = 0;
       history.page = 0;
     }
-    HistoryManager().saveReadHistory(history, updateMePage);
+    HistoryManager()
+        .saveReadHistory(history, updateMePage, null, readingData.comicIds);
   }
 
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
