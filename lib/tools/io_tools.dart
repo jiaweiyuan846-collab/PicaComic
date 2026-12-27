@@ -1170,9 +1170,13 @@ Future<Map<String, dynamic>> importBackup(String file,
       final Uint8List data;
       try {
         data = File('$staging/appdata').readAsBytesSync();
-      } on PathNotFoundException {
+      } on FileSystemException catch (e) {
         // Everything in the backup was unpacked.
-        throw const FormatException('No app data in the backup');
+        if (e is PathNotFoundException ||
+            FileSystemEntity.isDirectorySync('$staging/appdata')) {
+          throw const FormatException('No app data in the backup');
+        }
+        rethrow;
       }
       (json, version) = readContent(() {
         // Not by reading a string from the file, that does not tell a wrong
