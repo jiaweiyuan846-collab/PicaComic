@@ -70,6 +70,7 @@ extension AutoScroll on ComicReadingPageLogic {
       _openNextBookLater();
       return;
     }
+    _keepDisplayOn();
     // 卡顿之后不能一下跳过很远
     final seconds = min(passed.inMicroseconds, 100000) / 1000000;
     _jumpToPixels(min(position.pixels + autoScrollSpeed * seconds,

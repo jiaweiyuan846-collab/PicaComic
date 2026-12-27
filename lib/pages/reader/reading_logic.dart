@@ -1005,9 +1005,28 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     if (_autoScrolling == value) return;
     _autoScrolling = value;
     updateKeepScreenOn();
+    if (!value) _releaseDisplay();
   }
 
-  /// 自动翻页和自动滚动时没有触摸, 不论设置如何都不能息屏
+  /// 不为null时, Windows不会息屏
+  Timer? _displayTimer;
+
+  /// 自动滚动每次前进时调用. 等图, 打开弹窗或被其它页面遮挡后不再前进, 10秒后允许息屏
+  void _keepDisplayOn() {
+    if (_displayTimer == null) setWindowsDisplayRequired(true);
+    _displayTimer?.cancel();
+    _displayTimer = Timer(const Duration(seconds: 10), _releaseDisplay);
+  }
+
+  void _releaseDisplay() {
+    if (_displayTimer == null) return;
+    _displayTimer!.cancel();
+    _displayTimer = null;
+    setWindowsDisplayRequired(false);
+  }
+
+  /// 手机上自动翻页和自动滚动时没有触摸, 不论设置如何都不能息屏. Windows只在自动滚动时
+  /// 保持常亮, 见[_keepDisplayOn], macOS和Linux没有处理
   bool get keepScreenOn =>
       appdata.settings[14] == "1" || runningAutoPageTurning || autoScrolling;
 

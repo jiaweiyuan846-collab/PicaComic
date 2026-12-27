@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/tools/keep_screen_on.dart';
 
 import 'reader_test_harness.dart';
 
@@ -239,6 +240,85 @@ void main() {
       expect(logic.keepScreenOn, before);
     });
   }
+
+  group('the display of Windows', () {
+    const required = 0x80000003, released = 0x80000000;
+    final system = setThreadExecutionState;
+    final calls = <int>[];
+
+    setUp(() {
+      calls.clear();
+      setThreadExecutionState = (flags) {
+        calls.add(flags);
+        return released;
+      };
+    });
+    tearDown(() => setThreadExecutionState = system);
+
+    test('the system accepts the calls', () {
+      expect(system(required), isNot(0));
+      // It answers with the state before, which is the one just requested.
+      expect(system(released), required);
+      expect(system(released), released);
+    });
+
+    final stops = <String, Future<void> Function(WidgetTester)>{
+      'the stop button': (tester) =>
+          tester.tap(find.byTooltip('停止自动滚动')),
+      'the background': (tester) async {
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        expect(calls, [required, released], reason: '不能等到回到前台');
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      },
+      'auto page turning': (tester) async =>
+          h.logic().runningAutoPageTurning = true,
+      'the next comic': (tester) async {
+        final page = tester
+            .widget<ComicReadingPage>(find.byType(ComicReadingPage));
+        page.openNext(h.logic(), h.createComic([4]));
+      },
+      'leaving': (tester) => h.close(tester),
+    };
+    for (final MapEntry(key: name, value: stop) in stops.entries) {
+      testWidgets('is kept on until $name', (tester) async {
+        await h.open(tester, h.createComic([10]));
+        await run(tester, 500);
+        expect(calls, isEmpty, reason: '阅读时常亮的设置在电脑上不起作用');
+        await start(tester);
+        await run(tester, 1000);
+        expect(calls, [required], reason: '不必每帧请求');
+        await stop(tester);
+        expect(calls, [required, released]);
+        await run(tester, 1000);
+        if (StateController.findOrNull<ComicReadingPageLogic>() != null) {
+          await h.close(tester);
+        }
+        expect(calls, [required, released]);
+      });
+    }
+
+    testWidgets('is released at the end and by a long wait', (tester) async {
+      final d = h.createComic([2, 2]);
+      FakeImage.hold('${d.id}/2/');
+      await h.open(tester, d);
+      await start(tester);
+      await runUntilStill(tester);
+      expect(h.logic().autoScrolling, isTrue);
+      expect(calls, [required], reason: '短暂等图时不能息屏');
+      await run(tester, 10000, step: 100);
+      expect(calls, [required, released]);
+
+      FakeImage.releaseAll();
+      await run(tester, 500);
+      expect(calls, [required, released, required]);
+      await runUntilStill(tester);
+      expect(h.logic().autoScrolling, isFalse);
+      expect(calls, [required, released, required, released]);
+      await h.close(tester);
+    });
+  }, skip: !App.isWindows);
 
   testWidgets('stays off after the background, inactive does not stop it',
       (tester) async {
