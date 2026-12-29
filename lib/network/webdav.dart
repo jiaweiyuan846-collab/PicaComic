@@ -241,17 +241,16 @@ class WebdavBackups {
     // Other devices can replace every known backup while this one is offline.
     final firstSync =
         state.seen.isEmpty && state.own.isEmpty && state.deferred.isEmpty;
-    var damaged = false;
-    dav.File? newest;
+    var found = false;
     final remaining = {for (final file in backups) file.name: file};
     for (final file in backups) {
       remaining.remove(file.name);
       if (!restore) {
         if (_isKnown(file)) {
-          newest ??= file;
+          found = true;
           continue;
         }
-        if (newest != null && !older && _isDeferred(file)) continue;
+        if (found && !older && _isDeferred(file)) continue;
       }
       if (restore || older || !_damaged.contains(_key(file))) {
         await client.read2File('$directory${file.name}', path);
@@ -264,6 +263,8 @@ class WebdavBackups {
           final data = await import(path);
           _damaged.remove(_key(file));
           _setSeen(file);
+          final firstImport = !found;
+          found = true;
           if (restore) break;
           // Account for everything this successful import covers before any
           // subsequent I/O can persist a partial first sync.
@@ -275,7 +276,7 @@ class WebdavBackups {
               }
             });
           }
-          if (firstSync && !older && newest == null) {
+          if (firstSync && !older && firstImport) {
             final cutoff = (_version(file) ?? 0) - 86400;
             for (final previous in remaining.values) {
               if ((_version(previous) ?? 0) < cutoff && !_isKnown(previous)) {
@@ -283,7 +284,6 @@ class WebdavBackups {
               }
             }
           }
-          newest ??= file;
           continue;
         } on FormatException catch (e) {
           // Kept in the cloud, only the user can decide to delete it.
@@ -298,13 +298,13 @@ class WebdavBackups {
         }
       }
       // It does not matter when there is a newer one.
-      if (newest == null) damaged = usedOlder = true;
+      if (!found) usedOlder = true;
     }
     state.seen.removeWhere((name, _) => !names.contains(name));
     state.deferred.removeWhere((name, _) => !names.contains(name));
     if (firstSync) newlyDeferred = state.deferred.length;
     state.save();
-    return damaged && newest == null ? PullResult.damaged : PullResult.ok;
+    return found ? PullResult.ok : PullResult.damaged;
   }
 
   Future<dav.File> _find(String name, int size) async {

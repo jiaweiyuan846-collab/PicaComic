@@ -248,6 +248,7 @@ void main() {
       expect(result, PullResult.ok);
       expect(backups.usedOlder, isTrue);
       expect(await download(restore: true), ['GET $old']);
+      expect(result, PullResult.ok);
       // The next upload is newer than the damaged ones, which are kept.
       expect((await backups.publish(now, export)).$1, 1700000003);
       expect(server.files, hasLength(4));
