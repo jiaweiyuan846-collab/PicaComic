@@ -167,7 +167,9 @@ extension ToolBar on ComicReadingPage {
                                   .elementAt(ep - 1);
                               otherInfo["bookId"] = data.id;
                             }
-                            if (data.type != ComicType.other) {
+                            if (data is PicacgReadingData) {
+                              otherInfo["eps"] = data.eps.values.toList();
+                            } else if (data.type != ComicType.other) {
                               otherInfo["eps"] =
                                   data.eps?.keys.toList() ?? [];
                             } else {
