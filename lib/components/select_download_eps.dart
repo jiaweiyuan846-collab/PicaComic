@@ -106,7 +106,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                             res.add(i);
                           }
                         }
-                        widget.finishSelect(res);
+                        if (res.isNotEmpty) widget.finishSelect(res);
                       },
                       child: Text("下载全部".tl)),
                 ),
@@ -116,7 +116,9 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter> {
                 Expanded(
                   child: FilledButton.tonal(
                       onPressed: () {
-                        widget.finishSelect(selected);
+                        if (selected.isNotEmpty) {
+                          widget.finishSelect(List.of(selected));
+                        }
                       },
                       child: Text("下载选择".tl)),
                 ),
