@@ -70,10 +70,10 @@ Future<void> setNetworkProxy() async{
   if(proxyHttpOverrides == null){
     proxyHttpOverrides = ProxyHttpOverrides(proxy);
     HttpOverrides.global = proxyHttpOverrides;
-    Log.info("Network", "Set Proxy $proxy");
+    Log.info("Network", "Proxy settings applied");
   } else if(proxyHttpOverrides!.proxy != proxy) {
     proxyHttpOverrides!.proxy = proxy;
-    Log.info("Network", "Set Proxy $proxy");
+    Log.info("Network", "Proxy settings applied");
   }
 }
 

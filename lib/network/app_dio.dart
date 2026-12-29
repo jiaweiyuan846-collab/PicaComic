@@ -13,7 +13,7 @@ class MyLogInterceptor implements Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     LogManager.addLog(LogLevel.error, "Network",
-        "${err.requestOptions.method} ${err.requestOptions.path}\n$err\n${err.response?.data.toString()}");
+        "Request failed: ${err.type.name} ${err.response?.statusCode ?? ''}");
     switch(err.type) {
       case DioExceptionType.badResponse:
         var statusCode = err.response?.statusCode;
@@ -60,26 +60,10 @@ class MyLogInterceptor implements Interceptor {
   @override
   void onResponse(
       Response<dynamic> response, ResponseInterceptorHandler handler) {
-    var headers = response.headers.map.map((key, value) => MapEntry(
-        key.toLowerCase(), value.length == 1 ? value.first : value.toString()));
-    headers.remove("cookie");
-    String content;
-    if(response.data is List<int>) {
-      try {
-        content = utf8.decode(response.data, allowMalformed: false);
-      }
-      catch(e) {
-        content = "<Bytes>\nlength:${response.data.length}";
-      }
-    } else {
-      content = response.data.toString();
-    }
     LogManager.addLog(
-        (response.statusCode != null && response.statusCode! < 400)
-            ? LogLevel.info : LogLevel.error,
+        (response.statusCode ?? 0) >= 400 ? LogLevel.error : LogLevel.info,
         "Network",
-        "Response ${response.realUri.toString()} ${response.statusCode}\n"
-            "headers:\n$headers\n$content");
+        "Response ${response.statusCode}");
     handler.next(response);
   }
 
@@ -150,7 +134,7 @@ class AppHttpAdapter implements HttpClientAdapter{
           }
         }
         LogManager.addLog(LogLevel.error, "Network",
-            "${o.method} ${o.path}\n$e\nRetrying...");
+            "Request failed (${e.runtimeType}), retrying");
         retry++;
         if(retry == 2){
           rethrow;
@@ -162,8 +146,8 @@ class AppHttpAdapter implements HttpClientAdapter{
 
   Future<ResponseBody> fetchOnce(RequestOptions o, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async{
     var options = o.copyWith();
-    LogManager.addLog(LogLevel.info, "Network",
-        "${options.method} ${options.path}\nheaders:\n${options.headers.toString()}\ndata:${options.data}");
+    // Paths, bodies and headers can all contain account data.
+    LogManager.addLog(LogLevel.info, "Network", "Sending request");
     if(appdata.settings[58] == "0"){
       return checkCookie(await adapter!.fetch(options, requestStream, cancelFuture));
     }

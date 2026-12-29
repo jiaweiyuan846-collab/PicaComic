@@ -916,8 +916,7 @@ class JmNetwork {
   /// 此函数未使用, 因为似乎所有漫画的scramble都一样
   Future<String?> getScramble(String id) async {
     var dio = Dio(
-        getApiOptions(DateTime.now().millisecondsSinceEpoch ~/ 1000, byte: false))
-      ..interceptors.add(LogInterceptor());
+        getApiOptions(DateTime.now().millisecondsSinceEpoch ~/ 1000, byte: false));
     dio.interceptors.add(CookieManager(cookieJar));
     var res = await dio.get(
         "$baseUrl/chapter_view_template?id=$id&mode=vertical&page=0&app_ima_shunt=NaN&express=off");
