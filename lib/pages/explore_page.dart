@@ -221,7 +221,12 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
 
   void load() async {
     final request = ++key;
-    final res = await data.loadMultiPart!();
+    Res<List<ExplorePagePart>> res;
+    try {
+      res = await data.loadMultiPart!();
+    } catch (_) {
+      res = Res.error("加载失败".tl);
+    }
     if (!mounted || key != request) return;
     setState(() {
       loading = false;

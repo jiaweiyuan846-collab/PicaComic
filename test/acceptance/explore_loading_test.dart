@@ -53,4 +53,20 @@ void main() {
     expect(find.text('stale'), findsNothing);
     expect(calls, 2);
   });
+
+  testWidgets('a failed explore request offers a retry', (tester) async {
+    var calls = 0;
+    await open(tester, ExplorePageData.named(
+      title: 'sections',
+      type: ExplorePageType.singlePageWithMultiPart,
+      loadMultiPart: () async {
+        if (++calls == 1) throw StateError('offline');
+        return Res([ExplorePagePart('ready', [], null)]);
+      },
+    ));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    expect(find.text('ready'), findsOneWidget);
+  });
 }
