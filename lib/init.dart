@@ -70,7 +70,7 @@ Future<void> init() async {
       );
     }
     await checkDownloadPath();
-    await _checkOldData();
+    await checkOldData();
 
     await JsEngine().init();
 
@@ -91,7 +91,7 @@ Future<void> init() async {
   }
 }
 
-Future<void> _checkOldData() async {
+Future<void> checkOldData() async {
   try {
     if (int.parse(appdata.settings[17]) >= 4) {
       appdata.settings[17] = '0';
@@ -168,9 +168,15 @@ Future<void> _checkAccountData() async {
     await htManga.saveData();
     await s.remove('htName');
   }
-  NhentaiNetwork().init();
-  if(NhentaiNetwork().logged) {
+  final network = NhentaiNetwork()..logged = false;
+  await network.init();
+  // Sources are loaded later in startup. Keep the rest of the saved settings.
+  await nhentai.loadData();
+  if (network.logged && nhentai.data['account'] == null) {
     nhentai.data['account'] = 'ok';
+    await nhentai.saveData();
+  } else if (!network.logged && nhentai.data['account'] != null) {
+    nhentai.data.remove('account');
     await nhentai.saveData();
   }
 }

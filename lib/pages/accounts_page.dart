@@ -4,6 +4,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -71,7 +72,8 @@ class AccountsPage extends StatelessWidget {
     if (sources.isEmpty) return;
 
     for (var element in sources) {
-      final bool logged = element.isLogin;
+      final logged = element.isLogin &&
+          (element.key != 'nhentai' || NhentaiNetwork().logged);
       yield Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: Text(
