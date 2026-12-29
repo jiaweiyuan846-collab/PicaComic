@@ -90,4 +90,35 @@ void main() {
     expect(JsEngine(), same(current));
     expect(current.runCode('typeof ComicSource'), 'function');
   });
+
+  test('parser cleans up globalThis.temp after success and failure', () async {
+    ComicSource.sources.removeWhere((s) => s.key == 'temp_cleanup_ok');
+    final parsed = await ComicSourceParser().parse('''
+class TempCleanupOk extends ComicSource {
+  name = "TempCleanupOk";
+  key = "temp_cleanup_ok";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  comic = {};
+}
+''', 'temp_cleanup_ok.js');
+    addTearDown(() => ComicSource.sources.remove(parsed));
+    expect(JsEngine().runCode('typeof globalThis.temp'), 'undefined');
+    expect(JsEngine().runCode('"temp" in globalThis'), isFalse);
+
+    await expectLater(
+      ComicSourceParser().parse('''
+class TempCleanupBad extends ComicSource {
+  name = "TempCleanupBad";
+  key = "bad-key";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  comic = {};
+}
+''', 'temp_cleanup_bad.js'),
+      throwsA(isA<ComicSourceParseException>()),
+    );
+    expect(JsEngine().runCode('typeof globalThis.temp'), 'undefined');
+    expect(JsEngine().runCode('"temp" in globalThis'), isFalse);
+  });
 }

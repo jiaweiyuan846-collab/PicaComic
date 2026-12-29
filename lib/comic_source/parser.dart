@@ -53,34 +53,46 @@ class ComicSourceParser {
         this['temp'] = new $className()
       }).call()
     """);
-    _name = JsEngine().runCode("this['temp'].name")
-        ?? (throw ComicSourceParseException('name is required'));
-    var key = JsEngine().runCode("this['temp'].key")
-        ?? (throw ComicSourceParseException('key is required'));
-    var version = JsEngine().runCode("this['temp'].version")
-        ?? (throw ComicSourceParseException('version is required'));
-    var minAppVersion = JsEngine().runCode("this['temp'].minAppVersion");
-    var url = JsEngine().runCode("this['temp'].url");
-    var matchBriefIdRegex = JsEngine().runCode("this['temp'].comic.matchBriefIdRegex");
-    if(minAppVersion != null){
-      if(compareSemVer(minAppVersion, appVersion.split('-').first)){
-        throw ComicSourceParseException("minAppVersion $minAppVersion is required");
+    late final String key;
+    late final String? version;
+    late final String? url;
+    late final String? matchBriefIdRegex;
+    late final int instanceId;
+    try {
+      _name = JsEngine().runCode("this['temp'].name")
+          ?? (throw ComicSourceParseException('name is required'));
+      key = JsEngine().runCode("this['temp'].key")
+          ?? (throw ComicSourceParseException('key is required'));
+      version = JsEngine().runCode("this['temp'].version")
+          ?? (throw ComicSourceParseException('version is required'));
+      var minAppVersion = JsEngine().runCode("this['temp'].minAppVersion");
+      url = JsEngine().runCode("this['temp'].url");
+      matchBriefIdRegex =
+          JsEngine().runCode("this['temp'].comic.matchBriefIdRegex");
+      if(minAppVersion != null){
+        if(compareSemVer(minAppVersion, appVersion.split('-').first)){
+          throw ComicSourceParseException("minAppVersion $minAppVersion is required");
+        }
       }
-    }
-    for(var source in ComicSource.sources){
-      if(source.key == key){
-        throw ComicSourceParseException("key($key) already exists");
+      for(var source in ComicSource.sources){
+        if(source.key == key){
+          throw ComicSourceParseException("key($key) already exists");
+        }
       }
-    }
-    _key = key;
-    _checkKeyValidation();
+      _key = key;
+      _checkKeyValidation();
 
-    final instanceId = ComicSource.nextJsInstanceId();
-    JsEngine().runCode("""
-      // Do not return the whole source and its function handles to Dart.
-      this['temp']._instanceId = $instanceId;
-      void (ComicSource.sources.$_key = this['temp']);
-    """);
+      instanceId = ComicSource.nextJsInstanceId();
+      JsEngine().runCode("""
+        // Do not return the whole source and its function handles to Dart.
+        this['temp']._instanceId = $instanceId;
+        void (ComicSource.sources.$_key = this['temp']);
+      """);
+    } finally {
+      if (JsEngine.isOpen) {
+        JsEngine().runCode("delete globalThis.temp;");
+      }
+    }
 
     final account = _loadAccountConfig();
     final explorePageData = _loadExploreData();
