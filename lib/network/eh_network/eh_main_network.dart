@@ -979,14 +979,7 @@ class EhNetwork {
         "https://e-hentai.org/gallerypopups.php?gid=$gid&t=$token&act=addfav",
         "favcat=$id&favnote=&apply=Add+to+Favorites&update=1",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    if (res.error) {
-      return false;
-    }
-    if (res.error || res.data.isEmpty || res.data[0] != "<") {
-      return false;
-    } else {
-      return true;
-    }
+    return !res.error && res.dataOrNull?.startsWith('<') == true;
   }
 
   ///取消收藏
@@ -995,22 +988,14 @@ class EhNetwork {
         "https://e-hentai.org/gallerypopups.php?gid=$gid&t=$token&act=addfav",
         "favcat=favdel&favnote=&apply=Apply+Changes&update=1",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    if (res.error || res.data[0] != "<") {
-      return false;
-    } else {
-      return true;
-    }
+    return !res.error && res.dataOrNull?.startsWith('<') == true;
   }
 
   Future<bool> unfavorite2(String gid) async {
     var res = await post("https://e-hentai.org/favorites.php",
         "ddact=delete&modifygids%5B%5D=$gid",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    if (res.error) {
-      return false;
-    } else {
-      return true;
-    }
+    return !res.error && res.dataOrNull?.isNotEmpty == true;
   }
 
   ///发送评论

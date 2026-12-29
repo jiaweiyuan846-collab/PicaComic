@@ -17,6 +17,11 @@ class _Eh extends EhNetwork {
   bool failOnce = false;
 
   @override
+  Future<Res<String>> post(String url, dynamic data,
+          {Map<String, String>? headers}) async =>
+      const Res('');
+
+  @override
   Future<Res<String>> request(String url,
       {Map<String, String>? headers,
       CacheExpiredTime expiredTime = CacheExpiredTime.short,
@@ -90,5 +95,11 @@ void main() {
     final tile = ehentai.comicTileBuilderOverride!(
         key.currentContext!, comic, null) as ComicTile;
     expect(tile.badge, isNull);
+  });
+
+  test('EH empty favorite responses cannot confirm a change', () async {
+    expect(await source.unfavorite('1', 'sample'), isFalse);
+    expect(await source.unfavorite2('1'), isFalse);
+    expect(await source.favorite('1', 'sample'), isFalse);
   });
 }
