@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:pica_comic/tools/extensions.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 class CookieJarSql {
@@ -53,13 +52,29 @@ class CookieJarSql {
   }
 
   void saveFromResponse(Uri uri, List<Cookie> cookies) {
-    var current = loadForRequest(uri);
-    for (var cookie in cookies) {
-      var currentCookie = current.firstWhereOrNull((element) =>
-          element.name == cookie.name &&
-          (cookie.path == null || cookie.path!.startsWith(element.path!)));
-      if (currentCookie != null) {
-        cookie.domain = currentCookie.domain;
+    final now = DateTime.now();
+    for (final cookie in cookies) {
+      final domain = (cookie.domain ?? uri.host).toLowerCase();
+      final host = domain.startsWith('.') ? domain.substring(1) : domain;
+      if (host.isEmpty ||
+          host != uri.host &&
+              (!host.contains('.') ||
+                  InternetAddress.tryParse(uri.host) != null ||
+                  !uri.host.endsWith('.$host'))) {
+        continue;
+      }
+      final path = cookie.path?.startsWith('/') == true ? cookie.path! : '/';
+      final maxAge = cookie.maxAge;
+      // Clamp before constructing a Duration so a huge age cannot wrap.
+      final maxSeconds = (8640000000000000 - now.millisecondsSinceEpoch) ~/ 1000;
+      final expires = maxAge == null
+          ? cookie.expires
+          : now.add(Duration(seconds: maxAge.clamp(0, maxSeconds)));
+      if (expires != null && !expires.isAfter(now)) {
+        _db.execute(
+            'DELETE FROM cookies WHERE name = ? AND domain = ? AND path = ?;',
+            [cookie.name, domain, path]);
+        continue;
       }
       _db.execute('''
         INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
@@ -67,9 +82,9 @@ class CookieJarSql {
       ''', [
         cookie.name,
         cookie.value,
-        cookie.domain ?? uri.host,
-        cookie.path ?? "/",
-        cookie.expires?.millisecondsSinceEpoch,
+        domain,
+        path,
+        expires?.millisecondsSinceEpoch,
         cookie.secure ? 1 : 0,
         cookie.httpOnly ? 1 : 0
       ]);
@@ -100,6 +115,7 @@ class CookieJarSql {
 
   List<String> _getAcceptedDomains(String host) {
     var acceptedDomains = <String>[host];
+    if (InternetAddress.tryParse(host) != null) return acceptedDomains;
     var hostParts = host.split(".");
     for (var i = 0; i < hostParts.length - 1; i++) {
       acceptedDomains.add(".${hostParts.sublist(i).join(".")}");
@@ -128,48 +144,44 @@ class CookieJarSql {
 
     return cookies
         .where((element) =>
-            !expires.contains(element) && _checkPathMatch(uri, element.path))
+            !expires.contains(element) &&
+            (!element.secure || uri.scheme == 'https' || uri.scheme == 'wss') &&
+            _checkPathMatch(uri, element.path))
         .toList();
   }
 
   bool _checkPathMatch(Uri uri, String? cookiePath) {
-    if (cookiePath == null) {
-      return true;
-    }
-
-    if (cookiePath == uri.path) {
-      return true;
-    }
-
-    if (cookiePath == "/") {
-      return true;
-    }
-
-    if (cookiePath.endsWith("/")) {
-      return uri.path.startsWith(cookiePath);
-    }
-
-    return uri.path.startsWith(cookiePath);
+    if (cookiePath == null || cookiePath == '/') return true;
+    if (!uri.path.startsWith(cookiePath)) return false;
+    return uri.path == cookiePath ||
+        cookiePath.endsWith('/') ||
+        uri.path[cookiePath.length] == '/';
   }
 
   void saveFromResponseCookieHeader(Uri uri, List<String> cookieHeader) {
-    var cookies = cookieHeader
-        .map((header) => Cookie.fromSetCookieValue(header))
-        .toList();
+    final cookies = cookieHeader.map((header) {
+      final cookie = Cookie.fromSetCookieValue(header);
+      final domain = cookie.domain;
+      if (domain != null && !domain.startsWith('.') && domain.contains('.') &&
+          InternetAddress.tryParse(domain) == null) {
+        cookie.domain = '.$domain';
+      }
+      if (cookie.path?.startsWith('/') != true) {
+        final end = uri.path.lastIndexOf('/');
+        cookie.path = end <= 0 ? '/' : uri.path.substring(0, end);
+      }
+      return cookie;
+    }).toList();
     saveFromResponse(uri, cookies);
   }
 
   String loadForRequestCookieHeader(Uri uri) {
     var cookies = loadForRequest(uri);
-    var map = <String, Cookie>{};
-    for (var cookie in cookies) {
-      if(map.containsKey(cookie.name)) {
-        if(cookie.domain![0] != '.' && map[cookie.name]!.domain![0] == '.') {
-          map[cookie.name] = cookie;
-        } else if(cookie.domain!.length > map[cookie.name]!.domain!.length) {
-          map[cookie.name] = cookie;
-        }
-      } else {
+    final map = <String, Cookie>{};
+    for (final cookie in cookies) {
+      final current = map[cookie.name];
+      if (current == null || cookie.path!.length > current.path!.length) {
+        // loadForRequest lists the exact host before its parent domains.
         map[cookie.name] = cookie;
       }
     }
@@ -233,7 +245,7 @@ class CookieManagerSql extends Interceptor {
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
     cookieJar.saveFromResponseCookieHeader(
-        response.requestOptions.uri, response.headers["set-cookie"] ?? []);
+        response.realUri, response.headers["set-cookie"] ?? []);
     handler.next(response);
   }
 
