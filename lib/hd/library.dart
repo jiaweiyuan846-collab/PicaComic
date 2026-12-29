@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../library/fingerprint.dart';
 import '../network/download.dart';
+import '../tools/page_files.dart';
 import 'client.dart';
 
 typedef HdRequest = Future<Uint8List> Function(
@@ -273,10 +274,12 @@ class HdLibrary {
         if (file is! File) continue;
         final relative =
             file.path.substring(path.length + 1).replaceAll('\\', '/');
-        final m =
-            RegExp(r'^(?:(\d+)/)?(\d+)\.[a-zA-Z0-9]+$').firstMatch(relative);
-        if (m != null) {
-          list.add((int.parse(m[1] ?? '0'), int.parse(m[2]!), file));
+        final m = RegExp(r'^(?:([1-9]\d*)/)?([^/]+)$').firstMatch(relative);
+        if (m == null) continue;
+        final chapter = int.tryParse(m[1] ?? '0');
+        final number = pageNumber(m[2]!);
+        if (chapter != null && number != null) {
+          list.add((chapter, number, file));
         }
       }
       if (list.isEmpty) throw const HdError('下载目录没有可读取页面');

@@ -184,6 +184,19 @@ void main() {
       expect((lib.marks as Marks).digests, isEmpty);
     });
 
+    test('only numbered image pages are sent for replacement', () async {
+      final note = File('${dir.path}/second/1.txt')..writeAsBytesSync([7]);
+      final extra = File('${dir.path}/second/1')..writeAsBytesSync([8]);
+      final sent = <int>[];
+      await replace((data, c) {
+        sent.add(data.first);
+        return enhance(data, c);
+      });
+      expect(sent, [0, 1, 2, 8]);
+      expect(note.readAsBytesSync(), [7]);
+      expect(extra.readAsBytesSync().first, 108);
+    });
+
     test('keeps names, covers and page count, uses no second copy', () async {
       await replace(enhance);
       expect(contents(), [100, 101, 102, 3]);
