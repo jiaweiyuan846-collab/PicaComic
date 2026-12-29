@@ -273,6 +273,17 @@ void main() {
           isEmpty);
     });
 
+    test('headers and trailers alone are not complete pages', () {
+      final empty = [
+        [0xff, 0xd8, 0xff, 0xd9],
+        [...png.take(33), ...png.skip(png.length - 12)],
+        [...'GIF89a'.codeUnits, 1, 0, 1, 0, 0, 0, 0, 0x3b],
+        [...'RIFF'.codeUnits, 4, 0, 0, 0, ...'WEBP'.codeUnits],
+      ];
+      expect(empty.map((data) => isWholeImage(Uint8List.fromList(data))),
+          everyElement(isFalse));
+    });
+
     test('formats', () {
       final view = [0, 0, 0, 16, ...'ftypavif'.codeUnits, 0, 0, 0, 0];
       final avif =

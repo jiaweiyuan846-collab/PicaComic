@@ -21,16 +21,20 @@ bool? isWholeImage(Uint8List data) {
   if (at(0, [0xff, 0xd8, 0xff])) return _isWholeJpeg(data, view);
   if (at(0, [0x89, 0x50, 0x4e, 0x47])) {
     int offset = 8;
+    var hasData = false;
     while (offset + 12 <= data.length) {
       final end = at(offset + 4, 'IEND'.codeUnits);
-      offset += 12 + view.getUint32(offset);
-      if (end) return offset <= data.length;
+      final length = view.getUint32(offset);
+      if (length > 0 && at(offset + 4, 'IDAT'.codeUnits)) hasData = true;
+      offset += 12 + length;
+      if (end) return hasData && offset <= data.length;
     }
     return false;
   }
   if (at(0, 'GIF8'.codeUnits)) return _isWholeGif(data);
   if (at(0, 'RIFF'.codeUnits) && at(8, 'WEBP'.codeUnits)) {
-    return data.length >= 8 + view.getUint32(4, Endian.little);
+    final size = view.getUint32(4, Endian.little);
+    return size >= 12 && data.length >= 8 + size;
   }
   if (at(4, 'ftyp'.codeUnits)) {
     // avif and heic, a list of boxes that start with their size
@@ -61,16 +65,18 @@ bool _isWholeJpeg(Uint8List data, ByteData view) {
   int offset = 2;
   int? components;
   var oneScan = false;
+  var hasData = false;
   while (offset + 2 <= data.length) {
     final marker = data[offset + 1];
     if (data[offset] != 0xff ||
         marker < 0xc0 || // image data
         marker >= 0xd0 && marker <= 0xd8 || // has no content
         marker == 0xff) {
+      if (data[offset] != 0xff) hasData = true;
       offset++;
       continue;
     }
-    if (marker == 0xd9) return true;
+    if (marker == 0xd9) return hasData;
     if (offset + 4 > data.length) return false;
     if ((marker == 0xc0 || marker == 0xc1) && offset + 9 < data.length) {
       components = data[offset + 9];
@@ -102,7 +108,7 @@ bool? _isWholeGif(Uint8List data) {
   while (offset < data.length) {
     switch (data[offset]) {
       case 0x3b:
-        return true;
+        return frames > 0;
       case 0: // padding
         offset++;
         continue;
