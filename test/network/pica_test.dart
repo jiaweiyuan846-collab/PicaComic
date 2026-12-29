@@ -217,4 +217,34 @@ void main() {
     expect(result.error, isTrue);
     expect(calls, 4);
   });
+
+  for (final type in ['eps', 'pages']) {
+    test('$type must match the requested page number on each response', () async {
+      for (final duplicate in [true, false]) {
+        var calls = 0;
+        final result = await _withResponses((uri) {
+          calls++;
+          return _Response(200, {
+            'data': {
+              type: {
+                'page': duplicate ? 1 : '$calls',
+                'pages': 2,
+                'docs': [
+                  {
+                    'title': '$calls',
+                    'media': {'fileServer': 'example', 'path': '$calls'}
+                  }
+                ]
+              }
+            }
+          });
+        }, () => type == 'eps'
+            ? network.getEps('1')
+            : network.getComicContent('1', 1));
+        expect(result.error, duplicate);
+        expect(calls, 2);
+        if (!duplicate) expect(result.data, hasLength(2));
+      }
+    });
+  }
 }

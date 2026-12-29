@@ -445,7 +445,9 @@ class PicacgNetwork {
         final batch = response.data["data"][key];
         final count = int.tryParse('${batch["pages"]}');
         final docs = batch["docs"];
-        if (count == null || count < page || (total != null && total != count) ||
+        final position = int.tryParse('${batch["page"]}');
+        if (batch.containsKey("page") && position != page ||
+            count == null || count < page || (total != null && total != count) ||
             docs is! List || docs.isEmpty) {
           return const Res.error("Invalid pagination");
         }
