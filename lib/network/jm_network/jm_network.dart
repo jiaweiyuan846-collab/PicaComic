@@ -11,7 +11,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
-import 'package:pica_comic/comic_source/comic_source.dart' show ComicSource;
+import 'package:pica_comic/comic_source/comic_source.dart' show ComicSource, LoginAttempt;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -75,6 +75,14 @@ extension _CachedNetwork on CachedNetwork {
   }
 }
 
+// Keep the selected route, session and image host private until the login
+// is confirmed. A discarded request has nothing to roll back.
+class _PendingLogin {
+  final cookies = CookieJar(ignoreExpires: true);
+  int? route;
+  String? image;
+}
+
 class JmNetwork {
   static const baseData = "";
 
@@ -82,7 +90,9 @@ class JmNetwork {
   CookieJar _active = CookieJar(ignoreExpires: true);
   final _pendingLogin = Object();
 
-  CookieJar get cookieJar => Zone.current[_pendingLogin] as CookieJar? ?? _active;
+  _PendingLogin? get _pending => Zone.current[_pendingLogin] as _PendingLogin?;
+  CookieJar get cookieJar => _pending?.cookies ?? _active;
+  Future<Res<bool>>? _signingIn;
 
   var hotTags = <String>[];
 
@@ -94,7 +104,8 @@ class JmNetwork {
 
   static List<String> get domains => appdata.appSettings.jmApiDomains;
 
-  String get baseUrl => "https://${domains[int.parse(appdata.settings[17])]}";
+  String get baseUrl =>
+      "https://${domains[_pending?.route ?? int.parse(appdata.settings[17])]}";
 
   static const domainUrls = [
     "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
@@ -111,8 +122,6 @@ class JmNetwork {
     "https://cdn-msp2.jmapiproxy2.cc",
     "https://cdn-msp3.jmapiproxy3.cc"
   ];
-
-  bool _performingLogin = false;
 
   ///解密数据
   static String convertData(String input, String secret) {
@@ -249,23 +258,27 @@ class JmNetwork {
       {Map<String, String>? header,
       CacheExpiredTime expiredTime = CacheExpiredTime.long,
       bool isRetry = false}) async {
-    while (_performingLogin && !isRetry) {
-      await Future.delayed(const Duration(milliseconds: 100));
+    final pending = _signingIn;
+    final account = jm.data['account'];
+    if (!isRetry && pending != null && _pending == null) {
+      await pending;
+      if (!identical(account, jm.data['account'])) return LoginAttempt.changed;
     }
-
+    final session = cookieJar;
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var dio = CachedNetwork();
     var options = getApiOptions(time);
     options.validateStatus = (i) => i == 200 || i == 401;
     try {
       var res = await dio.getJm(url, options, time,
-          cookieJar: cookieJar, expiredTime: CacheExpiredTime.no);
+          cookieJar: session, expiredTime: CacheExpiredTime.no);
       if (res.statusCode == 401) {
         var message =
             const JsonDecoder().convert(res.data)["errorMsg"] ?? "Error";
-        if (message == "請先登入會員" && jm.isLogin && !isRetry) {
-          var res = await jm.reLogin();
-          if (res) {
+        if (message == "請先登入會員" && jm.isLogin && !isRetry &&
+            identical(account, jm.data['account'])) {
+          final renewed = !identical(session, cookieJar) || await jm.reLogin();
+          if (renewed && identical(account, jm.data['account'])) {
             return get(
               url,
               header: header,
@@ -334,21 +347,26 @@ class JmNetwork {
   }
 
   Future<void> updateImgUrl(int index) async {
+    final pending = _pending;
     final previous = appdata.settings[86];
     try {
       // This request already follows a login. A second refusal is final.
       final res = await get("$baseUrl/setting?app_img_shunt=$index",
-          isRetry: _performingLogin);
+          isRetry: pending != null);
       final data = res.dataOrNull;
       final host = data is Map ? data['img_host'] : null;
       if (res.error || host is! String || host.trim().isEmpty) {
         throw StateError('Invalid image settings');
       }
+      if (pending != null) {
+        pending.image = host;
+        return;
+      }
       appdata.settings[86] = host;
-      if (!_performingLogin) await appdata.updateSettings();
+      await appdata.updateSettings();
     } catch (e) {
+      if (pending != null) rethrow;
       appdata.settings[86] = previous;
-      if (_performingLogin) rethrow;
       LogManager.addLog(LogLevel.error, "Network",
           "Failed to update image settings (${e.runtimeType})");
     }
@@ -734,29 +752,27 @@ class JmNetwork {
   }
 
   Future<Res<bool>> login(String account, String pwd) async {
-    // A rejected login can also set cookies. Keep the login and its settings
-    // request in a separate session until both files have been written.
-    final pending = CookieJar(ignoreExpires: true);
-    final result = await runZoned(() => _login(account, pwd),
+    final source = ComicSource.find('jm') ?? jm;
+    final attempt = source.beginLogin();
+    final pending = _PendingLogin();
+    final result = runZoned(
+        () => _login(account, pwd, source, attempt, pending),
         zoneValues: {_pendingLogin: pending});
-    if (result.success && result.dataOrNull == true) _active = pending;
-    return result;
+    _signingIn = result;
+    try {
+      return await result;
+    } finally {
+      if (identical(_signingIn, result)) _signingIn = null;
+    }
   }
 
-  Future<Res<bool>> _login(String account, String pwd) async {
-    final source = ComicSource.find('jm') ?? jm;
-    final previous = appdata.settings[17];
-    final previousImage = appdata.settings[86];
-    if (appdata.settings[15] == "1") {
-      var i = await selectDomain();
-      if (i != null) {
-        appdata.settings[17] = i.toString();
-        LogManager.addLog(LogLevel.info, "Network", "Selected JM API Stream ${i + 1}: ${domains[i]}");
-      }
-    }
-    _performingLogin = true;
-    var confirmed = false;
+  Future<Res<bool>> _login(String account, String pwd, ComicSource source,
+      LoginAttempt attempt, _PendingLogin pending) async {
     try {
+      if (appdata.settings[15] == "1") {
+        pending.route = await selectDomain();
+        if (!attempt.isCurrent) return LoginAttempt.changed;
+      }
       var res = await post("$baseUrl/login",
           "username=${Uri.encodeComponent(account)}&password=${Uri.encodeComponent(pwd)}");
       if (res.error) {
@@ -770,30 +786,31 @@ class JmNetwork {
           (int.tryParse('$uid') ?? 0) <= 0) {
         return const Res.error("Invalid login response");
       }
+      if (!attempt.isCurrent) return LoginAttempt.changed;
       await updateImgUrl(int.parse(appdata.settings[37]) + 1);
       final before = source.data;
-      final saved = await source.saveLogin({
-        'account': <String>[account, pwd],
-        'name': name,
-        'id': uid,
-      });
+      final saved = await attempt.save(account, pwd, {'name': name, 'id': uid});
       if (saved.error) return saved;
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      final previous = appdata.settings[17];
+      final previousImage = appdata.settings[86];
       try {
+        appdata.settings[17] = pending.route?.toString() ?? previous;
+        appdata.settings[86] = pending.image ?? previousImage;
         await appdata.updateSettings();
       } catch (_) {
-        source.data = before;
-        await source.saveData();
+        if (attempt.isCurrent) {
+          appdata.settings[17] = previous;
+          appdata.settings[86] = previousImage;
+          source.data = before;
+          await source.saveData();
+        }
         rethrow;
       }
-      confirmed = true;
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      _active = pending.cookies;
     } catch (_) {
       return const Res.error("Failed to confirm login");
-    } finally {
-      if (!confirmed) {
-        appdata.settings[17] = previous;
-        appdata.settings[86] = previousImage;
-      }
-      _performingLogin = false;
     }
     if (appdata.settings[88] == "1") {
       var res = await dailyChk(afterLogin: true);
@@ -815,7 +832,11 @@ class JmNetwork {
   }
 
   Future<void> logout() async {
-    await cookieJar.deleteAll();
+    (ComicSource.find('jm') ?? jm).invalidateLogin();
+    _signingIn = null;
+    final old = _active;
+    _active = CookieJar(ignoreExpires: true);
+    await old.deleteAll();
   }
 
   Future<void> likeComic(String id) async {

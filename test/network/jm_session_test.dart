@@ -38,6 +38,34 @@ class _Confirmed extends _Local {
       const Res({'img_host': 'cdn.example.invalid'});
 }
 
+class _Waiting extends _Confirmed {
+  _Waiting(super.baseUrl, {this.delaySettings = false});
+
+  final bool delaySettings;
+  final started = Completer<void>();
+  final release = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<Res<dynamic>> post(String url, String data) async {
+    calls++;
+    if (!delaySettings && calls == 1) {
+      started.complete();
+      await release.future;
+    }
+    return super.post(url, data);
+  }
+
+  @override
+  Future<void> updateImgUrl(int index) async {
+    await super.updateImgUrl(index);
+    if (delaySettings && !started.isCompleted) {
+      started.complete();
+      await release.future;
+    }
+  }
+}
+
 void main() {
   late HttpServer server;
   late _Local client;
@@ -96,6 +124,84 @@ void main() {
     final retained = await client.cookieJar.loadForRequest(origin);
     expect(retained.length == 1 && retained.single.value == 'old', isTrue);
   });
+
+  test('concurrent JM renewals use one pending session', () async {
+    final previous = jmNetwork;
+    addTearDown(() => jmNetwork = previous);
+    final waiting = _Waiting(client.baseUrl);
+    jmNetwork = waiting;
+    ComicSource.sources = [jm];
+    jm.data = {'account': ['sample', 'input']};
+    appdata.settings[37] = '0';
+    final first = jm.reLogin();
+    await waiting.started.future;
+    final second = jm.reLogin();
+    waiting.release.complete();
+    expect(await Future.wait([first, second]), [true, true]);
+    expect(waiting.calls, 1);
+  });
+
+  test('a delayed JM image setting cannot overwrite a second login', () async {
+    final previous = jmNetwork;
+    addTearDown(() => jmNetwork = previous);
+    final waiting = _Waiting(client.baseUrl, delaySettings: true);
+    jmNetwork = waiting;
+    ComicSource.sources = [jm];
+    jm.data = {'account': ['before', 'input']};
+    appdata.settings[37] = '0';
+    appdata.settings[86] = 'original.invalid';
+    final pending = jm.reLogin();
+    await waiting.started.future;
+    expect(appdata.settings[86], 'original.invalid');
+    expect((await waiting.login('other', 'input')).success, isTrue);
+    final active = waiting.cookieJar;
+    final file = File('${App.dataPath}/comic_source/jm.data');
+    final saved = file.readAsBytesSync();
+    waiting.release.complete();
+    expect(await pending, isFalse);
+    expect(identical(waiting.cookieJar, active), isTrue);
+    expect(listEquals(saved, file.readAsBytesSync()), isTrue);
+    await jm.loadData();
+    expect(jm.data['account'].first == 'other', isTrue);
+  });
+
+  for (final replace in [false, true]) {
+    test('JM ignores sign-in completed after account changes (replace=$replace)',
+        () async {
+      final previous = jmNetwork;
+      addTearDown(() => jmNetwork = previous);
+      final waiting = _Waiting(client.baseUrl);
+      jmNetwork = waiting;
+      ComicSource.sources = [jm];
+      jm.data = {'name': 'before', 'id': 1, 'account': ['before', 'input']};
+      appdata.settings[37] = '0';
+      appdata.settings[86] = 'before.invalid';
+      await jm.saveData();
+      await appdata.updateSettings(false);
+      final file = File('${App.dataPath}/settings');
+      final before = file.readAsBytesSync();
+      final pending = jm.reLogin();
+      await waiting.started.future;
+      if (replace) {
+        jm.data = {'account': ['other', 'input'], 'name': 'other'};
+      } else {
+        jm.data['account'] = null;
+        jm.account!.logout();
+      }
+      await jm.saveData();
+      waiting.release.complete();
+      final accepted = await pending;
+      final active = await waiting.cookieJar.loadForRequest(Uri.parse(client.baseUrl));
+      expect(jm.isLogin && jm.data['name'] == 'before', isFalse);
+      await jm.loadData();
+      expect(jm.isLogin, replace);
+      if (replace) expect(jm.data['name'], 'other');
+      expect(active.isEmpty, isTrue);
+      expect(accepted, isFalse);
+      expect(appdata.settings[86], 'before.invalid');
+      expect(listEquals(before, file.readAsBytesSync()), isTrue);
+    });
+  }
 
   for (final settings in [true, false]) {
     test('JM preserves both files when storage fails (settings=$settings)',
