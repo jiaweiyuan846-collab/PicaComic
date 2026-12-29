@@ -53,11 +53,22 @@ class PicacgNetwork {
     _user = value;
   }
 
+  // A late 401 may belong to a request sent before another request renewed
+  // the same account. Reuse that login, never replay under another account.
+  Future<bool> _refresh(Object? account, String sent) async {
+    if (account == null || !identical(account, picacg.data['account'])) {
+      return false;
+    }
+    if (token == sent && !await picacg.reLogin()) return false;
+    return token.isNotEmpty && identical(account, picacg.data['account']);
+  }
+
   Future<Res<Map<String, dynamic>>> get(String url,
       {CacheExpiredTime expiredTime = CacheExpiredTime.short,
       bool log = true,
       String? candidate,
       bool retry = true}) async {
+    final account = picacg.data['account'];
     final current = candidate ?? token;
     if (current.isEmpty) {
       await Future.delayed(const Duration(milliseconds: 500));
@@ -77,11 +88,8 @@ class PicacgNetwork {
         var jsonResponse = convert.jsonDecode(res.data) as Map<String, dynamic>;
         return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        if (!retry || candidate != null || token != current) {
-          return const Res.error("未登录");
-        }
-        var reLogin = await loginFromAppdata();
-        if (reLogin.error) {
+        if (!retry || candidate != null) return const Res.error("未登录");
+        if (!await _refresh(account, current)) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
         } else {
           return await get(url, expiredTime: expiredTime, log: log, retry: false);
@@ -114,6 +122,7 @@ class PicacgNetwork {
       await Future.delayed(const Duration(milliseconds: 500));
       return const Res(null, errorMessage: "未登录");
     }
+    final account = picacg.data['account'];
     final current = token;
     var dio = logDio();
     dio.options = getHeaders("post", current, url.replaceAll("$apiUrl/", ""));
@@ -140,12 +149,10 @@ class PicacgNetwork {
             convert.jsonDecode(res.data!) as Map<String, dynamic>;
         return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        if (!retry || token != current ||
-            url == '$api/auth/sign-in' || url == '$api/auth/register') {
+        if (!retry || url == '$api/auth/sign-in' || url == '$api/auth/register') {
           return const Res.error("未登录");
         }
-        var reLogin = await loginFromAppdata();
-        if (reLogin.error) {
+        if (!await _refresh(account, current)) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
         } else {
           return await post(url, data, retry: false);
@@ -237,15 +244,22 @@ class PicacgNetwork {
     if (token == "") {
       return const Res(true);
     }
-    final previous = picacg.data;
+    final account = picacg.data['account'];
     final current = token;
     final res = await getProfile();
     if (res.error) return Res.fromErrorRes(res);
-    if (!identical(previous, picacg.data) || current != token) {
+    if (!identical(account, picacg.data['account'])) {
       return const Res.error('Login changed');
     }
+    // Renewing the same account already saved its verified profile. Do not
+    // overwrite it with a response from before the renewal.
+    if (current != token) {
+      return token.isNotEmpty && user != null
+          ? const Res(true) : const Res.error('Login changed');
+    }
     final saved = await picacg.saveLogin({'user': res.data.toJson()});
-    if (saved.success && current == token) user = res.data;
+    if (saved.success && current == token &&
+        identical(account, picacg.data['account'])) user = res.data;
     return saved;
   }
 

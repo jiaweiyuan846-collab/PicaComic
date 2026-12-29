@@ -17,8 +17,6 @@ import 'package:pica_comic/tools/translations.dart';
 
 import '../comic_source.dart';
 
-int _loginAttempt = 0;
-
 final picacg = ComicSource.named(
   name: "picacg",
   key: "picacg",
@@ -56,35 +54,25 @@ final picacg = ComicSource.named(
   account: AccountConfig.named(
     login: (account, pwd) async {
       final source = ComicSource.find('picacg')!;
-      final attempt = ++_loginAttempt;
-      final previous = source.data;
-      final accountBefore = previous['account'];
-      bool current() => attempt == _loginAttempt &&
-          identical(previous, source.data) &&
-          identical(accountBefore, source.data['account']) &&
-          identical(ComicSource.find('picacg'), source);
+      final attempt = source.beginLogin();
 
       final res = await network.login(account, pwd);
       if (res.error) return Res.fromErrorRes(res);
-      if (!current()) return const Res.error('Login changed');
+      if (!attempt.isCurrent) return LoginAttempt.changed;
       final profile = await network.getProfile(true, res.data);
       if (profile.error) return Res.fromErrorRes(profile);
-      if (!current()) return const Res.error('Login changed');
-      final saved = await source.saveLogin({
-        'account': <String>[account, pwd],
+      final saved = await attempt.save(account, pwd, {
         'token': res.data,
         'user': profile.data.toJson(),
       });
       if (saved.error) return saved;
-      if (attempt != _loginAttempt || source.data['token'] != res.data) {
-        return const Res.error('Login changed');
-      }
+      if (!attempt.isCurrent) return LoginAttempt.changed;
       network.user = profile.data;
       return saved;
     },
     logout: () {
-      _loginAttempt++;
       final source = ComicSource.find('picacg')!;
+      source.invalidateLogin();
       source.data['user'] = null;
       source.data['token'] = null;
       PicacgNetwork.cache?.user = null;

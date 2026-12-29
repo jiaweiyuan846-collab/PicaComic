@@ -17,7 +17,7 @@ import '../fake_webdav.dart';
 class _Client extends Fake implements HttpClient {
   _Client(this.reply);
 
-  final _Response Function(Uri) reply;
+  final FutureOr<_Response> Function(Uri) reply;
 
   @override
   Duration? connectionTimeout;
@@ -27,7 +27,7 @@ class _Client extends Fake implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async =>
-      _Request(reply(url));
+      _Request(await reply(url));
 
   @override
   void close({bool force = false}) {}
@@ -110,11 +110,29 @@ class _Malformed extends _Response {
 }
 
 Future<T> _withResponses<T>(
-    _Response Function(Uri) reply, Future<T> Function() body) {
+    FutureOr<_Response> Function(Uri) reply, Future<T> Function() body) {
   return runZoned(
       () => HttpOverrides.runZoned(body, createHttpClient: (_) => _Client(reply)),
       zoneSpecification: ZoneSpecification(print: (_, __, ___, ____) {}));
 }
+
+_Response _signedIn() => _Response(200, {
+      'message': 'success',
+      'data': {'token': 'updated'}
+    });
+
+_Response _profile() => _Response(200, {
+      'data': {
+        'user': {
+          '_id': 'a',
+          'name': 'sample',
+          'email': '',
+          'exp': 1,
+          'level': 1,
+          'title': ''
+        }
+      }
+    });
 
 void main() {
   setUpAll(() async {
@@ -174,6 +192,82 @@ void main() {
       });
     }, () => network.getComicContent('1', 1));
     expect(result.error, isTrue);
+  });
+
+  for (final lateReply in [false, true]) {
+    test('search and favorites share one sign-in (late 401=$lateReply)', () async {
+      picacg.data['account'] = ['sample', 'input'];
+      var logins = 0;
+      final first = <String>{};
+      final both = Completer<void>();
+      final renewed = Completer<void>();
+      final results = await _withResponses((uri) async {
+        if (uri.path.endsWith('/sign-in')) {
+          logins++;
+          return _signedIn();
+        }
+        if (uri.path.endsWith('/profile')) return _profile();
+        if (first.add(uri.path)) {
+          if (first.length == 2) both.complete();
+          await both.future;
+          if (lateReply && uri.path.endsWith('/favourite')) await renewed.future;
+          return _Response(401, {});
+        }
+        return _Response(200, {
+          'data': {
+            'comics': {'docs': [], 'pages': 1}
+          }
+        });
+      }, () => Future.wait([
+        network.search('sample', 'dd', 1).whenComplete(renewed.complete),
+        network.getFavorites(1, false),
+      ]));
+      expect(results.map((r) => r.success), [true, true]);
+      expect(logins, 1);
+    });
+  }
+
+  test('refreshing an expired profile accepts its own new sign-in', () async {
+    picacg.data['account'] = ['sample', 'input'];
+    var profiles = 0;
+    final result = await _withResponses((uri) {
+      if (uri.path.endsWith('/sign-in')) return _signedIn();
+      return ++profiles == 1 ? _Response(401, {}) : _profile();
+    }, network.updateProfile);
+    expect(result.success, isTrue);
+    expect(network.user?.name, 'sample');
+    await picacg.loadData();
+    expect(network.user?.name, 'sample');
+  });
+
+  test('do not replay a delayed 401 under a replacement account', () async {
+    picacg.data['account'] = ['sample', 'input'];
+    var calls = 0;
+    final result = await _withResponses((uri) {
+      calls++;
+      picacg.data = {...picacg.data, 'account': ['other', 'input']};
+      return _Response(401, {});
+    }, () => network.getFavorites(1, false));
+    expect(result.error, isTrue);
+    expect(calls, 1);
+  });
+
+  test('concurrent rejected renewals are shared and a later retry can proceed',
+      () async {
+    picacg.data['account'] = ['sample', 'input'];
+    var logins = 0;
+    await _withResponses((uri) {
+      if (uri.path.endsWith('/sign-in')) {
+        return ++logins == 1 ? _Response(401, {}) : _signedIn();
+      }
+      return _profile();
+    }, () async {
+      final results = await Future.wait([picacg.reLogin(), picacg.reLogin()]);
+      expect(results, [false, false]);
+      expect(logins, 1);
+      expect(await picacg.reLogin(), isTrue);
+      expect(logins, 2);
+    });
   });
 
   test('a rejected sign-in never retries with the stored account', () async {

@@ -147,13 +147,12 @@ class ComicSourceParser {
 
     Future<Res<bool>> login(account, pwd) async {
       try {
+        final attempt = ComicSource.find(_key!)!.beginLogin();
         await JsEngine().runCode("""
           ComicSource.sources.$_key.account.login(${jsonEncode(account)}, 
           ${jsonEncode(pwd)})
         """);
-        var source = ComicSource.sources
-            .firstWhere((element) => element.key == _key);
-        return await source.saveLogin({'account': <String>[account, pwd]});
+        return await attempt.save(account, pwd);
       } catch (e) {
         log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
         return const Res.error("Login failed");
@@ -161,6 +160,7 @@ class ComicSourceParser {
     }
 
     void logout(){
+      ComicSource.find(_key!)?.invalidateLogin();
       JsEngine().runCode("ComicSource.sources.$_key.account.logout()");
     }
 
