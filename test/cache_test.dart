@@ -114,6 +114,24 @@ void main() {
     expect(page.getFile().readAsBytesSync(), png);
   });
 
+  test('abandoning a page before the request releases its cache file', () async {
+    final first = await ImageManager().getImage('unused').first;
+    expect(first.finished, isFalse);
+    await CacheManager().clear();
+    expect(first.getFile().existsSync(), isFalse);
+    expect(ImageManager.haveTask, isFalse);
+  });
+
+  test('a missing source does not block a later image or thumbnail', () async {
+    addTearDown(ImageManager.clearTasks);
+    final images = ImageManager();
+    await expectLater(images.getCustomImage('page', 'id', 'ep', 'missing').last,
+        throwsA(anything));
+    await expectLater(images.getCustomThumbnail('cover', 'missing').last,
+        throwsA(anything));
+    expect(ImageManager.loadingItems, isEmpty);
+  });
+
   test('waiting for an image neither delays the first nor lets two in',
       () async {
     final images = ImageManager();

@@ -117,6 +117,7 @@ class ImageManager {
         loadingItems[url] = progress;
       }
       await cachingFile.close();
+      caching = null;
       var ext = getExt(dioRes);
       CacheManager().setType(key, ext);
       var result = imageData.takeBytes();
@@ -129,7 +130,6 @@ class ImageManager {
         ext,
       );
     } catch (e, s) {
-      caching?.cancel();
       log("$e\n$s", "Network", LogLevel.error);
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
@@ -139,6 +139,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      await caching?.cancel();
       if (limited) {
         ehgtLoading--;
       }
@@ -395,6 +396,7 @@ class ImageManager {
       }
 
       await cachingFile.close();
+      caching = null;
       var result = data.takeBytes();
       var ext = detectFileType(result).ext.replaceFirst(('.'), '');
       CacheManager().setType(key, ext);
@@ -407,7 +409,6 @@ class ImageManager {
         ext,
       );
     } catch (e, s) {
-      caching?.cancel();
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
@@ -417,6 +418,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      await caching?.cancel();
       loadingItems.remove(cacheKey);
     }
   }
@@ -484,12 +486,12 @@ class ImageManager {
         loadingItems[image.hash] = progress;
       }
       await cachingFile.close();
+      caching = null;
       var ext = getExt(res);
       CacheManager().setType(key, ext);
       yield DownloadProgress(currentBytes, currentBytes, url, savePath,
           data.takeBytes(), ext);
     } catch (e) {
-      caching?.cancel();
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
         if (statusCode != null && statusCode >= 400 && statusCode < 500) {
@@ -498,6 +500,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      await caching?.cancel();
       loadingItems.remove(image.hash);
     }
   }
@@ -569,6 +572,7 @@ class ImageManager {
       }
       await cachingFile.writeBytes(bytes);
       await cachingFile.close();
+      caching = null;
       CacheManager().setType(key, ext);
       progress = DownloadProgress(
         bytes.length,
@@ -580,7 +584,6 @@ class ImageManager {
       );
       yield progress;
     } catch (e) {
-      caching?.cancel();
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
         if (statusCode != null && statusCode >= 400 && statusCode < 500) {
@@ -589,6 +592,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      await caching?.cancel();
       loadingItems.remove(urlWithoutParam);
     }
   }
@@ -603,19 +607,16 @@ class ImageManager {
     await wait(cacheKey);
     loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
 
-    var cache = await CacheManager().findCache(cacheKey);
-    if (cache != null) {
-      yield DownloadProgress(1, 1, cacheKey, cache);
-      loadingItems.remove(cacheKey);
-      return;
-    }
-
     CachingFile? caching;
-
-    var source = ComicSource.find(sourceKey) ??
-        (throw "Unknown Comic Source $sourceKey");
-
     try {
+      final cache = await CacheManager().findCache(cacheKey);
+      if (cache != null) {
+        yield DownloadProgress(1, 1, cacheKey, cache);
+        return;
+      }
+
+      final source = ComicSource.find(sourceKey) ??
+          (throw "Unknown Comic Source $sourceKey");
       Map<String, dynamic> config;
 
       if (source.getImageLoadingConfig == null) {
@@ -675,6 +676,7 @@ class ImageManager {
       var ext = getExt(res);
       CacheManager().setType(cacheKey, ext);
       await caching.close();
+      caching = null;
       var length = result?.length ?? imageData.length;
       yield DownloadProgress(
         length,
@@ -685,7 +687,6 @@ class ImageManager {
         ext,
       );
     } catch (e) {
-      caching?.cancel();
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
         if (statusCode != null && statusCode >= 400 && statusCode < 500) {
@@ -694,6 +695,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      await caching?.cancel();
       loadingItems.remove(cacheKey);
     }
   }
@@ -716,19 +718,16 @@ class ImageManager {
     await wait(cacheKey);
     loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
 
-    var cache = await CacheManager().findCache(cacheKey);
-    if (cache != null) {
-      yield DownloadProgress(1, 1, cacheKey, cache);
-      loadingItems.remove(cacheKey);
-      return;
-    }
-
     CachingFile? caching;
-
-    var source = ComicSource.find(sourceKey) ??
-        (throw "Unknown Comic Source $sourceKey");
-
     try {
+      final cache = await CacheManager().findCache(cacheKey);
+      if (cache != null) {
+        yield DownloadProgress(1, 1, cacheKey, cache);
+        return;
+      }
+
+      final source = ComicSource.find(sourceKey) ??
+          (throw "Unknown Comic Source $sourceKey");
       Map<String, dynamic> config;
 
       if (source.getThumbnailLoadingConfig == null) {
@@ -784,11 +783,11 @@ class ImageManager {
       }
 
       await caching.close();
+      caching = null;
       yield DownloadProgress(
           1, 1, url, savePath, result ?? imageData.takeBytes());
     } catch (e) {
       Log.error("Network", "Failed to load a image:\nUrl:$url\nError:$e");
-      caching?.cancel();
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
         if (statusCode != null && statusCode >= 400 && statusCode < 500) {
@@ -797,6 +796,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      await caching?.cancel();
       loadingItems.remove(cacheKey);
     }
   }
