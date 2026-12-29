@@ -190,11 +190,13 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   }
 
   static void update(ComicSource source) async {
-    ComicSource.sources.remove(source);
-    if (!source.url.isURL) {
+    final address = Uri.tryParse(source.url);
+    if (address == null || !address.hasScheme || address.host.isEmpty) {
       showToast(message: "Invalid url config");
+      return;
     }
     bool cancel = false;
+    bool parsing = false;
     var controller = showLoadingDialog(App.globalContext!,
         onCancel: () => cancel = true, barrierDismissible: false);
     try {
@@ -202,12 +204,22 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
           options: Options(responseType: ResponseType.plain));
       if (cancel) return;
       controller.close();
-      await ComicSourceParser().parse(res.data!, source.filePath);
+      // The parser checks for duplicate keys. Leave the active source alone
+      // until the replacement has downloaded and cancellation is no longer possible.
+      if (!ComicSource.sources.remove(source)) return;
+      parsing = true;
+      final parsed = await ComicSourceParser().parse(res.data!, source.filePath);
+      if (parsed.key != source.key) {
+        throw const FormatException('Invalid source key');
+      }
       File(source.filePath).replaceWithStringSync(res.data!);
-    } catch (e) {
+    } catch (_) {
       if (cancel) return;
-      showToast(message: e.toString());
+      showToast(message: "更新失败".tl);
+    } finally {
+      controller.close();
     }
+    if (!parsing) return;
     await ComicSource.reload();
     MyApp.updater?.call();
   }
@@ -307,7 +319,10 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   // }
 
   Future<void> handleAddSource(String url) async {
-    if (url.isEmpty) {
+    if (url.isEmpty) return;
+    final address = Uri.tryParse(url);
+    if (address == null || !address.hasScheme || address.host.isEmpty) {
+      showToast(message: "Invalid url config");
       return;
     }
     var splits = url.split("/");
@@ -322,9 +337,10 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       if (cancel) return;
       controller.close();
       await addSource(res.data!, fileName);
-    } catch (e) {
-      if (cancel) return;
-      showToast(message: e.toString());
+    } catch (_) {
+      if (!cancel) showToast(message: "添加失败".tl);
+    } finally {
+      controller.close();
     }
   }
 

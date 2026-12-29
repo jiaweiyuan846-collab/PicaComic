@@ -29,6 +29,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('invalid update address keeps the source enabled', (tester) async {
+    await show(tester);
+    await tester.tap(find.byIcon(Icons.update));
+    expect(ComicSource.find('fake'), isNotNull);
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.byType(Dialog), findsNothing);
+  });
+
   testWidgets('unsuccessful file deletion keeps the source', (tester) async {
     await show(tester);
     await tester.tap(find.byIcon(Icons.delete));
