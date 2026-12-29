@@ -178,15 +178,7 @@ final jm = ComicSource.named(
   ),
   account: AccountConfig.named(
     registerWebsite: "https://18comic.vip/signup",
-    login: (account, pwd) async {
-      var res = await jmNetwork.login(account, pwd);
-      if (res.error || res.dataOrNull != true) return res;
-      var a = <String>[account, pwd];
-      var source = ComicSource.find('jm')!;
-      source.data['account'] = a;
-      source.saveData();
-      return res;
-    },
+    login: (account, pwd) => jmNetwork.login(account, pwd),
     logout: () {
       jmNetwork.logout();
     },

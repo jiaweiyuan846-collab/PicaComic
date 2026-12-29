@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show ComicSource;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -735,6 +736,7 @@ class JmNetwork {
 
   Future<Res<bool>> login(String account, String pwd) async {
 
+    final source = ComicSource.find('jm') ?? jm;
     final previous = appdata.settings[17];
     if (appdata.settings[15] == "1") {
       var i = await selectDomain();
@@ -760,9 +762,13 @@ class JmNetwork {
         return const Res.error("Invalid login response");
       }
       await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+      final saved = await source.saveLogin({
+        'account': <String>[account, pwd],
+        'name': name,
+        'id': uid,
+      });
+      if (saved.error) return saved;
       confirmed = true;
-      jm.data['name'] = name;
-      jm.data['id'] = uid;
     } catch (_) {
       return const Res.error("Failed to confirm login");
     } finally {

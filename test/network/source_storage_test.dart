@@ -28,7 +28,7 @@ bool _hasQuickJs() {
 void main() {
   final withJs = _hasQuickJs();
   test(withJs
-      ? 'parsing the account does not retain a native function after disposal'
+      ? 'custom login waits for a successful source file replacement'
       : 'failed source file replacement preserves the saved account', () async {
     final root = await initTestApp();
     addTearDown(() => root.deleteSync(recursive: true));
@@ -63,7 +63,15 @@ class Sample extends ComicSource {
 ''', 'test');
     ComicSource.sources.add(parsed);
     await Future<void>.delayed(const Duration(milliseconds: 80));
-    expect(parsed.account!.login, isNotNull);
+    final before = parsed.data['account'];
+    final login = parsed.account!.login!;
+    expect((await login('next', 'input')).error, isTrue);
+    expect(identical(parsed.data['account'], before), isTrue);
+    await source.loadData();
+    expect(source.data['account'].first == 'before', isTrue);
     block.deleteSync();
+    expect((await login('next', 'input')).data, isTrue);
+    await source.loadData();
+    expect(source.data['account'].first == 'next', isTrue);
   });
 }

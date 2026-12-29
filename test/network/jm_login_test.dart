@@ -42,6 +42,16 @@ class _RejectedSettings extends JmNetwork {
   }
 }
 
+class _Blocked extends ComicSource {
+  _Blocked() : super.named(key: 'jm', name: 'test', filePath: 'test');
+
+  @override
+  Future<void> saveData() async {
+    await Future<void>.delayed(Duration.zero);
+    throw const FileSystemException('simulated storage failure');
+  }
+}
+
 void main() {
   final original = jmNetwork;
   setUpAll(() async {
@@ -98,5 +108,17 @@ void main() {
     expect(result.error, isTrue);
     expect(client.attempts, 1);
     expect(jm.data['name'] == 'before', isTrue);
+  });
+
+  test('a JM storage failure is reported and restores the prior user', () async {
+    final source = _Blocked()..data = jm.data;
+    ComicSource.sources = [source];
+    jmNetwork = _Login({'username': 'sample', 'uid': 2});
+    final before = source.data['account'];
+    final result = await jm.account!.login!('sample', 'input');
+    expect(result.error, isTrue);
+    expect(identical(source.data['account'], before), isTrue);
+    expect(source.data['name'] == 'before', isTrue);
+    expect(source.data['id'] == '1', isTrue);
   });
 }

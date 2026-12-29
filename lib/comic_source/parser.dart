@@ -153,12 +153,10 @@ class ComicSourceParser {
         """);
         var source = ComicSource.sources
             .firstWhere((element) => element.key == _key);
-        source.data["account"] = <String>[account, pwd];
-        source.saveData();
-        return const Res(true);
-      } catch (e, s) {
-        log("$e\n$s", "Network", LogLevel.error);
-        return Res.error(e.toString());
+        return await source.saveLogin({'account': <String>[account, pwd]});
+      } catch (e) {
+        log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
+        return const Res.error("Login failed");
       }
     }
 
