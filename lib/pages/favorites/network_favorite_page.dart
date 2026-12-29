@@ -306,9 +306,41 @@ class _CreateFolderDialog extends StatefulWidget {
 }
 
 class _CreateFolderDialogState extends State<_CreateFolderDialog> {
-  var controller = TextEditingController();
-  var focusNode = FocusNode();
+  final controller = TextEditingController();
+  final focusNode = FocusNode();
   bool loading = false;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (loading) return;
+    setState(() => loading = true);
+    Res<bool> result;
+    try {
+      result = await widget.data.addFolder!(controller.text);
+    } catch (_) {
+      result = Res.error("添加收藏失败".tl);
+    }
+    if (!mounted || ModalRoute.of(context)?.isActive == false) return;
+    if (result.error || result.dataOrNull != true) {
+      setState(() => loading = false);
+      showToast(message: result.errorMessage ?? "添加收藏失败".tl);
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      route.navigator!.removeRoute(route);
+    } else {
+      context.pop();
+    }
+    showToast(message: "成功创建".tl);
+    widget.updateState();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -342,23 +374,7 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
               height: 35,
               child: Center(
                 child: TextButton(
-                    onPressed: () {
-                      setState(() {
-                        loading = true;
-                      });
-                      widget.data.addFolder!(controller.text).then((b) {
-                        if (b.error) {
-                          showToast(message: b.errorMessage!);
-                          setState(() {
-                            loading = false;
-                          });
-                        } else {
-                          context.pop();
-                          showToast(message: "成功创建".tl);
-                          widget.updateState();
-                        }
-                      });
-                    },
+                    onPressed: _submit,
                     child: Text("提交".tl)),
               ))
       ],
