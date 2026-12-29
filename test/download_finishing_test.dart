@@ -27,6 +27,7 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/save_image.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'fake_webdav.dart';
@@ -267,6 +268,15 @@ void main() {
     expect(other.readAsStringSync(), 'keep');
     expect(File(out).lengthSync(), greaterThan(0));
   }, skip: zipMissing);
+
+  test('a failed favorite image copy leaves no empty image on retry', () async {
+    final source = File('${root.path}/retry.png');
+    await expectLater(persistentCurrentImage(source, 'owner'),
+        throwsA(isA<FileSystemException>()));
+    source.writeAsBytesSync(png);
+    final saved = await persistentCurrentImage(source, 'owner');
+    expect(File(saved).readAsBytesSync(), png);
+  });
 
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
