@@ -1,9 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/built_in/jm.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cache_network.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 
 import '../fake_webdav.dart';
@@ -13,6 +19,23 @@ class _Local extends JmNetwork {
 
   @override
   final String baseUrl;
+}
+
+class _Confirmed extends _Local {
+  _Confirmed(super.baseUrl);
+
+  @override
+  Future<Res<dynamic>> post(String url, String data) async {
+    await cookieJar.saveFromResponse(Uri.parse(baseUrl), [Cookie('test', 'new')]);
+    return const Res({'username': 'sample', 'uid': 2});
+  }
+
+  @override
+  Future<Res<dynamic>> get(String url,
+          {Map<String, String>? header,
+          CacheExpiredTime expiredTime = CacheExpiredTime.long,
+          bool isRetry = false}) async =>
+      const Res({'img_host': 'cdn.example.invalid'});
 }
 
 void main() {
@@ -73,4 +96,44 @@ void main() {
     final retained = await client.cookieJar.loadForRequest(origin);
     expect(retained.length == 1 && retained.single.value == 'old', isTrue);
   });
+
+  for (final settings in [true, false]) {
+    test('JM preserves both files when storage fails (settings=$settings)',
+        () async {
+      final previous = jmNetwork;
+      addTearDown(() => jmNetwork = previous);
+      jmNetwork = _Confirmed(client.baseUrl);
+      final origin = Uri.parse(client.baseUrl);
+      await jmNetwork.cookieJar.saveFromResponse(origin, [Cookie('test', 'old')]);
+      ComicSource.sources = [jm];
+      jm.data = {'name': 'before', 'id': 1, 'account': ['before', 'input']};
+      appdata.settings[37] = '0';
+      appdata.settings[86] = 'previous.invalid';
+      await jm.saveData();
+      await appdata.updateSettings(false);
+      final file = File('${App.dataPath}/settings');
+      final before = file.readAsBytesSync();
+      final target = settings ? 'settings' : 'comic_source/jm.data';
+      final block = Directory('${App.dataPath}/$target.tmp')..createSync();
+      addTearDown(() {
+        if (block.existsSync()) block.deleteSync();
+      });
+      final login = jm.account!.login!;
+      expect((await login('sample', 'input')).error, isTrue);
+      expect(jm.data['name'] == 'before', isTrue);
+      await jm.loadData();
+      expect(jm.data['account'].first == 'before', isTrue);
+      expect(appdata.settings[86] == 'previous.invalid', isTrue);
+      expect(listEquals(before, file.readAsBytesSync()), isTrue);
+      final saved = await jmNetwork.cookieJar.loadForRequest(origin);
+      expect(saved.length == 1 && saved.first.value == 'old', isTrue);
+      block.deleteSync();
+      expect((await login('sample', 'input')).data, isTrue);
+      await jm.loadData();
+      expect(jm.data['name'] == 'sample', isTrue);
+      expect(appdata.settings[86] == 'cdn.example.invalid', isTrue);
+      expect((await jmNetwork.cookieJar.loadForRequest(origin))
+          .single.value == 'new', isTrue);
+    });
+  }
 }

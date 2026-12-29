@@ -345,7 +345,7 @@ class JmNetwork {
         throw StateError('Invalid image settings');
       }
       appdata.settings[86] = host;
-      await appdata.updateSettings();
+      if (!_performingLogin) await appdata.updateSettings();
     } catch (e) {
       appdata.settings[86] = previous;
       if (_performingLogin) rethrow;
@@ -746,6 +746,7 @@ class JmNetwork {
   Future<Res<bool>> _login(String account, String pwd) async {
     final source = ComicSource.find('jm') ?? jm;
     final previous = appdata.settings[17];
+    final previousImage = appdata.settings[86];
     if (appdata.settings[15] == "1") {
       var i = await selectDomain();
       if (i != null) {
@@ -770,17 +771,28 @@ class JmNetwork {
         return const Res.error("Invalid login response");
       }
       await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+      final before = source.data;
       final saved = await source.saveLogin({
         'account': <String>[account, pwd],
         'name': name,
         'id': uid,
       });
       if (saved.error) return saved;
+      try {
+        await appdata.updateSettings();
+      } catch (_) {
+        source.data = before;
+        await source.saveData();
+        rethrow;
+      }
       confirmed = true;
     } catch (_) {
       return const Res.error("Failed to confirm login");
     } finally {
-      if (!confirmed) appdata.settings[17] = previous;
+      if (!confirmed) {
+        appdata.settings[17] = previous;
+        appdata.settings[86] = previousImage;
+      }
       _performingLogin = false;
     }
     if (appdata.settings[88] == "1") {
