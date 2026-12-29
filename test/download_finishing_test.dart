@@ -157,6 +157,49 @@ void main() {
     };
   }
 
+  test('closing during an unwritable queue flush keeps the new task', () async {
+    addComic();
+    await settle();
+    final block = Directory('${manager.path}/newDownload.json.tmp')..createSync();
+    addComic('202', 'Next');
+    manager.dispose();
+    await settle();
+    block.deleteSync();
+    await manager.init();
+    expect(savedIds(), ['Ht201', 'Ht202']);
+    expect(manager.isQueued('Ht202'), isTrue);
+  });
+
+  test('a failed queue write is retried before reopening the library', () async {
+    addComic();
+    await settle();
+    final block = Directory('${manager.path}/newDownload.json.tmp')..createSync();
+    addComic('202', 'Next');
+    await settle();
+    expect(savedIds(), ['Ht201']);
+    block.deleteSync();
+    manager.dispose();
+    await manager.init();
+    expect(manager.downloading.map((item) => item.id), ['Ht201', 'Ht202']);
+    expect(savedIds(), ['Ht201', 'Ht202']);
+  });
+
+  test('a failed final queue write prevents a library swap', () async {
+    final staged = createLibrary();
+    manager.copyIndex(staged);
+    final block = Directory('${manager.path}/newDownload.json.tmp')..createSync();
+    final task = addComic();
+    await settle();
+    await expectLater(
+        manager.replaceLibrary(staged).then((finish) => finish(false)),
+        throwsA(isA<FileSystemException>()));
+    expect(manager.downloading.single, same(task));
+    block.deleteSync();
+    manager.dispose();
+    await manager.init();
+    expect(manager.isQueued(task.id), isTrue);
+  });
+
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
     await settle();

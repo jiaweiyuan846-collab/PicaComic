@@ -259,8 +259,11 @@ class DownloadManager with _DownloadDb implements Listenable {
           transform && containsAppData(oldPath)) {
         return "下载目录不能与应用数据目录重叠".tl;
       }
-      if (_saveTimer != null) await _saveInfo(flush: true);
       await idle;
+      if ((_saveTimer != null || _writeFailed) &&
+          !await _saveInfo(flush: true)) {
+        throw const FileSystemException('Failed to save download queue');
+      }
       // Every change to the library is recorded in the database.
       int changes() =>
           oldDb.select("SELECT total_changes()").first.columnAt(0) as int;
@@ -577,7 +580,9 @@ class DownloadManager with _DownloadDb implements Listenable {
         incoming.createSync();
         await copyDirectory(staged, incoming);
       }
-      await _saveInfo(flush: true);
+      if (!await _saveInfo(flush: true)) {
+        throw const FileSystemException('Failed to save download queue');
+      }
       for (final row in _db!.select("SELECT directory FROM download")) {
         owned.add(sanitizeFileName(row["directory"]));
       }
@@ -761,6 +766,15 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   void dispose() {
     _runInit = false;
+    // A new empty library also schedules a timer, but has no changes to save.
+    final pendingProgress = _saveTimer != null &&
+        (_finishing.isNotEmpty || downloading.isNotEmpty);
+    if (_db != null && (pendingProgress || _writing != null || _writeFailed)) {
+      // Keep the old queue alive until this last write, even if the pending
+      // write fails after dispose. Do not reuse a blocked .tmp file.
+      unawaited(_writeInfo(closing: true));
+    }
+    _writeFailed = false;
     _saveTimer?.cancel();
     _saveTimer = null;
     if (path != null) clearExpectedLayouts(path);
@@ -778,6 +792,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   Future<void> init() async {
     if (_runInit) return;
     _runInit = true;
+    await _writing;
     await _getPath();
     await _getInfo();
     await _initDb();
@@ -845,6 +860,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   List<DownloadingItem>? _writeFinishing;
 
   bool _writeQueued = false;
+  bool _writeFailed = false;
 
   ///储存当前的下载队列信息, 每完成一张图片的下载调用一次
   ///
@@ -866,13 +882,13 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   /// 依次写入, 并且先写入临时文件, 避免中断后留下损坏的队列
-  Future<bool> _writeInfo() {
+  Future<bool> _writeInfo({bool closing = false}) {
     // [dispose] can replace all of them before it is written.
     final finishing = _finishing;
     final queue = downloading;
     final file = "$path${pathSep}newDownload.json";
     // 批量添加任务时, 尚未开始的写入会包含之后的变化
-    if (_writeQueued && identical(_writeFinishing, finishing)) {
+    if (!closing && _writeQueued && identical(_writeFinishing, finishing)) {
       return _writing!;
     }
     _writeQueued = true;
@@ -884,8 +900,13 @@ class DownloadManager with _DownloadDb implements Listenable {
         _writeFinishing = null;
       }
       var saved = false;
+      File? reserved;
       try {
-        var temp = File("$file.tmp");
+        if (closing) {
+          reserved = await File('$file.${DateTime.now().microsecondsSinceEpoch}.tmp')
+              .create(exclusive: true);
+        }
+        final temp = reserved ?? File("$file.tmp");
         await temp.writeAsString(_encodeQueue(finishing.followedBy(queue)),
             flush: true);
         await temp.rename(file);
@@ -894,7 +915,11 @@ class DownloadManager with _DownloadDb implements Listenable {
         LogManager.addLog(
             LogLevel.error, "IO", "Failed to save download queue\n$e\n$s");
       }
-      if (identical(_writing, current)) _writing = null;
+      if (!saved) await reserved?.deleteIgnoreError();
+      if (identical(_writing, current)) {
+        if (identical(_finishing, finishing)) _writeFailed = !saved;
+        _writing = null;
+      }
       return saved;
     });
     return _writing = current;
@@ -1012,6 +1037,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     // The queue of another library must not be written.
     if (!identical(queue, downloading)) return;
     await _saveInfo(flush: true);
+    if (!identical(queue, downloading)) return;
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
       //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停, 或已重新开始
