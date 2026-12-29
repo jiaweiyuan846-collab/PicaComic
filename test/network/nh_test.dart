@@ -60,4 +60,22 @@ void main() {
     expect(result.error, isTrue);
     expect(count, lessThan(9));
   });
+
+  test('search pagination reads only the page value, never query digits',
+      () async {
+    server.listen((request) async {
+      request.response.write('''
+        <div class="gallery" data-tags="16346">
+          <a href="/g/1/"><img src="example"></a>
+          <div class="caption">Title</div>
+        </div>
+        <section class="pagination">
+          <a class="last" href="?q=123&amp;page=5">Last</a>
+        </section>''');
+      await request.response.close();
+    });
+    final result = await client.search('123', 1);
+    expect(result.subData, 5);
+    expect(result.data.single.lang, 'Unknown');
+  });
 }

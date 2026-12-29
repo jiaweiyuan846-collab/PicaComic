@@ -102,7 +102,7 @@ class NhentaiNetwork {
     var name = comicDom.querySelector("div.caption")!.text;
     var id = comicDom.querySelector("a")!.attributes["href"]!.nums;
     var lang = "Unknown";
-    var tags = comicDom.attributes["data-tags"] ?? "";
+    final tags = (comicDom.attributes["data-tags"] ?? "").split(' ');
     if (tags.contains("12227")) {
       lang = "English";
     } else if (tags.contains("6346")) {
@@ -111,7 +111,7 @@ class NhentaiNetwork {
       lang = "中文";
     }
     var tagsRes = <String>[];
-    for (var tag in tags.split(" ")) {
+    for (var tag in tags) {
       if (nhentaiTags[tag] != null) {
         tagsRes.add(nhentaiTags[tag]!);
       }
@@ -179,6 +179,15 @@ class NhentaiNetwork {
     }
   }
 
+  int _lastPage(Document document, int page) {
+    final href = document
+        .querySelector('section.pagination > a.last')
+        ?.attributes['href'];
+    final value = Uri.tryParse(href ?? '')?.queryParameters['page'];
+    final last = int.tryParse(value ?? '');
+    return last == null || last < page ? page : last;
+  }
+
   Future<Res<List<NhentaiComicBrief>>> search(String keyword, int page,
       [NhentaiSort sort = NhentaiSort.recent]) async {
     if (appdata.searchHistory.contains(keyword)) {
@@ -196,11 +205,6 @@ class NhentaiNetwork {
 
       var comicDoms = document.querySelectorAll("div.gallery");
 
-      var lastPagination = document
-          .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
-
       Future.microtask(() {
         try {
           StateController.find<PreSearchController>().update();
@@ -216,7 +220,7 @@ class NhentaiNetwork {
       return Res(
           removeNullValue(List.generate(
               comicDoms.length, (index) => parseComic(comicDoms[index]))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: _lastPage(document, page));
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
       return Res(null, errorMessage: "Failed to Parse Data: $e");
@@ -375,14 +379,11 @@ class NhentaiNetwork {
     try {
       var document = parse(res.data);
       var comics = document.querySelectorAll("div.gallery");
-      var lastPagination = document
-          .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
+
       return Res(
           removeNullValue(List.generate(
               comics.length, (index) => parseComic(comics[index]))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: _lastPage(document, page));
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
       return Res(null, errorMessage: "Failed to Parse Data: $e");
@@ -433,11 +434,6 @@ class NhentaiNetwork {
 
       var comicDoms = document.querySelectorAll("div.gallery");
 
-      var lastPagination = document
-          .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
-
       Future.microtask(() {
         try {
           StateController.find<PreSearchController>().update();
@@ -453,7 +449,7 @@ class NhentaiNetwork {
       return Res(
           removeNullValue(List.generate(
               comicDoms.length, (index) => parseComic(comicDoms[index]))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: _lastPage(document, page));
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
       return Res(null, errorMessage: "Failed to Parse Data: $e");
