@@ -115,7 +115,7 @@ class PreSearchController extends StateController {
   String target = '';
 
   SearchPageData get searchPageData =>
-      ComicSource.find(target)!.searchPageData!;
+      ComicSource.find(target)?.searchPageData ?? const SearchPageData(null, null);
 
   var options = <String>[];
 
@@ -146,8 +146,9 @@ class PreSearchController extends StateController {
   PreSearchController() {
     var searchSource = <String>[];
     for (var source in ComicSource.sources) {
-      searchSource.add(source.key);
+      if (source.searchPageData != null) searchSource.add(source.key);
     }
+    if (searchSource.isEmpty) return;
     if (!searchSource.contains(appdata.appSettings.initialSearchTarget)) {
       appdata.appSettings.initialSearchTarget = searchSource.first;
       appdata.updateSettings();
@@ -171,6 +172,10 @@ class PreSearchPage extends StatelessWidget {
   final FocusNode _focusNode = FocusNode();
 
   void search([String? s, String? type]) {
+    if (ComicSource.find(type ?? searchController.target)?.searchPageData == null) {
+      showToast(message: "没有可用的漫画源".tl);
+      return;
+    }
     var keyword = (s ?? controller.text).trim();
 
     if (searchController.language != null &&

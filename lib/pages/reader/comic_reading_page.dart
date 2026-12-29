@@ -407,8 +407,12 @@ class ComicReadingPage extends StatelessWidget {
               if (appdata.settings[7] == "1" && !logic.replaced) {
                 if (logic.listenVolume == null) {
                   logic.listenVolume = ListenVolumeController(
-                      () => logic.jumpToLastPage(),
-                      () => logic.jumpToNextPage());
+                      () {
+                        if (logic._canRead) logic.jumpToLastPage();
+                      },
+                      () {
+                        if (logic._canRead) logic.jumpToNextPage();
+                      });
                   logic.listenVolume!.listenVolumeChange();
                 }
               } else if (logic.listenVolume != null) {
@@ -470,12 +474,16 @@ class ComicReadingPage extends StatelessWidget {
                 ),
               );
 
-              return KeyboardListener(
-                focusNode: logic.focusNode,
-                autofocus: true,
-                onKeyEvent: logic.handleKeyboard,
-                child: body,
-              );
+              return Builder(builder: (context) {
+                logic._route = ModalRoute.of(context);
+                logic._checkVisibility();
+                return KeyboardListener(
+                  focusNode: logic.focusNode,
+                  autofocus: true,
+                  onKeyEvent: logic.handleKeyboard,
+                  child: body,
+                );
+              });
             } else {
               return buildErrorView(logic, context);
             }

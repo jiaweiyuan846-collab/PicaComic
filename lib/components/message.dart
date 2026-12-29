@@ -77,6 +77,9 @@ class OverlayWidget extends StatefulWidget {
 
   final Widget child;
 
+  // Kept outside the navigator and its transient overlays, including toasts.
+  static final lockScreen = ValueNotifier<Widget?>(null);
+
   static void addOverlay(OverlayEntry entry) =>
       _OverlayWidgetState.addOverlay(entry);
 
@@ -113,9 +116,22 @@ class _OverlayWidgetState extends State<OverlayWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return Overlay(
-      key: overlayKey,
-      initialEntries: [OverlayEntry(builder: (context) => widget.child)],
+    return ValueListenableBuilder<Widget?>(
+      valueListenable: OverlayWidget.lockScreen,
+      child: Overlay(
+        key: overlayKey,
+        initialEntries: [OverlayEntry(builder: (context) => widget.child)],
+      ),
+      builder: (context, screen, child) => Stack(
+        fit: StackFit.expand,
+        children: [
+          ExcludeFocus(
+            excluding: screen != null,
+            child: Offstage(offstage: screen != null, child: child),
+          ),
+          if (screen != null) screen,
+        ],
+      ),
     );
   }
 }

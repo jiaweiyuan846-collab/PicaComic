@@ -45,17 +45,23 @@ class _NormalFavoritePage extends ComicsPage<BaseComic> {
         ComicTileMenuOption(
           "取消收藏".tl,
           Icons.playlist_remove_outlined,
-          (id) {
+          (id) async {
             if (id == null) return;
-            var dialog = showLoadingDialog(App.globalContext!);
-            data.addOrDelFavorite!(id, "0", false).then((res) {
-              dialog.close();
-              if (res.error) {
-                showToast(message: res.errorMessage!);
-              } else {
-                refresh();
+            final dialog = showLoadingDialog(App.globalContext!);
+            try {
+              final res = await data.addOrDelFavorite!(id, "0", false);
+              if (res.error || !res.data) {
+                showToast(message: res.errorMessage ?? "取消收藏失败".tl);
+                return;
               }
-            });
+            } catch (_) {
+              showToast(message: "取消收藏失败".tl);
+              return;
+            } finally {
+              dialog.close();
+            }
+            StateController.findOrNull<ComicsPageLogic<BaseComic>>(tag: tag)
+                ?.refresh();
           },
         )
     ];
@@ -79,17 +85,25 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
 
   Map<String, String>? folders;
 
+  bool _requesting = false;
+
+  void _reload() {
+    if (mounted) setState(() => _loading = true);
+  }
+
   void loadPage() async {
-    var res = await widget.data.loadFolders!();
-    _loading = false;
-    if (res.error) {
-      setState(() {
-        _errorMessage = res.errorMessage;
-      });
-    } else {
-      setState(() {
-        folders = res.data;
-      });
+    if (_requesting) return;
+    _requesting = true;
+    try {
+      final res = await Future.sync(() => widget.data.loadFolders!());
+      if (!mounted) return;
+      _errorMessage = res.errorMessage;
+      if (res.success) folders = res.data;
+    } catch (_) {
+      _errorMessage = "加载失败".tl;
+    } finally {
+      _requesting = false;
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -105,7 +119,8 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
         child: CircularProgressIndicator(),
       );
     } else if (_errorMessage != null) {
-      return NetworkError(message: _errorMessage!, withAppbar: false,);
+      return NetworkError(
+          message: _errorMessage!, retry: _reload, withAppbar: false);
     } else {
       var length = folders!.length;
       if (widget.data.allFavoritesId != null) length++;
@@ -130,9 +145,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                     deleteFolder: widget.data.deleteFolder == null
                         ? null
                         : () => widget.data.deleteFolder!(keys[i]),
-                    updateState: () => setState(() {
-                      _loading = true;
-                    }),
+                    updateState: _reload,
                   );
                 }
               } else {
@@ -142,9 +155,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                   deleteFolder: widget.data.deleteFolder == null
                       ? null
                       : () => widget.data.deleteFolder!(keys[i]),
-                  updateState: () => setState(() {
-                    _loading = true;
-                  }),
+                  updateState: _reload,
                 );
               }
             }),
@@ -172,11 +183,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                       showDialog(
                           context: context,
                           builder: (context) {
-                            return _CreateFolderDialog(
-                                widget.data,
-                                () => setState(() {
-                                      _loading = true;
-                                    }));
+                            return _CreateFolderDialog(widget.data, _reload);
                           });
                     },
                   ),
@@ -267,15 +274,18 @@ class _FolderTile extends StatelessWidget {
                   onPressed: () async {
                     context.pop();
                     showToast(message: "正在删除收藏夹".tl);
-                    var res = await deleteFolder!();
-                    showToast(
-                        message: res.error ? res.errorMessage! : "删除成功".tl);
-                    if (!res.error) {
-                      updateState?.call();
-                    } else {
-                      showToast(
-                          message: res.error ? res.errorMessage! : "删除失败".tl);
+                    try {
+                      final res = await deleteFolder!();
+                      if (res.error || !res.data) {
+                        showToast(message: res.errorMessage ?? "删除失败".tl);
+                        return;
+                      }
+                    } catch (_) {
+                      showToast(message: "删除失败".tl);
+                      return;
                     }
+                    showToast(message: "删除成功".tl);
+                    updateState?.call();
                   },
                   child: Text("确认".tl)),
             ],
@@ -296,9 +306,41 @@ class _CreateFolderDialog extends StatefulWidget {
 }
 
 class _CreateFolderDialogState extends State<_CreateFolderDialog> {
-  var controller = TextEditingController();
-  var focusNode = FocusNode();
+  final controller = TextEditingController();
+  final focusNode = FocusNode();
   bool loading = false;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (loading) return;
+    setState(() => loading = true);
+    Res<bool> result;
+    try {
+      result = await widget.data.addFolder!(controller.text);
+    } catch (_) {
+      result = Res.error("添加收藏失败".tl);
+    }
+    if (!mounted || ModalRoute.of(context)?.isActive == false) return;
+    if (result.error || result.dataOrNull != true) {
+      setState(() => loading = false);
+      showToast(message: result.errorMessage ?? "添加收藏失败".tl);
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      route.navigator!.removeRoute(route);
+    } else {
+      context.pop();
+    }
+    showToast(message: "成功创建".tl);
+    widget.updateState();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -332,23 +374,7 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
               height: 35,
               child: Center(
                 child: TextButton(
-                    onPressed: () {
-                      setState(() {
-                        loading = true;
-                      });
-                      widget.data.addFolder!(controller.text).then((b) {
-                        if (b.error) {
-                          showToast(message: b.errorMessage!);
-                          setState(() {
-                            loading = false;
-                          });
-                        } else {
-                          context.pop();
-                          showToast(message: "成功创建".tl);
-                          widget.updateState();
-                        }
-                      });
-                    },
+                    onPressed: _submit,
                     child: Text("提交".tl)),
               ))
       ],
@@ -376,4 +402,32 @@ class _FavoriteFolder extends ComicsPage<BaseComic> {
 
   @override
   String get sourceKey => data.key;
+
+  @override
+  List<ComicTileMenuOption>? get addonMenuOptions {
+    final change = data.addOrDelFavorite;
+    if (data.key != 'jm' || change == null) return null;
+    return [
+      ComicTileMenuOption("取消收藏".tl, Icons.playlist_remove_outlined,
+          (id) async {
+        if (id == null) return;
+        final page = StateController.findOrNull<ComicsPageLogic<BaseComic>>(
+            tag: tag);
+        final dialog = showLoadingDialog(App.globalContext!);
+        try {
+          final result = await change(id, folderID, false);
+          // JM returns the resulting favorite state. Removal must yield false.
+          if (result.error || result.dataOrNull != false) {
+            showToast(message: result.errorMessage ?? "取消收藏失败".tl);
+            return;
+          }
+          page?.refresh();
+        } catch (_) {
+          showToast(message: "取消收藏失败".tl);
+        } finally {
+          dialog.close();
+        }
+      }),
+    ];
+  }
 }

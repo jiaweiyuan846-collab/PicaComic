@@ -6,7 +6,7 @@ import 'package:pica_comic/tools/extensions.dart';
 import '../base.dart';
 import '../foundation/app.dart';
 
-///获取系统设置中的代理, 仅windows,安卓有效
+/// 获取系统设置中的代理。
 Future<String?> getProxy() async{
   if(appdata.settings[58] == "1"){
     final file = File("${App.dataPath}/rule.json");
@@ -39,20 +39,28 @@ Future<String?> getProxy() async{
     for (String proxy in proxies) {
       proxy = proxy.removeAllBlank;
       if (proxy.startsWith('https=')) {
-        return proxy.substring(6);
+        res = proxy.substring(6);
+        break;
       }
     }
   }
-  // 执行最终检查
-  final RegExp regex = RegExp(
-    r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+$',
-    caseSensitive: false,
-    multiLine: false,
-  );
-  if (!regex.hasMatch(res)) {
-    return null;
+  // A system HTTP proxy may use a DNS name, IPv4 or bracketed IPv6.
+  // Accept exactly one endpoint, never additional proxy directives.
+  final match = RegExp(r'^([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\]):(\d{1,5})$')
+      .firstMatch(res);
+  if (match == null) return null;
+  final port = int.parse(match[2]!);
+  if (port < 1 || port > 65535) return null;
+  final host = match[1]!;
+  if (host.startsWith('[')) {
+    final ip = InternetAddress.tryParse(host.substring(1, host.length - 1));
+    return ip?.type == InternetAddressType.IPv6 ? res : null;
   }
-
+  if (RegExp(r'^[0-9.]+$').hasMatch(host)) {
+    return InternetAddress.tryParse(host) != null ? res : null;
+  }
+  final label = RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$');
+  if (host.length > 253 || !host.split('.').every(label.hasMatch)) return null;
   return res;
 }
 

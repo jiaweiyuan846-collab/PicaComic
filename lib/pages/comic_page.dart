@@ -78,11 +78,9 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   void download() async {
     final downloadId = DownloadManager().generateId(sourceKey, id);
     final eps = data!.chapters?.values.toList();
-    for (var i in DownloadManager().downloading) {
-      if (i.id == downloadId) {
-        showToast(message: "下载中".tl);
-        return;
-      }
+    if (DownloadManager().isQueued(downloadId)) {
+      showToast(message: "下载中".tl);
+      return;
     }
     var downloaded = <int>[];
     if (DownloadManager().isExists(downloadId)) {
@@ -570,7 +568,15 @@ class ThumbnailsData {
       return;
     }
     isGetting = true;
-    var res = await load(current + 1);
+    final Res<List<String>> res;
+    try {
+      res = await load(current + 1);
+    } catch (_) {
+      showToast(message: "加载失败".tl);
+      return;
+    } finally {
+      isGetting = false;
+    }
     if (res.success) {
       thumbnails.addAll(res.data);
       current++;
@@ -578,7 +584,6 @@ class ThumbnailsData {
     } else {
       Log.error("Network", "Failed to load thumbnails: ${res.errorMessage}");
     }
-    isGetting = false;
   }
 
   ThumbnailsData(this.thumbnails, this.load, this.maxPage);
@@ -600,6 +605,7 @@ class ComicPageLogic<T extends Object> extends StateController {
   int colorIndex = 0;
   bool? favoriteOnPlatform;
   String Function()? _getId;
+  bool _requesting = false;
 
   HistoryType? get _historyType => switch (data) {
         final HistoryMixin comic => comic.historyType,
@@ -608,21 +614,28 @@ class ComicPageLogic<T extends Object> extends StateController {
 
   void get(Future<Res<T>> Function() loadData,
       Future<bool> Function(T) loadFavorite, String Function() getId) async {
+    if (_requesting) return;
+    _requesting = true;
     _getId = getId;
-    var [res, _] = await Future.wait(
-        [loadData(), Future.delayed(const Duration(milliseconds: 300))]);
-    if (res.error) {
-      message = res.errorMessage;
-      if (message == "Exit") {
-        loading = false;
-        return;
+    try {
+      final (res, _) = await (
+        Future.sync(loadData),
+        Future.delayed(const Duration(milliseconds: 300)),
+      ).wait;
+      if (res.error) {
+        message = res.errorMessage;
+        if (message == "Exit") return;
+      } else {
+        data = res.data;
+        favorite = await loadFavorite(res.data);
+        history = await HistoryManager().find(getId(), _historyType);
       }
-    } else {
-      data = res.data;
-      favorite = await loadFavorite(res.data);
+    } catch (_) {
+      message = "加载失败".tl;
+    } finally {
+      _requesting = false;
+      loading = false;
     }
-    loading = false;
-    history = await HistoryManager().find(getId(), _historyType);
     update();
   }
 
@@ -1763,15 +1776,18 @@ class FavoriteComicWidget extends StatefulWidget {
 }
 
 class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
-  late List<String> selected;
-  late int page = 0;
+  // Folder IDs and local names are separate namespaces, even when equal.
+  final _selections = [<String>[], <String>[]];
 
   /// network folders
   late Map<String, String> folders;
 
   /// network folders that have been added to favorite
   var favoritedFolders = <String>[];
+  bool get _needsFolders =>
+      widget.havePlatformFavorite && widget.needLoadFolderData;
   bool loadedData = false;
+  String? _folderError;
   List<String> addedFolders = [];
   bool isAdding = false;
 
@@ -1780,36 +1796,112 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
     LocalFavoritesManager()
         .find(widget.localFavoriteItem.target, widget.localFavoriteItem.type)
         .then((folder) {
-      Future.microtask(() => setState(() => addedFolders = folder));
+      if (mounted) setState(() => addedFolders = folder);
     });
-    selected = widget.initialFolder != null ? [widget.initialFolder!] : [];
-    if (!widget.havePlatformFavorite) {
-      page = 1;
+    if (widget.havePlatformFavorite && widget.initialFolder != null) {
+      _selections[0].add(widget.initialFolder!);
     }
     folders = widget.folders;
     super.initState();
+    if (_needsFolders) _loadFolders();
+  }
+
+  Future<void> _loadFolders() async {
+    try {
+      final res = await widget.foldersLoader!();
+      if (!mounted) return;
+      if (res.error) {
+        setState(() => _folderError = res.errorMessage ?? "加载失败".tl);
+        return;
+      }
+      setState(() {
+        folders = res.data;
+        favoritedFolders = res.subData ?? [];
+        loadedData = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _folderError = "加载失败".tl);
+    }
+  }
+
+  void _retryFolders() {
+    if (!mounted || _folderError == null) return;
+    setState(() => _folderError = null);
+    _loadFolders();
+  }
+
+  Future<void> _cancelFavorite([String? folder]) async {
+    if (isAdding) return;
+    setState(() => isAdding = true);
+    try {
+      final result = folder == null
+          ? await widget.cancelPlatformFavorite!()
+          : await widget.cancelPlatformFavoriteWithFolder!(folder);
+      if (!mounted) return;
+      if (result.error) {
+        showToast(message: result.errorMessage ?? "取消收藏失败".tl);
+        return;
+      }
+      if (folder == null && addedFolders.isEmpty) widget.setFavorite(false);
+      showToast(message: "取消收藏成功".tl);
+      if (mounted) context.pop();
+    } catch (_) {
+      if (mounted) showToast(message: "取消收藏失败".tl);
+    } finally {
+      if (mounted) setState(() => isAdding = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    assert(widget.havePlatformFavorite || page != 0);
+    return DefaultTabController(
+      length: widget.havePlatformFavorite ? 2 : 1,
+      child: Builder(builder: (context) {
+        final tabs = DefaultTabController.of(context);
+        return ListenableBuilder(
+          listenable: tabs,
+          builder: (_, __) => _buildPanel(context, tabs),
+        );
+      }),
+    );
+  }
+
+  Widget _buildPanel(BuildContext context, TabController tabs) {
+    int currentPage() => widget.havePlatformFavorite ? tabs.index : 1;
+    final page = currentPage();
+    final selected = _selections[page];
+
+    // A gesture may still be revealing the other tab when a button is tapped.
+    bool active(int target) =>
+        !isAdding && !tabs.indexIsChanging && tabs.offset == 0 &&
+        currentPage() == target;
+
+    bool validSelection() {
+      if (!active(page)) return false;
+      final available = page == 0
+          ? folders.keys
+          : LocalFavoritesManager().folderNames;
+      if (selected.isNotEmpty && selected.every(available.contains)) return true;
+      setState(() => selected.retainWhere(available.contains));
+      showToast(message: "选择收藏夹".tl);
+      return false;
+    }
 
     Widget buildFolder(String name, String id, int p) {
-      bool isSelected = selected.contains(id);
+      final selection = _selections[p];
+      final isSelected = selection.contains(id);
       return InkWell(
-        onTap: () => setState(() {
-          page = p;
-          if (isSelected) {
-            selected.remove(id);
-            return;
-          }
-          if (p == 0) {
-            selected.clear();
-            selected.add(id);
-          } else {
-            selected.add(id);
-          }
-        }),
+        onTap: () {
+          if (!active(p)) return;
+          setState(() {
+            if (isSelected) {
+              selection.remove(id);
+            } else {
+              if (p == 0) selection.clear();
+              selection.add(id);
+            }
+          });
+        },
         child: SizedBox(
           height: App.isDesktop ? 42 : 48,
           width: double.infinity,
@@ -1857,16 +1949,22 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       isLoading: isAdding,
       child: Text("收藏".tl),
       onPressed: () async {
-        if (selected.isNotEmpty) {
+        if (page == 0 && _needsFolders && !loadedData) return;
+        if (validSelection()) {
           setState(() {
             isAdding = true;
           });
           Res<bool> res = const Res(true);
-          for (var id in selected) {
-            if (addedFolders.contains(id)) {
+          for (var id in List.of(selected)) {
+            if (page == 1 && addedFolders.contains(id)) {
               continue;
             }
-            res = await widget.selectFolderCallback!.call(id, page);
+            try {
+              res = await widget.selectFolderCallback!.call(id, page);
+            } catch (_) {
+              res = Res.error("添加收藏失败".tl);
+            }
+            if (!mounted) return;
             if (res.error) break;
             if (page == 1) {
               // Only what failed is added again.
@@ -1906,25 +2004,8 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       if (page == 0) {
         button = Button.filled(
           isLoading: isAdding,
-          onPressed: () async {
-            setState(() {
-              isAdding = true;
-            });
-            var res = await widget.cancelPlatformFavorite!.call();
-            if (res.success) {
-              if (addedFolders.isEmpty) {
-                widget.setFavorite(false);
-              }
-              showToast(message: "取消收藏成功".tl);
-              if (context.mounted) {
-                context.pop();
-              }
-            } else {
-              setState(() {
-                isAdding = false;
-              });
-              showToast(message: res.errorMessage!);
-            }
+          onPressed: () {
+            if (active(0)) _cancelFavorite();
           },
           child: Text("取消收藏".tl),
         );
@@ -1936,6 +2017,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
         selected.every((e) => addedFolders.contains(e))) {
       button = Button.filled(
         onPressed: () {
+          if (!validSelection()) return;
           context.hideMessages();
           try {
             for (var id in selected) {
@@ -1959,37 +2041,21 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
         },
         child: Text("取消收藏".tl),
       );
-    } else if (widget.havePlatformFavorite &&
-        widget.needLoadFolderData &&
-        !loadedData) {
-      widget.foldersLoader!.call().then((res) {
-        if (res.error) {
-          showToast(message: res.errorMessage ?? "Error");
-        } else {
-          setState(() {
-            loadedData = true;
-            folders = res.data;
-            favoritedFolders = res.subData ?? [];
-          });
-        }
-      });
-      platform = const Center(
-        child: CircularProgressIndicator(),
-      );
+    } else if (_needsFolders && !loadedData) {
+      platform = _folderError == null
+          ? const Center(child: CircularProgressIndicator())
+          : NetworkError(
+              message: _folderError!,
+              retry: _retryFolders,
+              withAppbar: false,
+            );
     } else if (page == 0 &&
         selected.length == 1 &&
         favoritedFolders.contains(selected[0])) {
       button = Button.filled(
-        onPressed: () async {
-          var res = await widget.cancelPlatformFavoriteWithFolder!(selected[0]);
-          if (res.success) {
-            showToast(message: "取消收藏成功".tl);
-            if (context.mounted) {
-              context.pop();
-            }
-          } else {
-            showToast(message: res.errorMessage!);
-          }
+        isLoading: isAdding,
+        onPressed: () {
+          if (validSelection()) _cancelFavorite(selected.single);
         },
         child: Text("取消收藏".tl),
       );
@@ -2029,51 +2095,37 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       ),
     );
 
-    return DefaultTabController(
-        length: widget.havePlatformFavorite ? 2 : 1,
-        child: Column(
-          children: [
-            TabBar(
-              onTap: (i) {
-                setState(() {
-                  selected.clear();
-                  if (i == 0 && widget.initialFolder != null) {
-                    selected.add(widget.initialFolder!);
-                  }
-                  page = i;
-                  if (!widget.havePlatformFavorite) {
-                    page = 1;
-                  }
-                });
-              },
-              tabs: [
-                if (widget.havePlatformFavorite)
-                  Tab(
-                    text: "网络".tl,
-                  ),
-                Tab(
-                  text: "本地".tl,
-                ),
-              ],
-            ),
-            Expanded(
-              child: TabBarView(
-                children: [
-                  if (widget.havePlatformFavorite) platform,
-                  local,
-                ],
+    return Column(
+      children: [
+        TabBar(
+          tabs: [
+            if (widget.havePlatformFavorite)
+              Tab(
+                text: "网络".tl,
               ),
+            Tab(
+              text: "本地".tl,
             ),
-            SizedBox(
-              height: 60,
-              child: Center(
-                child: button,
-              ),
-            ),
-            SizedBox(
-              height: MediaQuery.of(context).padding.bottom,
-            )
           ],
-        ));
+        ),
+        Expanded(
+          child: TabBarView(
+            children: [
+              if (widget.havePlatformFavorite) platform,
+              local,
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 60,
+          child: Center(
+            child: button,
+          ),
+        ),
+        SizedBox(
+          height: MediaQuery.of(context).padding.bottom,
+        )
+      ],
+    );
   }
 }

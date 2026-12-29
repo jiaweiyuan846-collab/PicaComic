@@ -1,10 +1,14 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:pica_comic/comic_source/built_in/ehentai.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:sqlite3/sqlite3.dart' show OpenMode, sqlite3;
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/pages/ehentai/eh_user_cookie_parser.dart';
 import 'package:pica_comic/pages/webview.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -295,38 +299,135 @@ class _EhLoginPageState extends State<EhLoginPage> {
   }
 
   void loginWithCookies(Map<String, String> cookiesMap) async {
-    setState(() {
-      logging = true;
-    });
-
-    EhNetwork().cookieJar.deleteUri(Uri.parse('https://e-hentai.org'));
-    EhNetwork().cookieJar.deleteUri(Uri.parse('https://exhentai.org'));
-
-    var cookies =
-        cookiesMap.entries.map((e) => Cookie(e.key, e.value)).toList();
-    cookies.forEach((element) => element.domain = ".e-hentai.org");
-    EhNetwork()
-        .cookieJar
-        .saveFromResponse(Uri.parse("https://e-hentai.org"), cookies);
-    cookies.forEach((element) => element.domain = ".exhentai.org");
-    EhNetwork()
-        .cookieJar
-        .saveFromResponse(Uri.parse("https://exhentai.org"), cookies);
-
-    // EhNetwork().getUserName().then((b) {
-    EhNetwork().validateCookies().then((b) {
-      if(!mounted)  return;
-      if (b) {
-        context.pop();
-        showToast(message: "登录成功".tl);
-      } else {
-        EhNetwork().cookieJar.deleteUri(Uri.parse('https://e-hentai.org'));
-        EhNetwork().cookieJar.deleteUri(Uri.parse('https://exhentai.org'));
-        showToast(message: "登录失败".tl);
-        setState(() {
-          logging = false;
-        });
+    if (!mounted || logging) return;
+    if ((cookiesMap['ipb_member_id'] ?? '').isEmpty ||
+        (cookiesMap['ipb_pass_hash'] ?? '').isEmpty) {
+      showToast(message: "登录失败".tl);
+      return;
+    }
+    setState(() => logging = true);
+    final route = ModalRoute.of(context);
+    final previousName = ehentai.data['name'];
+    final hadName = ehentai.data.containsKey('name');
+    _LoginJar? draft;
+    bool verified = false;
+    bool saved = false;
+    try {
+      draft = _LoginJar();
+      for (final site in _loginSites) {
+        draft.saveFromResponse(site, [
+          for (final entry in cookiesMap.entries)
+            Cookie(entry.key, entry.value)..domain = '.${site.host}',
+        ]);
       }
-    });
+      final candidate = _LoginNetwork(draft);
+      verified = await candidate.validateCookies();
+      if (!mounted || route?.isActive == false) return;
+      if (verified) {
+        await draft.publish(SingleInstanceCookieJar.instance!);
+        saved = true;
+        EhNetwork.cache
+          ?..id = candidate.id
+          ..hash = candidate.hash
+          ..igneous = candidate.igneous
+          ..cookiesStr = candidate.cookiesStr;
+      }
+    } catch (_) {
+      // Invalid input or a failed database write leaves the old session intact.
+    } finally {
+      draft?.dispose();
+      // validateCookies updates the display name when it receives a 200.
+      if (verified && !saved) {
+        if (hadName) {
+          ehentai.data['name'] = previousName;
+        } else {
+          ehentai.data.remove('name');
+        }
+      }
+      if (mounted) setState(() => logging = false);
+    }
+
+    if (!mounted || route?.isActive == false) return;
+    if (!saved) {
+      showToast(message: "登录失败".tl);
+      return;
+    }
+    if (route != null && !route.isCurrent) {
+      route.navigator!.removeRoute(route);
+    } else {
+      context.pop();
+    }
+    showToast(message: "登录成功".tl);
+  }
+}
+
+final _loginSites = [
+  Uri.https('e-hentai.org', '/'),
+  Uri.https('exhentai.org', '/'),
+];
+
+// Reuse the existing validator without changing the live network singleton.
+class _LoginNetwork extends EhNetwork {
+  _LoginNetwork(this._draft) : super.create();
+
+  final _LoginJar _draft;
+
+  @override
+  SingleInstanceCookieJar get cookieJar => _draft;
+}
+
+class _LoginJar extends CookieJarSql implements SingleInstanceCookieJar {
+  _LoginJar() : super(':memory:');
+
+  // A separate connection owns this short transaction. No network request
+  // runs under the write lock, and closing it rolls back any partial changes.
+  Future<void> publish(SingleInstanceCookieJar active) async {
+    final db = sqlite3.open(active.path, mode: OpenMode.readWrite);
+    try {
+      db.execute('BEGIN IMMEDIATE');
+      for (final site in _loginSites) {
+        final items = loadForRequest(site);
+        if (!items.any((item) => item.name == 'ipb_member_id') ||
+            !items.any((item) => item.name == 'ipb_pass_hash')) {
+          throw const FormatException('Incomplete session');
+        }
+        db.execute('DELETE FROM cookies WHERE domain IN (?, ?)',
+            [site.host, '.${site.host}']);
+        for (final item in items) {
+          db.execute('''
+            INSERT INTO cookies (name, value, domain, path, expires, secure, httpOnly)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          ''', [
+            item.name,
+            item.value,
+            item.domain,
+            item.path,
+            item.expires?.millisecondsSinceEpoch,
+            item.secure ? 1 : 0,
+            item.httpOnly ? 1 : 0
+          ]);
+        }
+      }
+      // Keep the session transaction open across the local profile write.
+      // Even COMMIT can fail (e.g. a reader holds a shared lock).
+      final profile = File('${App.dataPath}/comic_source/${ehentai.key}.data');
+      final original = profile.existsSync() ? profile.readAsBytesSync() : null;
+      final previous = ehentai.data;
+      final saved = await ehentai.saveLogin({'account': 'ok'});
+      if (saved.error) throw StateError('Failed to save login');
+      try {
+        db.execute('COMMIT');
+      } catch (_) {
+        ehentai.data = previous;
+        if (original != null) {
+          profile.replaceSync(original);
+        } else {
+          profile.deleteSync();
+        }
+        rethrow;
+      }
+    } finally {
+      db.dispose();
+    }
   }
 }

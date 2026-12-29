@@ -47,10 +47,16 @@ class _ExplorePageState extends State<ExplorePage>
     super.initState();
   }
 
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
   void refresh() {
-    int page = controller.index;
-    String currentPageId = pages[page];
-    StateController.find<SimpleController>(tag: currentPageId).refresh();
+    if (pages.isEmpty) return;
+    final currentPageId = pages[controller.index];
+    StateController.findOrNull<SimpleController>(tag: currentPageId)?.refresh();
   }
 
   Widget buildFAB() => Material(
@@ -176,6 +182,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
         if (d.title == widget.title) {
           data = d;
           comicSourceKey = source.key;
+          if (data.loadMultiPart != null) load();
           return;
         }
       }
@@ -213,22 +220,23 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
       _ComicList(data.loadPage!, tag.toString(), comicSourceKey);
 
   void load() async {
-    var res = await data.loadMultiPart!();
-    loading = false;
-    if (mounted) {
-      setState(() {
-        if (res.error) {
-          message = res.errorMessageWithoutNull;
-        } else {
-          parts = res.data;
-        }
-      });
+    final request = ++key;
+    Res<List<ExplorePagePart>> res;
+    try {
+      res = await data.loadMultiPart!();
+    } catch (_) {
+      res = Res.error("加载失败".tl);
     }
+    if (!mounted || key != request) return;
+    setState(() {
+      loading = false;
+      message = res.errorMessage;
+      parts = res.dataOrNull;
+    });
   }
 
   Widget buildMultiPart() {
     if (loading) {
-      load();
       return const Center(
         child: CircularProgressIndicator(),
       );
@@ -265,6 +273,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
       setState(() {
         loading = true;
       });
+      load();
     } else if (data.loadPage != null) {
       StateController.findOrNull<ComicsPageLogic>(tag: tag.toString())
           ?.refresh();

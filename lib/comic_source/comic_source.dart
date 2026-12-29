@@ -59,7 +59,7 @@ class LoginAttempt {
   LoginAttempt._(this._source)
       : _registered = ComicSource.find(_source.key),
         _version = _source._loginVersion,
-        _account = _source.data['account'];
+        _account = _source._data['account'];
 
   final ComicSource _source;
   final ComicSource? _registered;
@@ -67,8 +67,9 @@ class LoginAttempt {
   Object? _account;
 
   bool get isCurrent =>
+      _source.loginIsCurrent &&
       _version == _source._loginVersion &&
-      identical(_source.data['account'], _account) &&
+      identical(_source._data['account'], _account) &&
       identical(ComicSource.find(_source.key), _registered);
 
   static const changed = Res<bool>.error('Login changed');
@@ -177,7 +178,56 @@ class ComicSource {
 
   final String? matchBriefIdReg;
 
-  var data = <String, dynamic>{};
+  // Login callbacks may outlive their page and write data directly before
+  // saveData. Associate those writes with the request that started them.
+  static final _loginScope = Object();
+  Object? _attempt;
+  Map<String, dynamic> _data = {};
+
+  bool get loginIsCurrent {
+    final request = Zone.current[_loginScope] as (String, Object)?;
+    return request == null || request.$1 != key || identical(request.$2, _attempt);
+  }
+
+  Map<String, dynamic> get data {
+    if (!loginIsCurrent) throw StateError('Login changed');
+    return _data;
+  }
+
+  set data(Map<String, dynamic> value) {
+    if (!loginIsCurrent) throw StateError('Login changed');
+    _data = value;
+  }
+
+  // Invalidate requests immediately. Revoke sessions only once the caller
+  // has persisted the logout and no newer login has started.
+  void Function() beginLogout() {
+    invalidateLogin();
+    final attempt = _attempt = Object();
+    return () {
+      if (!identical(attempt, _attempt)) return;
+      _attempt = null;
+      account!.logout();
+    };
+  }
+
+  Future<Res<bool>> login(String username, String password) async {
+    final attempt = _attempt = Object();
+    try {
+      final result = await runZoned(() => account!.login!(username, password),
+          zoneValues: {_loginScope: (key, attempt)});
+      if (identical(attempt, _attempt)) return result;
+      // A provider can publish its session after saving its profile. If
+      // logout completed in between, discard that late session too.
+      if (_attempt == null && !isLogin && result.dataOrNull == true &&
+          identical(ComicSource.find(key), this)) {
+        account!.logout();
+      }
+    } catch (_) {
+      if (identical(attempt, _attempt)) rethrow;
+    }
+    return const Res.error('Login changed');
+  }
 
   bool get isLogin => data["account"] != null;
 
@@ -197,6 +247,7 @@ class ComicSource {
 
   Future<void> loadData() async {
     invalidateLogin();
+    _attempt = null;
     var file = File("${App.dataPath}/comic_source/$key.data");
     if (await file.exists()) {
       data = Map.from(jsonDecode(await file.readAsString()));
@@ -217,17 +268,18 @@ class ComicSource {
   /// Called after authentication. Keep the old object intact until the
   /// replacement succeeds, including when a synchronous write fails.
   Future<Res<bool>> saveLogin(Map<String, dynamic> fields) async {
+    if (!loginIsCurrent) return const Res.error("Login changed");
     final previous = data;
     final candidate = {...previous, ...fields};
     data = candidate;
     try {
       await saveData();
-      if (!identical(data, candidate)) {
+      if (!loginIsCurrent || !identical(data, candidate)) {
         return const Res.error("Login changed");
       }
       return const Res(true);
     } catch (_) {
-      if (identical(data, candidate)) data = previous;
+      if (loginIsCurrent && identical(data, candidate)) data = previous;
       return const Res.error("Failed to save login");
     }
   }
@@ -247,8 +299,7 @@ class ComicSource {
 
   Future<bool> reLogin() async {
     final saved = data['account'];
-    final login = account?.login;
-    if (login == null || account?.allowReLogin != true ||
+    if (account?.login == null || account?.allowReLogin != true ||
         saved is! List || saved.length != 2 ||
         saved[0] is! String || saved[1] is! String) {
       return false;

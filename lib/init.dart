@@ -1,7 +1,6 @@
 import 'dart:io' as io;
 
 import 'package:app_links/app_links.dart';
-import 'package:cookie_jar/cookie_jar.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
@@ -29,6 +28,7 @@ import 'comic_source/built_in/jm.dart';
 import 'comic_source/built_in/nhentai.dart';
 import 'comic_source/built_in/picacg.dart';
 import 'foundation/app.dart';
+import 'legacy_sessions.dart';
 import 'network/nhentai_network/nhentai_main_network.dart';
 
 Future<void> init() async {
@@ -71,7 +71,7 @@ Future<void> init() async {
       );
     }
     await checkDownloadPath();
-    await _checkOldData();
+    await checkOldData();
 
     await JsEngine().init();
 
@@ -92,7 +92,7 @@ Future<void> init() async {
   }
 }
 
-Future<void> _checkOldData() async {
+Future<void> checkOldData() async {
   try {
     if (int.parse(appdata.settings[17]) >= 4) {
       appdata.settings[17] = '0';
@@ -102,60 +102,8 @@ Future<void> _checkOldData() async {
     }
     appdata.blockingKeyword.removeWhere((value) => value.isEmpty);
 
-    if (io.Directory("${App.dataPath}/comic_source/cookies/").existsSync() ||
-        io.Directory("${App.dataPath}/eh_cookies").existsSync() ||
-        io.Directory("${App.dataPath}/comic_source/cookies").existsSync()) {
-      // cookies, old version use package cookie_jar
-      final cookieJars = [
-        PersistCookieJar(storage: FileStorage("${App.dataPath}/cookies")),
-        PersistCookieJar(storage: FileStorage("${App.dataPath}/eh_cookies")),
-        PersistCookieJar(
-            storage: FileStorage("${App.dataPath}/comic_source/cookies/"))
-      ];
-      var cookies = <io.Cookie>[];
-      for (var cookie in (await cookieJars[0]
-          .loadForRequest(Uri.parse("https://nhentai.net")))) {
-        cookie.domain ??= ".nhentai.net";
-        cookies.add(cookie);
-      }
-      for (var cookie in (await cookieJars[1]
-          .loadForRequest(Uri.parse("https://e-hentai.org")))) {
-        cookie.domain ??= ".e-hentai.org";
-        cookies.add(cookie);
-      }
-      for (var cookie in (await cookieJars[1]
-          .loadForRequest(Uri.parse("https://exhentai.org")))) {
-        cookie.domain ??= ".exhentai.org";
-        cookies.add(cookie);
-      }
-      try {
-        for (var file in io.Directory("${App.dataPath}/comic_source/cookies/")
-            .listSync()) {
-          var domain = file.path.split("/").last;
-          if (domain == '.domains' || domain == '.index') {
-            continue;
-          }
-          if (domain.startsWith('.')) {
-            domain = domain.substring(1);
-          }
-          for (var cookie in (await cookieJars[2]
-              .loadForRequest(Uri.parse("https://$domain")))) {
-            cookie.domain ??= ".$domain";
-            cookies.add(cookie);
-          }
-        }
-      } finally {}
-      if (io.Directory("${App.dataPath}/cookies").existsSync()) {
-        io.Directory("${App.dataPath}/cookies").deleteSync(recursive: true);
-      }
-      if (io.Directory("${App.dataPath}/eh_cookies").existsSync()) {
-        io.Directory("${App.dataPath}/eh_cookies").deleteSync(recursive: true);
-      }
-      if (io.Directory("${App.dataPath}/comic_source/cookies").existsSync()) {
-        io.Directory("${App.dataPath}/comic_source/cookies")
-            .deleteSync(recursive: true);
-      }
-    }
+    final active = SingleInstanceCookieJar.instance;
+    if (active != null) migrateLegacySessions(App.dataPath, active.path);
 
     if (io.File("${App.dataPath}/cache.json").existsSync()) {
       io.File("${App.dataPath}/cache.json").deleteIgnoreError();
@@ -175,14 +123,39 @@ Future<void> _checkOldData() async {
 }
 
 Future<void> _checkAccountData() async {
-  var s = await SharedPreferences.getInstance();
-  if (s.getString('picacgAccount') != null) {
-    var account = s.getString('picacgAccount');
-    var pwd = s.getString('picacgPassword');
-    var token = s.getString('token');
-    picacg.data['account'] = [account, pwd];
-    picacg.data['token'] = token;
-    picacg.data['user'] = Profile(
+  final s = await SharedPreferences.getInstance();
+
+  Future<void> migrate(ComicSource source, String marker,
+      Map<String, dynamic> Function(String) legacy) async {
+    final conflict = 'legacyAccountConflict.${source.key}';
+    final name = s.getString(marker);
+    if (name == null || s.getBool(conflict) == true) return;
+    try {
+      // Startup has not loaded the sources yet. A saved account, including
+      // an explicit logout, takes precedence over any remaining legacy data.
+      await source.loadData();
+      final previous = source.data;
+      if (previous.containsKey('account')) {
+        await s.setBool(conflict, true);
+        return;
+      }
+      source.data = {...previous, ...legacy(name)};
+      try {
+        await source.saveData();
+      } catch (_) {
+        source.data = previous;
+        rethrow;
+      }
+      await s.remove(marker);
+    } catch (_) {
+      Log.warning('Init', 'Account migration will retry on startup.');
+    }
+  }
+
+  await migrate(picacg, 'picacgAccount', (account) => {
+    'account': [account, s.getString('picacgPassword')],
+    'token': s.getString('token'),
+    'user': Profile(
       s.getString("userId") ?? "",
       s.getString("userAvatar") ?? '',
       s.getString("userEmail") ?? "",
@@ -193,37 +166,33 @@ Future<void> _checkAccountData() async {
       false,
       '',
       '',
-    ).toJson();
-    picacg.data['appChannel'] = s.getString("appChannel") ?? "3";
-    picacg.data['imageQuality'] = s.getString('image') ?? "original";
-    await picacg.saveData();
-    await s.remove('picacgAccount');
-  }
-  if(s.getString("jmName") != null) {
-    var account = s.getString('jmName');
-    var pwd = s.getString('jmPwd');
-    jm.data['account'] = [account, pwd];
-    jm.data['name'] = account;
-    await s.remove("jmName");
-    await jm.saveData();
-  }
-  if(s.getString("ehAccount") != null) {
-    ehentai.data['account'] = 'ok';
-    ehentai.data['name'] = s.getString("ehAccount")!;
-    await s.remove("ehAccount");
-    await ehentai.saveData();
-  }
-  if(s.getString('htName') != null) {
-    var account = s.getString('htName');
-    var pwd = s.getString('htPwd');
-    htManga.data['account'] = [account, pwd];
-    htManga.data['name'] = account;
-    await s.remove('htName');
-    await htManga.saveData();
-  }
-  NhentaiNetwork().init();
-  if(NhentaiNetwork().logged) {
+    ).toJson(),
+    if (!picacg.data.containsKey('appChannel'))
+      'appChannel': s.getString("appChannel") ?? "3",
+    if (!picacg.data.containsKey('imageQuality'))
+      'imageQuality': s.getString('image') ?? "original",
+  });
+  await migrate(jm, 'jmName', (account) => {
+    'account': [account, s.getString('jmPwd')],
+    'name': account,
+  });
+  await migrate(ehentai, 'ehAccount', (account) => {
+    'account': 'ok',
+    'name': account,
+  });
+  await migrate(htManga, 'htName', (account) => {
+    'account': [account, s.getString('htPwd')],
+    'name': account,
+  });
+  final network = NhentaiNetwork()..logged = false;
+  await network.init();
+  // Sources are loaded later in startup. Keep the rest of the saved settings.
+  await nhentai.loadData();
+  if (network.logged && nhentai.data['account'] == null) {
     nhentai.data['account'] = 'ok';
+    await nhentai.saveData();
+  } else if (!network.logged && nhentai.data['account'] != null) {
+    nhentai.data.remove('account');
     await nhentai.saveData();
   }
 }

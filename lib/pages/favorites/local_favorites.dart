@@ -521,10 +521,7 @@ class LocalFavoriteTile extends ComicTile {
         ),
         DesktopMenuEntry(
           text: "取消收藏".tl,
-          onClick: () {
-            LocalFavoritesManager().deleteComic(folderName, comic);
-            onDelete();
-          },
+          onClick: _removeFavorite,
         ),
         DesktopMenuEntry(
           text: "复制到".tl,
@@ -559,6 +556,16 @@ class LocalFavoriteTile extends ComicTile {
     }
   }
 
+  void _removeFavorite() {
+    try {
+      LocalFavoritesManager().deleteComic(folderName, comic);
+    } catch (_) {
+      showToast(message: "取消收藏失败".tl);
+      return;
+    }
+    onDelete();
+  }
+
   void showMenu() {
     showDialog(
         context: App.globalContext!,
@@ -590,8 +597,7 @@ class LocalFavoriteTile extends ComicTile {
                       title: Text("取消收藏".tl),
                       onTap: () {
                         App.globalBack();
-                        LocalFavoritesManager().deleteComic(folderName, comic);
-                        onDelete();
+                        _removeFavorite();
                       },
                     ),
                     ListTile(
@@ -883,10 +889,10 @@ class LocalFavoriteTile extends ComicTile {
   HistoryType get historyType => comic.type.historyType;
 
   void editTags() {
+    final tags = List.of(comic.tags);
     showDialog(
         context: App.globalContext!,
         builder: (context) {
-          var tags = comic.tags;
           var controller = TextEditingController();
           return SimpleDialog(
             elevation: 1,
@@ -969,8 +975,10 @@ class LocalFavoriteTile extends ComicTile {
                             Center(
                               child: FilledButton(
                                   onPressed: () {
-                                    LocalFavoritesManager().editTags(
-                                        comic.target, folderName, tags);
+                                    if (!_saveTags(folderName, comic,
+                                        (_) => List.of(tags))) {
+                                      return;
+                                    }
                                     App.globalBack();
                                     StateController.findOrNull<
                                             FavoritesPageController>()
@@ -987,6 +995,24 @@ class LocalFavoriteTile extends ComicTile {
             ],
           );
         });
+  }
+}
+
+bool _saveTags(String folder, FavoriteItem comic,
+    List<String> Function(List<String>) update) {
+  try {
+    final manager = LocalFavoritesManager();
+    // The same target can occur in multiple sources. Fetch by both keys
+    // so an older tile cannot overwrite a newer title, author or cover.
+    final current = manager.getComic(folder, comic.target, comic.type);
+    current.tags = update(current.tags);
+    manager.updateInfo(folder, current);
+    comic.tags = current.tags;
+    manager.saveData();
+    return true;
+  } catch (_) {
+    showToast(message: "更新失败".tl);
+    return false;
   }
 }
 
@@ -1190,17 +1216,23 @@ Future<void> checkFolder(String name) async {
             available = false;
           }
         default:
-          var res = await comic.type.comicSource.loadComicInfo!(comic.target);
-          if (res.error && !res.errorMessageWithoutNull.contains("404")) {
+          try {
+            var res = await comic.type.comicSource.loadComicInfo!(comic.target);
+            if (res.error && !res.errorMessageWithoutNull.contains("404")) {
+              networkError++;
+            } else if (res.error) {
+              available = false;
+            }
+          } catch (_) {
+            // A custom source can be removed or fail during its request.
             networkError++;
-          } else if (res.error) {
-            available = false;
           }
       }
       if (!available) {
         unavailableNum++;
         if (!comic.tags.contains("Unavailable")) {
-          LocalFavoritesManager().addTagTo(name, comic.target, "Unavailable");
+          _saveTags(name, comic, (tags) =>
+              tags.contains("Unavailable") ? tags : ["Unavailable", ...tags]);
         }
       }
       checked++;

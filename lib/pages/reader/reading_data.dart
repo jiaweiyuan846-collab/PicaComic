@@ -362,7 +362,7 @@ class PicacgReadingData extends ReadingData {
   final String id;
 
   PicacgReadingData(this.title, this.id, List<String> epsList)
-      : eps = {for (var e in epsList) e: e};
+      : eps = {for (final (index, title) in epsList.indexed) '$index': title};
 
   @override
   final Map<String, String> eps;

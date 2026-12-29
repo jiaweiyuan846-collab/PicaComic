@@ -8,7 +8,11 @@ import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class AuthPage extends StatefulWidget {
-  const AuthPage({Key? key}) : super(key: key);
+  const AuthPage({super.key, this.lockRoute, this.previousFocus});
+
+  final FocusNode? previousFocus;
+
+  final AppPageRoute<dynamic>? lockRoute;
 
   static bool lock = false;
 
@@ -18,10 +22,26 @@ class AuthPage extends StatefulWidget {
   /// may close their own pages, but not this one, even if it was not built yet
   /// because the app is in the background.
   static void show() {
-    initial = false;
+    if (lock) return;
+    Navigator.of(App.globalContext!).push(prepareLock(atStartup: false));
+  }
+
+  static AppPageRoute<dynamic> prepareLock({required bool atStartup}) {
+    initial = atStartup;
     lock = true;
-    Navigator.of(App.globalContext!).push(AppPageRoute<dynamic>(
-        builder: (context) => const AuthPage(), pinned: true));
+    // Keep a pinned route for tasks that pop their own dialog. The actual
+    // lock must survive even a replacement of the entire navigation stack.
+    final route = AppPageRoute<dynamic>(
+      builder: (_) => const PopScope(canPop: false, child: SizedBox.expand()),
+      pinned: true,
+      enableIOSGesture: false,
+    );
+    OverlayWidget.lockScreen.value = AuthPage(
+      key: UniqueKey(),
+      lockRoute: route,
+      previousFocus: atStartup ? null : FocusManager.instance.primaryFocus,
+    );
+    return route;
   }
 
   @override
@@ -40,7 +60,7 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _route = ModalRoute.of(context);
+    _route = widget.lockRoute ?? ModalRoute.of(context);
     _setPinned(!_unlocked);
   }
 
@@ -110,15 +130,37 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
       return;
     }
     inProgress = true;
-    var res =
-        await LocalAuthentication().authenticate(localizedReason: "需要身份验证".tl);
-    inProgress = false;
+    bool res;
+    try {
+      res = await LocalAuthentication().authenticate(localizedReason: "需要身份验证".tl);
+    } catch (_) {
+      // The platform may be unavailable. Keep the lock and allow another tap.
+      return;
+    } finally {
+      inProgress = false;
+    }
     if (res && mounted) {
       _unlocked = true;
       AuthPage.lock = false;
       _setPinned(false);
+      if (widget.lockRoute != null) OverlayWidget.lockScreen.value = null;
       if (AuthPage.initial) {
         App.offAll(() => const MainPage());
+      } else if (widget.lockRoute != null) {
+        final route = widget.lockRoute!;
+        if (route.isActive) route.navigator!.removeRoute(route);
+        // ExcludeFocus releases the reader's keyboard listener while locked.
+        // Wait for it to rebuild, and never focus a page opened underneath.
+        final focus = widget.previousFocus;
+        if (focus != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final owner = focus.context;
+            if (!AuthPage.lock && owner != null && owner.mounted &&
+                focus.canRequestFocus && ModalRoute.isCurrentOf(owner) == true) {
+              focus.requestFocus();
+            }
+          });
+        }
       } else if (_route!.isCurrent) {
         App.globalBack();
       } else {

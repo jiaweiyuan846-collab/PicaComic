@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/tools/keep_screen_on.dart';
@@ -319,6 +320,34 @@ void main() {
       await h.close(tester);
     });
   }, skip: !App.isWindows);
+
+  testWidgets('auto scroll waits while privacy covers an inactive app',
+      (tester) async {
+    final previous = appdata.settings[13];
+    appdata.settings[13] = '1';
+    addTearDown(() {
+      appdata.settings[13] = previous;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+    await h.open(tester, h.createComic([10]));
+    await start(tester);
+    await run(tester, 500);
+    final before = offset();
+    expect(before, greaterThan(0));
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    OverlayWidget.addOverlay(OverlayEntry(
+        builder: (_) => const ColoredBox(color: Colors.black)));
+    await run(tester, 4000);
+    final covered = offset();
+    OverlayWidget.removeAll();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await run(tester, 200);
+    final resumed = offset();
+    await h.close(tester);
+    expect(covered, before);
+    expect(resumed - before, inInclusiveRange(40, 100));
+  });
 
   testWidgets('stays off after the background, inactive does not stop it',
       (tester) async {

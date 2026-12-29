@@ -127,10 +127,17 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
           PopupMenuItem(
             child: Text("删除".tl),
             onTap: () {
-              for (var comic in controller.selectedComics) {
-                LocalFavoritesManager().deleteComic(controller.current!, comic);
+              final selected = controller.selectedComics;
+              var removed = 0;
+              try {
+                for (final comic in selected) {
+                  LocalFavoritesManager().deleteComic(controller.current!, comic);
+                  removed++;
+                }
+              } catch (_) {
+                showToast(message: "取消收藏失败".tl);
               }
-              controller.selectedComics.clear();
+              selected.removeRange(0, removed);
               controller.update();
             },
           ),
@@ -512,14 +519,12 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
           PopupMenuItem(
             child: Text("删除".tl),
             onTap: () {
-              App.globalBack();
               deleteFolder(folder);
             },
           ),
           PopupMenuItem(
             child: Text("排序".tl),
             onTap: () {
-              App.globalBack();
               App.globalTo(() => LocalFavoritesFolder(folder))
                   .then((value) => controller.update());
             },
@@ -527,14 +532,12 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
           PopupMenuItem(
             child: Text("重命名".tl),
             onTap: () {
-              App.globalBack();
               rename(folder);
             },
           ),
           PopupMenuItem(
             child: Text("检查漫画存活".tl),
             onTap: () {
-              App.globalBack();
               checkFolder(folder).then((value) {
                 controller.update();
               });
@@ -543,21 +546,18 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
           PopupMenuItem(
             child: Text("导出".tl),
             onTap: () {
-              App.globalBack();
               export(folder);
             },
           ),
           PopupMenuItem(
             child: Text("下载全部".tl),
             onTap: () {
-              App.globalBack();
               addDownload(folder);
             },
           ),
           PopupMenuItem(
             child: Text("更新漫画信息".tl),
             onTap: () {
-              App.globalBack();
               var comics = LocalFavoritesManager().getAllComics(folder);
               UpdateFavoritesInfoDialog.show(comics, folder);
             },
@@ -617,8 +617,12 @@ mixin class _LocalFavoritesManager {
       "此操作无法撤销, 是否继续?".tl,
     ].join("\n");
     showConfirmDialog(App.globalContext!, "确认删除".tl, message, () {
-      App.globalBack();
-      LocalFavoritesManager().deleteFolder(folder);
+      try {
+        LocalFavoritesManager().deleteFolder(folder);
+      } catch (_) {
+        showToast(message: "删除失败".tl);
+        return;
+      }
       final controller = StateController.find<FavoritesPageController>();
       if (controller.current == folder && !controller.isNetwork!) {
         controller.current = null;

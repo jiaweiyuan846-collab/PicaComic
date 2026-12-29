@@ -45,12 +45,39 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     closeHd();
     viewId++;
     WidgetsBinding.instance.removeObserver(this);
+    OverlayWidget.lockScreen.removeListener(_checkVisibility);
     itemScrollListener.itemPositions.removeListener(_onPositionsChanged);
     chapters.close();
   }
 
+  ModalRoute<dynamic>? _route;
+
+  bool get _canRead {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return !hdClosed &&
+        (_route?.isCurrent ?? true) &&
+        OverlayWidget.lockScreen.value == null &&
+        (state == null ||
+            state == AppLifecycleState.resumed ||
+            (state == AppLifecycleState.inactive && appdata.settings[13] != "1"));
+  }
+
+  void _checkVisibility() {
+    if (!_canRead) return;
+    // Images may have finished loading without another position notification.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_canRead) return;
+      if (readingMethod == ReadingMethod.topToBottomContinuously) {
+        _onPositionsChanged();
+      } else {
+        _updateSeen();
+      }
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkVisibility();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -180,6 +207,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     pageController = PageController(initialPage: galleryPageOf(_index));
     order <= 0 ? order = 1 : order;
     WidgetsBinding.instance.addObserver(this);
+    OverlayWidget.lockScreen.addListener(_checkVisibility);
     itemScrollListener.itemPositions.addListener(_onPositionsChanged);
   }
 
@@ -311,7 +339,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
   ///
   /// 经过并且显示过的章节也标为已读, 很短的章节可能没有到达屏幕顶部
   void _updateSeen() {
-    if (hdClosed || isLoading || urls.isEmpty) return;
+    if (!_canRead || isLoading || urls.isEmpty) return;
     final chapter = chapters[order];
     if (chapter == null) return;
     _firstPassed = min(_firstPassed, order);
@@ -481,7 +509,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
 
   /// 从上至下(连续): 当前章节和页码由屏幕顶部的图片决定
   void _onPositionsChanged() {
-    if (hdClosed || isLoading || chapters.isEmpty) return;
+    if (!_canRead || isLoading || chapters.isEmpty) return;
     if (readingMethod != ReadingMethod.topToBottomContinuously) return;
     // 图片被接着看页挡住, 此时才加载的不算看过
     if (_nextBookOpen) return;
@@ -1147,7 +1175,7 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     _autoTurnTimer = Timer(Duration(seconds: sec), () {
       _autoTurnTimer = null;
       if (!runningAutoPageTurning || hdClosed) return;
-      jumpToNextPage();
+      if (_canRead) jumpToNextPage();
       autoPageTurning();
     });
   }

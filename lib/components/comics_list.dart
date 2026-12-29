@@ -22,17 +22,29 @@ class ComicsPageLogic<T> extends StateController {
   bool loadingData = false;
 
   bool showFloatingButton = true;
+  int _generation = 0;
+
+  Future<Res<List<T>>> _load(
+      Future<Res<List<T>>> Function(int) getComics, int page) async {
+    try {
+      return await getComics(page);
+    } catch (_) {
+      return Res.error("加载失败".tl);
+    }
+  }
 
   void get(Future<Res<List<T>>> Function(int) getComics) async {
     if (loadingData) return;
+    final generation = _generation;
     loadingData = true;
     Future.microtask(() => update());
     if (comics == null) {
-      var res = await getComics(1);
+      var res = await _load(getComics, 1);
+      if (generation != _generation) return;
       if (res.error) {
         message = res.errorMessage;
       } else {
-        comics = res.data;
+        comics = res.data.toList();
         dividedComics = {};
         dividedComics![1] = res.data;
         if (res.subData is int) {
@@ -46,7 +58,8 @@ class ComicsPageLogic<T> extends StateController {
       loadingData = false;
       update();
     } else {
-      var res = await getComics(current);
+      var res = await _load(getComics, current);
+      if (generation != _generation) return;
       if (res.error) {
         message = res.errorMessage;
       } else {
@@ -63,12 +76,17 @@ class ComicsPageLogic<T> extends StateController {
   void loadNextPage(Future<Res<List<T>>> Function(int) getComics) async {
     if (maxPage != null && current >= maxPage!) return;
     if (loadingData) return;
+    final generation = _generation;
     loadingData = true;
     Future.microtask(() => update());
-    var res = await getComics(current + 1);
+    var res = await _load(getComics, current + 1);
+    if (generation != _generation) return;
     if (res.error) {
-      showToast(message: res.errorMessage!);
+      // Rebuilding the last tile immediately requests another page. Wait for
+      // an explicit retry instead of skipping the page or looping on errors.
+      message = res.errorMessage;
     } else {
+      message = null;
       if (res.subData is int) {
         maxPage = res.subData;
       }
@@ -82,18 +100,25 @@ class ComicsPageLogic<T> extends StateController {
         }
         // 等待一会儿再加载, 避免因为某些错误导致无限加载
         await Future.delayed(const Duration(seconds: 1));
+        if (generation != _generation) return;
       } else {
         _emptyPageCount = 0;
         comics!.addAll(res.data);
       }
+      current++;
     }
-    current++;
     loadingData = false;
     update();
   }
 
   @override
   void refresh() {
+    _generation++;
+    current = 1;
+    maxPage = null;
+    _emptyPageCount = 0;
+    dividedComics = null;
+    loadingData = false;
     loading = true;
     comics = null;
     message = null;
@@ -184,7 +209,8 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 )
               ],
             );
-          } else if (logic.message != null) {
+          } else if (logic.message != null &&
+              (logic.comics == null || appdata.settings[25] != "0")) {
             return Column(
               children: [
                 removeSliver(header) ?? const SizedBox(),
@@ -235,15 +261,25 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                   SliverGrid(
                     delegate: SliverChildBuilderDelegate(
                         childCount: comics.length, (context, i) {
-                      if (i == comics.length - 1) {
+                      if (i == comics.length - 1 && logic.message == null) {
                         logic.loadNextPage(getComics);
                       }
                       return buildItem(context, comics[i]);
                     }),
                     gridDelegate: SliverGridDelegateWithComics(),
                   ),
-                  if (logic.current < (logic.maxPage ?? 114514) &&
-                      logic.loadingData)
+                  if (logic.message != null)
+                    SliverToBoxAdapter(
+                      child: NetworkError(
+                        message: logic.message!,
+                        withAppbar: false,
+                        retry: () {
+                          logic.message = null;
+                          logic.loadNextPage(getComics);
+                        },
+                      ),
+                    )
+                  else if (logic.loadingData)
                     const SliverToBoxAdapter(
                       child: ListLoadingIndicator(),
                     )
@@ -552,13 +588,12 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
             ],
           );
         });
-    if (res.isNum) {
-      int i = int.parse(res);
-      if (logic.maxPage == null || (i > 0 && i <= logic.maxPage!)) {
-        logic.current = i;
-        logic.update();
-        return;
-      }
+    final page = int.tryParse(res, radix: 10);
+    if (page != null && page > 0 &&
+        (logic.maxPage == null || page <= logic.maxPage!)) {
+      logic.current = page;
+      logic.update();
+      return;
     }
     if (res != "") {
       showToast(message: "输入的数字不正确".tl);

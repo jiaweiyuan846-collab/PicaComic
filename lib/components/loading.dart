@@ -79,6 +79,15 @@ class ListLoadingIndicator extends StatelessWidget {
   }
 }
 
+Future<Res<S>> _requestData<S extends Object>(
+    Future<Res<S>> Function() request) async {
+  try {
+    return await request();
+  } catch (_) {
+    return Res.error("加载失败".tl);
+  }
+}
+
 abstract class LoadingState<T extends StatefulWidget, S extends Object>
     extends State<T> {
   bool isLoading = false;
@@ -106,18 +115,17 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
       isLoading = true;
       error = null;
     });
-    loadData().then((value) {
-      if (value.success) {
-        setState(() {
-          isLoading = false;
-          data = value.data;
-        });
-      } else {
-        setState(() {
-          isLoading = false;
-          error = value.errorMessage!;
-        });
-      }
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    final result = await _requestData(loadData);
+    if (!mounted) return;
+    setState(() {
+      isLoading = false;
+      error = result.errorMessage;
+      data = result.dataOrNull;
     });
   }
 
@@ -144,21 +152,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
   @mustCallSuper
   void initState() {
     isLoading = true;
-    Future.microtask(() {
-      loadData().then((value) {
-        if (value.success) {
-          setState(() {
-            isLoading = false;
-            data = value.data;
-          });
-        } else {
-          setState(() {
-            isLoading = false;
-            error = value.errorMessage!;
-          });
-        }
-      });
-    });
+    Future.microtask(_load);
     super.initState();
   }
 
@@ -208,7 +202,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
     if (_page > _maxPage) return;
     if (_isLoading) return;
     _isLoading = true;
-    loadData(_page).then((value) {
+    _requestData(() => loadData(_page)).then((value) {
       _isLoading = false;
       if (mounted) {
         if (value.success) {
@@ -243,7 +237,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
 
   void firstLoad() {
     Future.microtask(() {
-      loadData(_page).then((value) {
+      _requestData(() => loadData(_page)).then((value) {
         if (!mounted) return;
         if (value.success) {
           _page++;
@@ -252,7 +246,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
           }
           setState(() {
             _isFirstLoading = false;
-            data = value.data;
+            data = value.data.toList();
           });
         } else {
           setState(() {

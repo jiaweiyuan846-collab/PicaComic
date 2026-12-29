@@ -439,15 +439,21 @@ class DownloadPage extends StatelessWidget {
       );
       var fileName = "${comic.name}.pdf";
       fileName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '');
-      await createPdfFromComicWithIsolate(
-          title: comic.name,
-          comicPath: "${downloadManager.path}/${downloadManager.getDirectory(comic.id)}",
-          savePath: "${App.cachePath}/$fileName",
-          chapters: comic.eps,
-          chapterIndexes: comic.downloadedEps);
-      if (!canceled) {
+      try {
+        await createPdfFromComicWithIsolate(
+            title: comic.name,
+            comicPath: "${downloadManager.path}/${downloadManager.getDirectory(comic.id)}",
+            savePath: "${App.cachePath}/$fileName",
+            chapters: comic.eps,
+            chapterIndexes: comic.downloadedEps);
+        if (!canceled) {
+          controller.close();
+          await exportPdf("${App.cachePath}/$fileName");
+        }
+      } catch (_) {
+        showToast(message: "导出失败".tl);
+      } finally {
         controller.close();
-        await exportPdf("${App.cachePath}/$fileName");
       }
     }
   }
@@ -457,10 +463,15 @@ class DownloadPage extends StatelessWidget {
     await Future.delayed(const Duration(milliseconds: 200));
     final controller = showLoadingDialog(App.globalContext!,
         barrierDismissible: false, allowCancel: false, message: "打包中".tl);
-    final res = await task();
-    controller.close();
-    if (res == false) {
-      showToast(message: ["导出失败".tl, exportMessage].nonNulls.join("\n"));
+    try {
+      final res = await task();
+      if (res == false) {
+        showToast(message: ["导出失败".tl, exportMessage].nonNulls.join("\n"));
+      }
+    } catch (_) {
+      showToast(message: "导出失败".tl);
+    } finally {
+      controller.close();
     }
   }
 

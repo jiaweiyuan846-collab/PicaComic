@@ -199,11 +199,9 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
 }
 
 void downloadComic(JmComicInfo comic, BuildContext context) async {
-  for (var i in downloadManager.downloading) {
-    if (i.id == comic.id) {
-      showToast(message: "下载中".tl);
-      return;
-    }
+  if (downloadManager.isQueued("jm${comic.id}")) {
+    showToast(message: "下载中".tl);
+    return;
   }
 
   List<String> eps = [];

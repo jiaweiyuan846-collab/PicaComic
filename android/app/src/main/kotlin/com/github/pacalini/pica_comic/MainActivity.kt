@@ -42,12 +42,14 @@ class MainActivity: FlutterFragmentActivity() {
         })
         //拦截屏幕截图
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"com.github.pacalini.pica_comic/screenshot").setMethodCallHandler{
-                _, _ ->
+                _, res ->
             window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+            res.success(null)
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"com.github.pacalini.pica_comic/secure").setMethodCallHandler{
-                _, _ ->
+                _, res ->
             window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+            res.success(null)
         }
         //获取cpu架构
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"com.github.pacalini.pica_comic/device").setMethodCallHandler{
@@ -61,11 +63,13 @@ class MainActivity: FlutterFragmentActivity() {
         }
         //保持屏幕常亮
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"com.github.pacalini.pica_comic/keepScreenOn").setMethodCallHandler{
-                call, _ ->
-            if(call.method == "set")
-                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                call, res ->
+            when (call.method) {
+                "set" -> window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                "cancel" -> window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else -> return@setMethodCallHandler res.notImplemented()
+            }
+            res.success(null)
         }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"pica_comic/playServer").setMethodCallHandler{
@@ -100,8 +104,9 @@ class MainActivity: FlutterFragmentActivity() {
                         ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
                             && ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED)
                 }
+            } else {
+                res.notImplemented()
             }
-
         }
     }
 

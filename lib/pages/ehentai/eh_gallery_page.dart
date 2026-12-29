@@ -438,11 +438,9 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
       showToast(message: "已下载".tl);
       return;
     }
-    for (var i in downloadManager.downloading) {
-      if (i.id == id) {
-        showToast(message: "下载中".tl);
-        return;
-      }
+    if (downloadManager.isQueued(id)) {
+      showToast(message: "下载中".tl);
+      return;
     }
     downloadManager.addEhDownload(data!, type);
     showToast(message: "已加入下载队列".tl);
@@ -543,6 +541,8 @@ class EhThumbnailLoader extends StatefulWidget {
 
 class _EhThumbnailLoaderState extends State<EhThumbnailLoader> {
   ui.Image? image;
+  late ImageStream _stream;
+  late ImageStreamListener _listener;
 
   bool failed = false;
 
@@ -573,22 +573,44 @@ class _EhThumbnailLoaderState extends State<EhThumbnailLoader> {
     }
   }
 
-  void _loadImage() async {
-    final imageStream = widget.image.resolve(ImageConfiguration.empty);
+  @override
+  void didUpdateWidget(EhThumbnailLoader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.image != oldWidget.image) {
+      _stream.removeListener(_listener);
+      _replaceImage(null);
+      failed = false;
+      _loadImage();
+    }
+  }
 
-    var listener = ImageStreamListener((imageInfo, _) {
-      if (mounted) {
-        setState(() {
-          image = imageInfo.image;
-        });
-      }
-    }, onError: (error, stack) {
+  @override
+  void dispose() {
+    _stream.removeListener(_listener);
+    image?.dispose();
+    super.dispose();
+  }
+
+  void _replaceImage(ui.Image? next) {
+    final previous = image;
+    image = next;
+    if (previous != null) {
+      // The painter may still be using this frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
+  }
+
+  void _loadImage() {
+    _stream = widget.image.resolve(ImageConfiguration.empty);
+    _listener = ImageStreamListener((imageInfo, _) {
       setState(() {
-        failed = true;
+        _replaceImage(imageInfo.image);
+        failed = false;
       });
+    }, onError: (error, stack) {
+      setState(() => failed = true);
     });
-
-    imageStream.addListener(listener);
+    _stream.addListener(_listener);
   }
 }
 
@@ -618,7 +640,10 @@ class _EhThumbnailPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _EhThumbnailPainter oldDelegate) {
-    return image != oldDelegate.image;
+    return image != oldDelegate.image ||
+        index != oldDelegate.index ||
+        pageSize != oldDelegate.pageSize ||
+        width != oldDelegate.width;
   }
 }
 

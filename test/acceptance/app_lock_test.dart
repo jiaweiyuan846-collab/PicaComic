@@ -48,7 +48,8 @@ void main() {
         (call) => answer.future);
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey,
-        home: const OverlayWidget(Scaffold(body: Text('main')))));
+        builder: (_, child) => OverlayWidget(child!),
+        home: const Scaffold(body: Text('main'))));
     App.globalTo(() => const Scaffold(body: Text('settings')));
     await settle(tester);
   }
@@ -71,6 +72,95 @@ void main() {
     expect(lock, findsNothing);
     expect(AuthPage.lock, isFalse);
     expect(find.text(page), findsOneWidget);
+  }
+
+  testWidgets('a platform authentication error keeps the lock retryable',
+      (tester) async {
+    await start(tester);
+    var attempts = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/local_auth'), (call) async {
+      if (++attempts == 1) throw PlatformException(code: 'not_available');
+      return answer.future;
+    });
+    AuthPage.show();
+    await settle(tester);
+    if (attempts == 0) {
+      await tester.tap(lock);
+      await settle(tester);
+    }
+    expect(tester.takeException(), isNull);
+    expect(attempts, 1);
+    await unlock(tester, 'settings');
+    expect(attempts, 2);
+  });
+
+  testWidgets('the startup lock survives replacement before authentication',
+      (tester) async {
+    final route = AuthPage.prepareLock(atStartup: true);
+    addTearDown(() {
+      OverlayWidget.lockScreen.value = null;
+      AuthPage.initial = true;
+      AuthPage.lock = false;
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/local_auth'),
+        (call) async => false);
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (_, child) => OverlayWidget(child!),
+        onGenerateInitialRoutes: (_) => [route],
+        onGenerateRoute: (_) => MaterialPageRoute(
+            builder: (_) => const Scaffold(body: Text('home')))));
+    App.offAll(() => const Scaffold(body: Text('late')));
+    await settle(tester);
+    expect(AuthPage.lock, isTrue);
+    expect(lock, findsOneWidget);
+    expect(find.text('late'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final replace in [false, true]) {
+    testWidgets('the root lock covers late navigation (replace=$replace)',
+        (tester) async {
+      answer = Completer();
+      addTearDown(() {
+        AuthPage.initial = true;
+        AuthPage.lock = false;
+      });
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/local_auth'),
+          (call) => answer.future);
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (_, child) => OverlayWidget(child!),
+          home: const Scaffold(body: Text('main'))));
+      AuthPage.show();
+      if (replace) {
+        await settle(tester);
+        App.globalOff(() => const Scaffold(body: Text('late')));
+      } else {
+        App.globalTo(() => const Scaffold(body: Text('late')));
+      }
+      await settle(tester);
+      expect(AuthPage.lock, isTrue);
+      expect(find.text('late'), findsNothing);
+      showDialog<void>(
+          context: App.globalContext!,
+          builder: (_) => const AlertDialog(content: Text('private')));
+      showToast(message: 'notice');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('private'), findsNothing);
+      expect(find.text('notice'), findsNothing);
+      await unlock(tester, 'private');
+      App.globalBack();
+      await settle(tester);
+      expect(find.text('late'), findsOneWidget);
+      App.globalBack();
+      await settle(tester);
+      expect(find.text('main'), findsOneWidget);
+    });
   }
 
   testWidgets('a sync that ends closes its form and not the lock',

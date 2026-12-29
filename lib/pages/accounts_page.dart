@@ -4,11 +4,23 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 class AccountsPageLogic extends StateController {
   final _reLogin = <String, bool>{};
+  final _loggingOut = <String>{};
+}
+
+Future<Res<bool>> _login(
+    ComicSource source, String username, String password) async {
+  // The provider owns the write and its rollback. A newer login or logout
+  // may already have replaced the account while we waited for the response.
+  final result = await source.login(username, password);
+  if (result.error || result.dataOrNull == true) return result;
+  return Res.error("登录失败".tl);
 }
 
 class AccountsPage extends StatelessWidget {
@@ -54,7 +66,8 @@ class AccountsPage extends StatelessWidget {
     if (sources.isEmpty) return;
 
     for (var element in sources) {
-      final bool logged = element.isLogin;
+      final logged = element.isLogin &&
+          (element.key != 'nhentai' || NhentaiNetwork().logged);
       yield Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: Text(
@@ -66,19 +79,22 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
-            if (element.account!.onLogin != null) {
-              await element.account!.onLogin!(context);
+            final state = logic;
+            try {
+              await element.account!.onLogin?.call(context);
+              if (element.account!.login != null && context.mounted) {
+                await context.to(
+                  () => _LoginPage(
+                    login: (user, pass) => _login(element, user, pass),
+                    registerWebsite: element.account!.registerWebsite,
+                  ),
+                );
+              }
+            } catch (_) {
+              if (context.mounted) showToast(message: "登录失败".tl);
+            } finally {
+              if (context.mounted) state.update();
             }
-            if (element.account!.login != null && context.mounted) {
-              await context.to(
-                () => _LoginPage(
-                  login: element.account!.login!,
-                  registerWebsite: element.account!.registerWebsite,
-                ),
-              );
-              element.saveData();
-            }
-            logic.update();
           },
         );
       }
@@ -100,21 +116,34 @@ class AccountsPage extends StatelessWidget {
             title: Text("重新登录".tl),
             subtitle: Text("如果登录失效点击此处".tl),
             onTap: () async {
-              if (element.data["account"] == null) {
+              final account = element.data["account"];
+              if (element.account!.login == null ||
+                  account is! List ||
+                  account.length != 2 ||
+                  account[0] is! String ||
+                  account[1] is! String ||
+                  (account[0] as String).isEmpty ||
+                  (account[1] as String).isEmpty) {
                 showToast(message: "无数据".tl);
                 return;
               }
-              logic._reLogin[element.key] = true;
-              logic.update();
-              final List account = element.data["account"];
-              var res = await element.account!.login!(account[0], account[1]);
-              if (res.error) {
-                showToast(message: res.errorMessage!);
-              } else {
-                showToast(message: "重新登录成功".tl);
+              final state = logic;
+              if (state._reLogin[element.key] == true ||
+                  state._loggingOut.contains(element.key)) {
+                return;
               }
-              logic._reLogin[element.key] = false;
-              logic.update();
+              state._reLogin[element.key] = true;
+              state.update();
+              try {
+                final res = await _login(element, account[0], account[1]);
+                if (!context.mounted) return;
+                showToast(message: res.error ? res.errorMessage! : "重新登录成功".tl);
+              } catch (_) {
+                if (context.mounted) showToast(message: "登录失败".tl);
+              } finally {
+                state._reLogin[element.key] = false;
+                if (context.mounted) state.update();
+              }
             },
             trailing: loading
                 ? const SizedBox.square(
@@ -128,11 +157,46 @@ class AccountsPage extends StatelessWidget {
         }
         yield ListTile(
           title: Text("退出登录".tl),
-          onTap: () {
-            element.data["account"] = null;
-            element.account?.logout();
-            element.saveData();
-            logic.update();
+          onTap: () async {
+            final state = logic;
+            if (state._reLogin[element.key] == true ||
+                !state._loggingOut.add(element.key)) {
+              return;
+            }
+            final revoke = element.beginLogout();
+            final previous = element.data;
+            // An old callback may still hold a reference to the original map.
+            final signedOut = element.data = Map.of(previous);
+            bool saved = false;
+            try {
+              // Providers can erase a session irreversibly. Persist the
+              // sign-out before asking the provider to revoke the session.
+              element.data["account"] = null;
+              if (element.isBuiltIn) {
+                switch (element.key) {
+                  case 'picacg':
+                    element.data.remove('user');
+                    element.data.remove('token');
+                  case 'jm':
+                    element.data.remove('name');
+                    element.data.remove('id');
+                  case 'ehentai':
+                  case 'htmanga':
+                    element.data.remove('name');
+                }
+              }
+              await element.saveData();
+              saved = true;
+              revoke();
+            } catch (_) {
+              if (!saved && identical(element.data, signedOut)) {
+                element.data = previous;
+              }
+              if (context.mounted) showToast(message: "更新失败".tl);
+            } finally {
+              state._loggingOut.remove(element.key);
+              if (context.mounted) state.update();
+            }
           },
           trailing: const Icon(Icons.logout),
         );
@@ -222,7 +286,8 @@ class _LoginPageState extends State<_LoginPage> {
     );
   }
 
-  void login() {
+  void login() async {
+    if (loading) return;
     if (username.isEmpty || password.isEmpty) {
       showToast(message: "不能为空".tl, icon: const Icon(Icons.error_outline));
       return;
@@ -230,18 +295,19 @@ class _LoginPageState extends State<_LoginPage> {
     setState(() {
       loading = true;
     });
-    widget.login(username, password).then((value) {
+    try {
+      final value = await widget.login(username, password);
+      if (!mounted) return;
       if (value.error) {
         showToast(message: value.errorMessage!);
-        setState(() {
-          loading = false;
-        });
       } else {
         showToast(message: "登录成功".tl, icon: const Icon(Icons.check));
-        if(mounted) {
-          context.pop();
-        }
+        context.pop();
       }
-    });
+    } catch (_) {
+      if (mounted) showToast(message: "登录失败".tl);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
   }
 }
