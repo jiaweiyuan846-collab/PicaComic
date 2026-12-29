@@ -1,5 +1,5 @@
 import subprocess
-import os
+from pathlib import Path
 
 fontUse = '''
   fonts:
@@ -8,39 +8,32 @@ fontUse = '''
         - asset: fonts/NotoSansSC-Regular.ttf
 '''
 
-file = open('pubspec.yaml', 'r')
-content = file.read()
-file.close()
-file = open('pubspec.yaml', 'a')
-file.write(fontUse)
-file.close()
 
-subprocess.run(["flutter", "build", "windows"], shell=True)
+def build():
+    pubspec = Path('pubspec.yaml')
+    content = pubspec.read_bytes()
+    version = next(line for line in content.decode('utf-8').splitlines()
+                   if line.startswith('version:')).split(':', 1)[1].split('+')[0].strip()
+    try:
+        pubspec.write_bytes(content + fontUse.encode('utf-8'))
+        subprocess.run(['flutter', 'build', 'windows'], shell=True, check=True)
+    finally:
+        pubspec.write_bytes(content)
 
-file = open('pubspec.yaml', 'w')
-file.write(content)
+    subprocess.run(['tar', '-a', '-c', '-f',
+                    f'build/windows/PicaComic-{version}-windows.zip',
+                    '-C', 'build/windows/x64/runner/Release', '.'], check=True)
 
-if os.path.exists("build/app-windows.zip"):
-    os.remove("build/app-windows.zip")
+    template = Path('windows/build.iss')
+    original = template.read_bytes()
+    installer = original.decode('utf-8').replace('{{version}}', version)
+    installer = installer.replace('{{root_path}}', str(Path.cwd()))
+    try:
+        template.write_bytes(installer.encode('utf-8'))
+        subprocess.run(['iscc', 'windows/build.iss'], check=True)
+    finally:
+        template.write_bytes(original)
 
-version = str.split(str.split(content, 'version: ')[1], '+')[0]
 
-# 压缩build/windows/x64/runner/Release, 生成app-windows.zip, 使用tar命令
-subprocess.run(["tar", "-a", "-c", "-f", f"build/windows/PicaComic-{version}-windows.zip", "-C", "build/windows/x64/runner/Release", "."]
-               , shell=True)
-
-issContent = ""
-file = open('windows/build.iss', 'r')
-issContent = file.read()
-newContent = issContent
-newContent = newContent.replace("{{version}}", version)
-newContent = newContent.replace("{{root_path}}", os.getcwd())
-file.close()
-file = open('windows/build.iss', 'w')
-file.write(newContent)
-file.close()
-
-subprocess.run(["iscc", "windows/build.iss"], shell=True)
-
-with open('windows/build.iss', 'w') as file:
-    file.write(issContent)
+if __name__ == '__main__':
+    build()
