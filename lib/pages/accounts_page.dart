@@ -13,19 +13,18 @@ class AccountsPageLogic extends StateController {
   final _loggingOut = <String>{};
 }
 
-Future<Res<bool>> _loginAndSave(
+Future<Res<bool>> _login(
     ComicSource source, String username, String password) async {
   final previous = Map.of(source.data);
-  bool saved = false;
   try {
+    // The provider writes its data before returning a successful result.
     final result = await source.account!.login!(username, password);
-    if (result.error) return result;
-    if (result.dataOrNull != true) return Res.error("登录失败".tl);
-    await source.saveData();
-    saved = true;
-    return result;
-  } finally {
-    if (!saved) source.data = previous;
+    if (result.success && result.dataOrNull == true) return result;
+    source.data = previous;
+    return result.error ? result : Res.error("登录失败".tl);
+  } catch (_) {
+    source.data = previous;
+    rethrow;
   }
 }
 
@@ -90,7 +89,7 @@ class AccountsPage extends StatelessWidget {
               if (element.account!.login != null && context.mounted) {
                 await context.to(
                   () => _LoginPage(
-                    login: (user, pass) => _loginAndSave(element, user, pass),
+                    login: (user, pass) => _login(element, user, pass),
                     registerWebsite: element.account!.registerWebsite,
                   ),
                 );
@@ -140,7 +139,7 @@ class AccountsPage extends StatelessWidget {
               state._reLogin[element.key] = true;
               state.update();
               try {
-                final res = await _loginAndSave(element, account[0], account[1]);
+                final res = await _login(element, account[0], account[1]);
                 if (!context.mounted) return;
                 showToast(message: res.error ? res.errorMessage! : "重新登录成功".tl);
               } catch (_) {
@@ -168,18 +167,17 @@ class AccountsPage extends StatelessWidget {
                 !state._loggingOut.add(element.key)) {
               return;
             }
-            final account = element.data["account"];
+            final previous = Map.of(element.data);
             bool saved = false;
             try {
               // Providers can erase a session irreversibly. Persist the
-              // sign-out first, then save any changes made by the provider.
+              // sign-out before asking the provider to revoke the session.
               element.data["account"] = null;
               await element.saveData();
               saved = true;
               element.account?.logout();
-              await element.saveData();
             } catch (_) {
-              if (!saved) element.data["account"] = account;
+              if (!saved) element.data = previous;
               if (context.mounted) showToast(message: "更新失败".tl);
             } finally {
               state._loggingOut.remove(element.key);

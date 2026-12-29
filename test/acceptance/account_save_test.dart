@@ -42,6 +42,7 @@ void main() {
           attempts++;
           if (!accepted) return const Res(false);
           source.data['account'] = ['a', 'b'];
+          await source.saveData();
           return const Res(true);
         },
         logout: () {}));
@@ -74,6 +75,7 @@ void main() {
     expect(find.byType(TextField), findsNWidgets(2));
     pending.complete();
     await tester.pumpAndSettle();
+    expect(source.saves, 1);
     expect(find.text('退出登录'), findsOneWidget);
     expect(find.text('登录成功'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
@@ -150,6 +152,7 @@ void main() {
     pending.complete();
     await tester.pumpAndSettle();
     expect(revoked, 1);
+    expect(source.saves, 1);
     expect(source.isLogin, isFalse);
     expect(find.text('登录'), findsOneWidget);
   });
