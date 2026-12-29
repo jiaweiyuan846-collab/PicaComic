@@ -60,14 +60,25 @@ class NhentaiNetwork {
       await init();
     }
     try {
-      var res = await dio.get<String>(url, options: Options(followRedirects: false));
-      if (res.statusCode == 302) {
-        var path = res.headers["Location"]?.first ??
-            res.headers["location"]?.first ??
-            "";
-        return get(Uri.parse(url).replace(path: path).toString());
+      var target = Uri.parse(url);
+      final visited = <Uri>{};
+      while (visited.length <= dio.options.maxRedirects && visited.add(target)) {
+        final res = await dio.getUri<String>(target,
+            options: Options(followRedirects: false));
+        if (res.statusCode != 302) {
+          return res.data == null ? const Res.error('Empty data') : Res(res.data);
+        }
+        final location = res.headers.value('location');
+        if (location == null || location.trim().isEmpty) {
+          return const Res.error('Missing redirect location');
+        }
+        final next = target.resolve(location);
+        if (next.origin != target.origin || next.userInfo.isNotEmpty) {
+          return const Res.error('Invalid redirect');
+        }
+        target = next;
       }
-      return Res(res.data);
+      return const Res.error('Redirect loop');
     } catch (e) {
       return Res(null, errorMessage: e.toString());
     }
