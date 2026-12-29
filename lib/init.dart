@@ -123,14 +123,39 @@ Future<void> checkOldData() async {
 }
 
 Future<void> _checkAccountData() async {
-  var s = await SharedPreferences.getInstance();
-  if (s.getString('picacgAccount') != null) {
-    var account = s.getString('picacgAccount');
-    var pwd = s.getString('picacgPassword');
-    var token = s.getString('token');
-    picacg.data['account'] = [account, pwd];
-    picacg.data['token'] = token;
-    picacg.data['user'] = Profile(
+  final s = await SharedPreferences.getInstance();
+
+  Future<void> migrate(ComicSource source, String marker,
+      Map<String, dynamic> Function(String) legacy) async {
+    final conflict = 'legacyAccountConflict.${source.key}';
+    final name = s.getString(marker);
+    if (name == null || s.getBool(conflict) == true) return;
+    try {
+      // Startup has not loaded the sources yet. A saved account, including
+      // an explicit logout, takes precedence over any remaining legacy data.
+      await source.loadData();
+      final previous = source.data;
+      if (previous.containsKey('account')) {
+        await s.setBool(conflict, true);
+        return;
+      }
+      source.data = {...previous, ...legacy(name)};
+      try {
+        await source.saveData();
+      } catch (_) {
+        source.data = previous;
+        rethrow;
+      }
+      await s.remove(marker);
+    } catch (_) {
+      Log.warning('Init', 'Account migration will retry on startup.');
+    }
+  }
+
+  await migrate(picacg, 'picacgAccount', (account) => {
+    'account': [account, s.getString('picacgPassword')],
+    'token': s.getString('token'),
+    'user': Profile(
       s.getString("userId") ?? "",
       s.getString("userAvatar") ?? '',
       s.getString("userEmail") ?? "",
@@ -141,34 +166,24 @@ Future<void> _checkAccountData() async {
       false,
       '',
       '',
-    ).toJson();
-    picacg.data['appChannel'] = s.getString("appChannel") ?? "3";
-    picacg.data['imageQuality'] = s.getString('image') ?? "original";
-    await picacg.saveData();
-    await s.remove('picacgAccount');
-  }
-  if(s.getString("jmName") != null) {
-    var account = s.getString('jmName');
-    var pwd = s.getString('jmPwd');
-    jm.data['account'] = [account, pwd];
-    jm.data['name'] = account;
-    await jm.saveData();
-    await s.remove("jmName");
-  }
-  if(s.getString("ehAccount") != null) {
-    ehentai.data['account'] = 'ok';
-    ehentai.data['name'] = s.getString("ehAccount")!;
-    await ehentai.saveData();
-    await s.remove("ehAccount");
-  }
-  if(s.getString('htName') != null) {
-    var account = s.getString('htName');
-    var pwd = s.getString('htPwd');
-    htManga.data['account'] = [account, pwd];
-    htManga.data['name'] = account;
-    await htManga.saveData();
-    await s.remove('htName');
-  }
+    ).toJson(),
+    if (!picacg.data.containsKey('appChannel'))
+      'appChannel': s.getString("appChannel") ?? "3",
+    if (!picacg.data.containsKey('imageQuality'))
+      'imageQuality': s.getString('image') ?? "original",
+  });
+  await migrate(jm, 'jmName', (account) => {
+    'account': [account, s.getString('jmPwd')],
+    'name': account,
+  });
+  await migrate(ehentai, 'ehAccount', (account) => {
+    'account': 'ok',
+    'name': account,
+  });
+  await migrate(htManga, 'htName', (account) => {
+    'account': [account, s.getString('htPwd')],
+    'name': account,
+  });
   final network = NhentaiNetwork()..logged = false;
   await network.init();
   // Sources are loaded later in startup. Keep the rest of the saved settings.
