@@ -1,7 +1,10 @@
 import 'package:dio/dio.dart';
 import 'package:pica_comic/comic_source/built_in/picacg.dart';
+import 'package:pica_comic/comic_source/comic_source.dart'
+    show ComicSource, CustomLoginGate;
 import 'package:pica_comic/network/cache_network.dart';
 import 'dart:convert' as convert;
+import 'package:pica_comic/network/cookie_jar.dart' show CookieManagerSql;
 import 'package:pica_comic/network/picacg_network/headers.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -70,14 +73,39 @@ class PicacgNetwork {
     }
   }
 
+  bool _sameSession(ComicSource? source, Object? account, int epoch) =>
+      !CustomLoginGate.isRestoring &&
+      CookieManagerSql.sessionEpoch == epoch &&
+      identical(ComicSource.find('picacg'), source) &&
+      identical(account, picacg.data['account']);
+
   // A late 401 may belong to a request sent before another request renewed
-  // the same account. Reuse that login, never replay under another account.
-  Future<bool> _refresh(Object? account, String sent) async {
-    if (account == null || !identical(account, picacg.data['account'])) {
-      return false;
+  // the same account. Reuse that login, never replay under another account
+  // or across a backup restore.
+  Future<String?> _refreshForRetry(
+      ComicSource? source, Object? account, int epoch, String sent) async {
+    if (!_sameSession(source, account, epoch)) {
+      return "账号已切换，请重试";
     }
-    if (token == sent && !await picacg.reLogin()) return false;
-    return token.isNotEmpty && identical(account, picacg.data['account']);
+    if (account == null) {
+      return "登录失效且重新登录失败";
+    }
+    if (token == sent) {
+      final ok = await picacg.reLogin();
+      if (!_sameSession(source, account, epoch)) {
+        return "账号已切换，请重试";
+      }
+      if (!ok) {
+        return "登录失效且重新登录失败";
+      }
+    }
+    if (!_sameSession(source, account, epoch)) {
+      return "账号已切换，请重试";
+    }
+    if (token.isEmpty) {
+      return "登录失效且重新登录失败";
+    }
+    return null;
   }
 
   Future<Res<Map<String, dynamic>>> get(String url,
@@ -85,7 +113,9 @@ class PicacgNetwork {
       bool log = true,
       String? candidate,
       bool retry = true}) async {
+    final source = ComicSource.find('picacg');
     final account = picacg.data['account'];
+    final epoch = CookieManagerSql.sessionEpoch;
     final current = candidate ?? token;
     if (current.isEmpty) {
       await Future.delayed(const Duration(milliseconds: 500));
@@ -106,8 +136,9 @@ class PicacgNetwork {
         return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
         if (!retry || candidate != null) return const Res.error("未登录");
-        if (!await _refresh(account, current)) {
-          return const Res(null, errorMessage: "登录失效且重新登录失败");
+        final error = await _refreshForRetry(source, account, epoch, current);
+        if (error != null) {
+          return Res(null, errorMessage: error);
         } else {
           return await get(url, expiredTime: expiredTime, log: log, retry: false);
         }
@@ -139,7 +170,9 @@ class PicacgNetwork {
       await Future.delayed(const Duration(milliseconds: 500));
       return const Res(null, errorMessage: "未登录");
     }
+    final source = ComicSource.find('picacg');
     final account = picacg.data['account'];
+    final epoch = CookieManagerSql.sessionEpoch;
     final current = token;
     var dio = logDio();
     dio.options = getHeaders("post", current, url.replaceAll("$apiUrl/", ""));
@@ -169,8 +202,9 @@ class PicacgNetwork {
         if (!retry || url == '$api/auth/sign-in' || url == '$api/auth/register') {
           return const Res.error("未登录");
         }
-        if (!await _refresh(account, current)) {
-          return const Res(null, errorMessage: "登录失效且重新登录失败");
+        final error = await _refreshForRetry(source, account, epoch, current);
+        if (error != null) {
+          return Res(null, errorMessage: error);
         } else {
           return await post(url, data, retry: false);
         }

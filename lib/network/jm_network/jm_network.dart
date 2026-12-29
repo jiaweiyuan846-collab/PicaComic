@@ -11,7 +11,8 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
-import 'package:pica_comic/comic_source/comic_source.dart' show ComicSource, LoginAttempt;
+import 'package:pica_comic/comic_source/comic_source.dart'
+    show ComicSource, CustomLoginGate, LoginAttempt;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -22,7 +23,7 @@ import 'package:pointycastle/block/modes/ecb.dart';
 import '../../foundation/cache_manager.dart';
 import '../../foundation/log.dart';
 import '../app_dio.dart';
-import '../cookie_jar.dart' show AppCookieManager;
+import '../cookie_jar.dart' show AppCookieManager, CookieManagerSql;
 import '../http_client.dart';
 import '../res.dart';
 import 'headers.dart';
@@ -294,16 +295,24 @@ class JmNetwork {
     }
   }
 
+  bool _sameSession(ComicSource? source, Object? account, int epoch) =>
+      !CustomLoginGate.isRestoring &&
+      CookieManagerSql.sessionEpoch == epoch &&
+      identical(ComicSource.find('jm'), source) &&
+      identical(account, jm.data['account']);
+
   ///get请求, 返回Json数据中的data
   Future<Res<dynamic>> get(String url,
       {Map<String, String>? header,
       CacheExpiredTime expiredTime = CacheExpiredTime.long,
       bool isRetry = false}) async {
     final pending = _signingIn;
+    final source = ComicSource.find('jm');
     final account = jm.data['account'];
+    final epoch = CookieManagerSql.sessionEpoch;
     if (!isRetry && pending != null && _pending == null) {
       await pending;
-      if (!identical(account, jm.data['account'])) return LoginAttempt.changed;
+      if (!_sameSession(source, account, epoch)) return LoginAttempt.changed;
     }
     final session = cookieJar;
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -316,16 +325,23 @@ class JmNetwork {
       if (res.statusCode == 401) {
         var message =
             const JsonDecoder().convert(res.data)["errorMsg"] ?? "Error";
-        if (message == "請先登入會員" && jm.isLogin && !isRetry &&
-            identical(account, jm.data['account'])) {
-          final renewed = !identical(session, cookieJar) || await jm.reLogin();
-          if (renewed && identical(account, jm.data['account'])) {
-            return await get(
-              url,
-              header: header,
-              expiredTime: expiredTime,
-              isRetry: true,
-            );
+        if (message == "請先登入會員" && !isRetry) {
+          if (account != null && !_sameSession(source, account, epoch)) {
+            return const Res(null, errorMessage: "账号已切换，请重试");
+          }
+          if (jm.isLogin && _sameSession(source, account, epoch)) {
+            final renewed = !identical(session, cookieJar) || await jm.reLogin();
+            if (!_sameSession(source, account, epoch)) {
+              return const Res(null, errorMessage: "账号已切换，请重试");
+            }
+            if (renewed && _sameSession(source, account, epoch)) {
+              return await get(
+                url,
+                header: header,
+                expiredTime: expiredTime,
+                isRetry: true,
+              );
+            }
           }
         }
         return Res(null, errorMessage: message);
@@ -359,10 +375,12 @@ class JmNetwork {
   Future<Res<dynamic>> _post(String url, String data,
       {required bool isRetry}) async {
     final pending = _signingIn;
+    final source = ComicSource.find('jm');
     final account = jm.data['account'];
+    final epoch = CookieManagerSql.sessionEpoch;
     if (!isRetry && pending != null && _pending == null) {
       await pending;
-      if (!identical(account, jm.data['account'])) return LoginAttempt.changed;
+      if (!_sameSession(source, account, epoch)) return LoginAttempt.changed;
     }
     final session = cookieJar;
     try {
@@ -377,14 +395,18 @@ class JmNetwork {
         final message = const JsonDecoder().convert(
                 const Utf8Decoder().convert(res.data))["errorMsg"] ??
             "Unknown Error".toString();
-        if (_pending == null &&
-            message == "請先登入會員" &&
-            jm.isLogin &&
-            !isRetry &&
-            identical(account, jm.data['account'])) {
-          final renewed = !identical(session, cookieJar) || await jm.reLogin();
-          if (renewed && identical(account, jm.data['account'])) {
-            return await _post(url, data, isRetry: true);
+        if (_pending == null && message == "請先登入會員" && !isRetry) {
+          if (account != null && !_sameSession(source, account, epoch)) {
+            return const Res(null, errorMessage: "账号已切换，请重试");
+          }
+          if (jm.isLogin && _sameSession(source, account, epoch)) {
+            final renewed = !identical(session, cookieJar) || await jm.reLogin();
+            if (!_sameSession(source, account, epoch)) {
+              return const Res(null, errorMessage: "账号已切换，请重试");
+            }
+            if (renewed && _sameSession(source, account, epoch)) {
+              return await _post(url, data, isRetry: true);
+            }
           }
         }
         return Res(null, errorMessage: message);

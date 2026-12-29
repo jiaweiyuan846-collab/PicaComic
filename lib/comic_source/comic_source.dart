@@ -131,23 +131,46 @@ class CustomLoginGate {
   }
 
   static Future<Res<bool>> runLogin(
-      String key, Future<Res<bool>> Function(ComicSource source) action) async {
+      String key, Future<Res<bool>> Function(ComicSource source) action) {
     if (inLoginZone) {
       final source = ComicSource.find(key);
-      if (source == null) return const Res.error('Comic source unavailable');
+      if (source == null) {
+        return Future.value(const Res.error('Comic source unavailable'));
+      }
       return action(source);
     }
+    if (_restoring == null) {
+      return _runLoginNow(key, action);
+    }
+    return _waitAndRunLogin(key, action);
+  }
+
+  static Future<Res<bool>> _waitAndRunLogin(
+      String key, Future<Res<bool>> Function(ComicSource source) action) async {
     await waitForRestore();
+    return _runLoginNow(key, action);
+  }
+
+  static Future<Res<bool>> _runLoginNow(
+      String key, Future<Res<bool>> Function(ComicSource source) action) {
     final source = ComicSource.find(key);
-    if (source == null) return const Res.error('Comic source unavailable');
+    if (source == null) {
+      return Future.value(const Res.error('Comic source unavailable'));
+    }
     final entry = (source.name, Completer<void>());
     _activeLogins.add(entry);
-    try {
-      return await runZoned(() => action(source),
-          zoneValues: {_inLoginZone: true});
-    } finally {
+    void finish() {
       _activeLogins.remove(entry);
       if (!entry.$2.isCompleted) entry.$2.complete();
+    }
+
+    try {
+      final future = runZoned(() => action(source),
+          zoneValues: {_inLoginZone: true});
+      return future.whenComplete(finish);
+    } catch (_) {
+      finish();
+      rethrow;
     }
   }
 

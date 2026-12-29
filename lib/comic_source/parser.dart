@@ -163,7 +163,7 @@ class ComicSourceParser {
       return null;
     }
 
-    Future<Res<bool>> login(account, pwd) async {
+    Future<Res<bool>> login(account, pwd) {
       return CustomLoginGate.runLogin(_key!, (source) async {
         try {
           final attempt = source.beginLogin();
@@ -436,26 +436,63 @@ class ComicSourceParser {
     };
   }
 
+  Future<Res<T>> _runWithRelogin<T>(
+    String sourceKey,
+    Future<Res<T>> Function() func, {
+    bool requireLogin = false,
+  }) async {
+    final source = ComicSource.find(sourceKey);
+    if (source == null) {
+      return const Res.error("Comic source unavailable");
+    }
+    if (requireLogin && !source.isLogin) {
+      return const Res.error("Not login");
+    }
+    final account = source.data['account'];
+    final epoch = CookieManagerSql.sessionEpoch;
+    bool unchanged() =>
+        !CustomLoginGate.isRestoring &&
+        CookieManagerSql.sessionEpoch == epoch &&
+        identical(ComicSource.find(sourceKey), source) &&
+        identical(source.data['account'], account);
+
+    Res<T> switchedOrUnavailable() {
+      if (CustomLoginGate.isRestoring ||
+          CookieManagerSql.sessionEpoch != epoch ||
+          ComicSource.find(sourceKey) != null) {
+        return const Res.error("账号已切换，请重试");
+      }
+      return const Res.error("Comic source unavailable");
+    }
+
+    final res = await func();
+    if (res.error && (res.errorMessage?.contains("Login expired") ?? false)) {
+      if (!unchanged()) {
+        return switchedOrUnavailable();
+      }
+      final reLoginRes = await source.reLogin();
+      if (!unchanged()) {
+        return switchedOrUnavailable();
+      }
+      if (!reLoginRes) {
+        return const Res.error("Login expired and re-login failed");
+      }
+      if (!unchanged()) {
+        return switchedOrUnavailable();
+      }
+      return func();
+    }
+    return res;
+  }
+
   FavoriteData? _loadFavoriteData() {
     if (!_checkExists("favorites")) return null;
 
     final bool multiFolder = _getValue("favorites.multiFolder");
+    final sourceKey = _key!;
 
-    Future<Res<T>> retryZone<T>(Future<Res<T>> Function() func) async{
-      if(!ComicSource.find(_key!)!.isLogin){
-        return const Res.error("Not login");
-      }
-      var res = await func();
-      if (res.error && res.errorMessage!.contains("Login expired")) {
-        var reLoginRes = await ComicSource.find(_key!)!.reLogin();
-        if (!reLoginRes) {
-          return const Res.error("Login expired and re-login failed");
-        } else {
-          return func();
-        }
-      }
-      return res;
-    }
+    Future<Res<T>> retryZone<T>(Future<Res<T>> Function() func) =>
+        _runWithRelogin(sourceKey, func, requireLogin: true);
 
     Future<Res<bool>> addOrDelFavFunc(comicId, folderId, isAdding) async {
       func() async {
@@ -577,11 +614,12 @@ class ComicSourceParser {
 
   SendCommentFunc? _parseSendCommentFunc(){
     if(!_checkExists("comic.sendComment")) return null;
-    return (id, subId, content, replyTo) async {
+    final sourceKey = _key!;
+    return (id, subId, content, replyTo) {
       Future<Res<bool>> func() async{
         try {
           await JsEngine().runCode("""
-            ComicSource.sources.$_key.comic.sendComment(
+            ComicSource.sources.$sourceKey.comic.sendComment(
               ${jsonEncode(id)}, ${jsonEncode(subId)}, ${jsonEncode(content)}, ${jsonEncode(replyTo)})
           """);
           return const Res(true);
@@ -590,16 +628,7 @@ class ComicSourceParser {
           return Res.error(e.toString());
         }
       }
-      var res = await func();
-      if(res.error && res.errorMessage!.contains("Login expired")){
-        var reLoginRes = await ComicSource.find(_key!)!.reLogin();
-        if (!reLoginRes) {
-          return const Res.error("Login expired and re-login failed");
-        } else {
-          return func();
-        }
-      }
-      return res;
+      return _runWithRelogin(sourceKey, func);
     };
   }
 
