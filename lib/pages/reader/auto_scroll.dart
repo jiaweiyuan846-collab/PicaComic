@@ -98,8 +98,6 @@ class _AutoScrollBarState extends State<AutoScrollBar>
 
   Duration _lastTick = Duration.zero;
 
-  ModalRoute? _route;
-
   var _status = ComicImageStatus.loaded;
 
   bool _hidden = false;
@@ -116,12 +114,6 @@ class _AutoScrollBarState extends State<AutoScrollBar>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _route = ModalRoute.of(context);
-  }
-
-  @override
   void dispose() {
     _ticker.dispose();
     super.dispose();
@@ -130,8 +122,8 @@ class _AutoScrollBarState extends State<AutoScrollBar>
   void _onTick(Duration elapsed) {
     final passed = elapsed - _lastTick;
     _lastTick = elapsed;
-    // 设置, 章节列表和选图的弹窗打开时等待
-    if (_route?.isCurrent == false) {
+    // 遮挡期间仍更新时间，恢复可见后不补滚。
+    if (!logic._canRead) {
       logic._barIdleTime = Duration.zero;
       return;
     }
