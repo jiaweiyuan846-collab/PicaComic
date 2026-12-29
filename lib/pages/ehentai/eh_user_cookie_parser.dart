@@ -43,6 +43,7 @@ class _EhUserCookieParserState extends State<EhUserCookieParser>
 
   @override
   void dispose() {
+    scaleController.dispose();
     cookieDataController.dispose();
     super.dispose();
   }
