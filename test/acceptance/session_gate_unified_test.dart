@@ -31,6 +31,7 @@ import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/pages/ehentai/eh_login_page.dart';
+import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 
@@ -1866,6 +1867,209 @@ class SIso extends ComicSource {
           await swapFuture;
         }
       });
+    });
+  });
+
+  group('Pre-audit 3 suggestions', () {
+    testWidgets(
+        'Pre3 Suggestion 1: Cold-start startup profile refresh hitting restore stays silent and auto-refreshes restored account',
+        (tester) async {
+      HttpServer? server;
+      try {
+        await tester.runAsync(() async {
+          server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final firstStarted = Completer<void>();
+          final firstRelease = Completer<void>();
+          final secondDone = Completer<void>();
+          final seenTokens = <String>[];
+
+          server!.listen((req) async {
+            await req.drain<void>();
+            if (req.uri.path == '/users/profile') {
+              final auth = req.headers.value('authorization') ?? '';
+              seenTokens.add(auth);
+              if (seenTokens.length == 1) {
+                if (!firstStarted.isCompleted) firstStarted.complete();
+                await firstRelease.future;
+                req.response.write(jsonEncode({
+                  'code': 200,
+                  'message': 'success',
+                  'data': {
+                    'user': {
+                      '_id': 'idB',
+                      'email': 'b@e.com',
+                      'exp': 1,
+                      'level': 1,
+                      'name': 'StaleB',
+                      'title': 'T',
+                      'isPunched': true,
+                      'slogan': '',
+                      'character': ''
+                    }
+                  }
+                }));
+              } else {
+                req.response.write(jsonEncode({
+                  'code': 200,
+                  'message': 'success',
+                  'data': {
+                    'user': {
+                      '_id': 'idA',
+                      'email': 'a@e.com',
+                      'exp': 99,
+                      'level': 9,
+                      'name': 'FreshFromServerA',
+                      'title': 'T',
+                      'isPunched': true,
+                      'slogan': '',
+                      'character': ''
+                    }
+                  }
+                }));
+                if (!secondDone.isCompleted) secondDone.complete();
+              }
+            } else {
+              req.response.statusCode = 404;
+            }
+            await req.response.close();
+          });
+
+          await HttpOverrides.runZoned(() async {
+            appdata.settings[2] = '0';
+            appdata.settings[6] = '0';
+            appdata.settings[23] = '0';
+            appdata.settings[45] = '';
+            appdata.settings[82] = '111111';
+            appdata.firstUse[3] = '1';
+
+            // Export backup A (version 20) with logged-in account A.
+            appdata.settings[46] = '20';
+            await appdata.writeData(false);
+            File('${App.dataPath}/comic_source/picacg.data').writeAsStringSync(
+                jsonEncode({
+              'account': ['picaA', 'passA'],
+              'token': 'tok_A',
+              'user': Profile('idA', '', 'a@e.com', 1, 1, 'CachedA', 'T', true, '', '').toJson(),
+            }));
+            final backupA = '${root.path}/pre3_s1_a.picadata';
+            await exportDataToFile(false, backupA, version: 20);
+
+            // Export logged-out backup (version 30).
+            appdata.settings[46] = '30';
+            await appdata.writeData(false);
+            File('${App.dataPath}/comic_source/picacg.data')
+                .writeAsStringSync(jsonEncode({'account': null}));
+            final backupOut = '${root.path}/pre3_s1_out.picadata';
+            await exportDataToFile(false, backupOut, version: 30);
+
+            // Start locally on account B (version 5).
+            File('${App.dataPath}/comic_source/picacg.data').writeAsStringSync(
+                jsonEncode({
+              'account': ['picaB', 'passB'],
+              'token': 'tok_B',
+              'user': Profile('idB', '', 'b@e.com', 1, 1, 'CachedB', 'T', true, '', '').toJson(),
+            }));
+            appdata.settings[46] = '5';
+            await appdata.writeData(false);
+            await ComicSource.reload();
+            PicacgNetwork.syncSession();
+
+            resetSync();
+            final dav = FakeWebdav();
+            await dav.start();
+            addTearDown(dav.stop);
+            dav.files['/20.picadata'] = File(backupA).readAsBytesSync();
+
+            // Mount MainPage -> initState triggers cold-start _login() -> updateProfile().
+            await tester.pumpWidget(MaterialApp(
+              navigatorKey: App.navigatorKey,
+              builder: (_, child) => OverlayWidget(child!),
+              home: const MainPage(),
+            ));
+            await tester.pump();
+            await firstStarted.future.timeout(const Duration(seconds: 5));
+
+            // Background WebDAV sync restores account A while B's cold-start refresh is in-flight.
+            expect(await Webdav.downloadData(dav.config), isTrue);
+
+            // Release B's stale response.
+            firstRelease.complete();
+            await secondDone.future.timeout(const Duration(seconds: 5));
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            await tester.pump();
+
+            // Must NEVER show "数据刚恢复，请重新登录" toast for background refresh.
+            expect(find.text(SessionGate.restoredRetryMessage), findsNothing);
+            expect(find.text(SessionGate.restoringMessage), findsNothing);
+            // Must have refreshed automatically once with restored account A's token.
+            expect(seenTokens, ['tok_B', 'tok_A']);
+            expect(PicacgNetwork().user?.name, 'FreshFromServerA');
+
+            // Unmount MainPage cleanly before checking logged-out restore case.
+            await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+            await tester.pump();
+
+            // Scenario 2: Restoring logged-out backup during cold-start refresh
+            // stays silent and does NOT trigger a second /users/profile request.
+            seenTokens.clear();
+            final thirdStarted = Completer<void>();
+            final thirdRelease = Completer<void>();
+            await server!.close(force: true);
+            server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+            server!.listen((req) async {
+              await req.drain<void>();
+              if (req.uri.path == '/users/profile') {
+                seenTokens.add(req.headers.value('authorization') ?? '');
+                if (!thirdStarted.isCompleted) thirdStarted.complete();
+                await thirdRelease.future;
+                req.response.write(jsonEncode({
+                  'code': 200,
+                  'message': 'success',
+                  'data': {
+                    'user': {
+                      '_id': 'idA',
+                      'email': 'a@e.com',
+                      'exp': 1,
+                      'level': 1,
+                      'name': 'StaleA',
+                      'title': 'T',
+                      'isPunched': true,
+                      'slogan': '',
+                      'character': ''
+                    }
+                  }
+                }));
+              } else {
+                req.response.statusCode = 404;
+              }
+              await req.response.close();
+            });
+            await HttpOverrides.runZoned(() async {
+              await tester.pumpWidget(MaterialApp(
+                navigatorKey: App.navigatorKey,
+                builder: (_, child) => OverlayWidget(child!),
+                home: const MainPage(),
+              ));
+              await tester.pump();
+              await thirdStarted.future.timeout(const Duration(seconds: 5));
+
+              await importBackup(backupOut, manual: true);
+              thirdRelease.complete();
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              await tester.pump();
+
+              expect(find.text(SessionGate.restoredRetryMessage), findsNothing);
+              expect(seenTokens, ['tok_A']);
+              expect(picacg.isLogin, isFalse);
+
+              await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+              await tester.pump();
+            }, createHttpClient: (ctx) => _RedirectHttpOverrides(server!.port).createHttpClient(ctx));
+          }, createHttpClient: (ctx) => _RedirectHttpOverrides(server!.port).createHttpClient(ctx));
+        });
+      } finally {
+        await tester.runAsync(() async => await server?.close(force: true));
+      }
     });
   });
 }

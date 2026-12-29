@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart'
+    show LoginAttempt, SessionGate;
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/network/webdav.dart';
@@ -89,9 +91,22 @@ class MainPageState extends State<MainPage> {
         const AllCategoryPage(),
       ];
 
-  void _login() {
+  void _login({bool retried = false}) {
     network.updateProfile().then((res) {
       if (res.error) {
+        final msg = res.errorMessage;
+        if (msg == SessionGate.restoredRetryMessage ||
+            msg == SessionGate.restoringMessage ||
+            msg == LoginAttempt.changed.errorMessage) {
+          if (!retried &&
+              mounted &&
+              msg == SessionGate.restoredRetryMessage &&
+              appdata.appSettings.isComicSourceEnabled('picacg') &&
+              network.token.isNotEmpty) {
+            _login(retried: true);
+          }
+          return;
+        }
         showToast(message: res.errorMessageWithoutNull);
       } else {
         //检查是否打卡
