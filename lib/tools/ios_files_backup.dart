@@ -37,6 +37,7 @@ class IosBackupProgress {
   final int copiedFiles;
   final int skippedFiles;
   final String currentComicName;
+  final int verifiedPages;
   final bool isDone;
   final bool isCancelled;
   final String? errorMessage;
@@ -50,6 +51,7 @@ class IosBackupProgress {
     required this.copiedFiles,
     required this.skippedFiles,
     required this.currentComicName,
+    this.verifiedPages = 0,
     this.isDone = false,
     this.isCancelled = false,
     this.errorMessage,
@@ -202,6 +204,7 @@ Future<IosBackupProgress> runIosFilesBackup({
   int skippedFiles = 0;
   int ignoredAttachments = 0, unsupportedImages = 0;
   String currentComicName = '';
+  int verifiedPages = 0;
   DateTime lastUiEmit = DateTime.fromMillisecondsSinceEpoch(0);
 
   void emit({bool force = false, bool isDone = false, bool isCancelled = false}) {
@@ -220,6 +223,7 @@ Future<IosBackupProgress> runIosFilesBackup({
         copiedFiles: copiedFiles,
         skippedFiles: skippedFiles,
         currentComicName: currentComicName,
+        verifiedPages: verifiedPages,
         isDone: isDone,
         isCancelled: isCancelled,
       ),
@@ -231,6 +235,7 @@ Future<IosBackupProgress> runIosFilesBackup({
       break;
     }
     currentComicName = comic.name;
+    verifiedPages = 0;
     emit(force: true);
 
     _BookUpdate? pending;
@@ -354,29 +359,29 @@ Future<IosBackupProgress> runIosFilesBackup({
       bool cancelledMidComic = false;
 
       Future<bool> copyOne(File src, File dst) async {
+        final key = src.absolute.uri.toString();
         final outcome = await _copyFileStreaming(
           src,
           dst,
           update,
-          requiredPage: requiredPages.contains(src.absolute.uri.toString()),
+          requiredPage: requiredPages.contains(key),
           onUnsupported: () => unsupportedImages++,
           onBadAttachment: () => ignoredAttachments++,
           isCancelled: () => cancelToken.isCancelled,
         );
-        requiredPages.remove(src.absolute.uri.toString());
         switch (outcome) {
           case _FileCopyOutcome.copied:
             copiedInComic++;
-            emit();
-            return true;
           case _FileCopyOutcome.skipped:
             skippedInComic++;
-            emit();
-            return true;
           case _FileCopyOutcome.cancelled:
             cancelledMidComic = true;
             return false;
         }
+        final isPage = requiredPages.remove(key);
+        if (isPage) verifiedPages++;
+        emit(force: isPage && (verifiedPages == 1 || requiredPages.isEmpty));
+        return true;
       }
 
       // 1. Copy cover file(s)
@@ -908,7 +913,8 @@ class _IosFilesBackupDialogState extends State<_IosFilesBackupDialog> {
               if (!_progress.isDone && _progress.currentComicName.isNotEmpty)
                 Text(
                   "当前漫画: @name".tlParams({
-                    'name': _progress.currentComicName,
+                    'name': '已核对 ${_progress.verifiedPages} 页 · '
+                        '${_progress.currentComicName}',
                   }),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,

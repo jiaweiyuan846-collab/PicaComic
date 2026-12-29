@@ -384,6 +384,28 @@ void main() {
     return Directory('${backup.path}/ios');
   }
 
+  test('S04 Files reports only verified pages until the book is published', () async {
+    final folder = await backupBook();
+    File('${manager.path}/ios/cover.jpg').writeAsBytesSync(png);
+    page('ios', 1).writeAsBytesSync([...png, 88]);
+    final verified = <int>[];
+    final result = await runIosFilesBackup(
+      comics: manager.getAll(),
+      cancelToken: IosBackupCancelToken(),
+      onProgress: (progress) {
+        if (progress.completedComics != 0 || progress.verifiedPages == 0) return;
+        verified.add(progress.verifiedPages);
+        expect(progress.copiedFiles, 0);
+        expect(progress.skippedFiles, 0);
+        expect(File('${folder.path}/1.png').readAsBytesSync(), [...png, 1]);
+      },
+    );
+    expect(verified, containsAllInOrder([1, 2]));
+    expect(verified, everyElement(lessThanOrEqualTo(2)));
+    expect(result.copiedComics, 1);
+    expect(File('${folder.path}/1.png').readAsBytesSync(), [...png, 88]);
+  });
+
   test('R19 broken signatures and short files are damaged, not unsupported', () async {
     for (final bytes in [
       [1, 2],
