@@ -4,7 +4,6 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:html/parser.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -57,6 +56,19 @@ class ImageManager {
 
   int ehgtLoading = 0;
 
+  static String ehCoverUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.host == 's.exhentai.org'
+        ? uri.replace(host: 'ehgt.org').toString()
+        : url;
+  }
+
+  static bool isEhSite(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty &&
+        uri.origin == EhNetwork().ehBaseUrl;
+  }
+
   /// 获取图片, 适用于没有任何限制的图片链接
   Stream<DownloadProgress> getImage(final String url,
       [Map<String, String>? headers]) async* {
@@ -79,15 +91,20 @@ class ImageManager {
       caching = cachingFile;
       final savePath = cachingFile.file.path;
       yield DownloadProgress(0, 100, url, savePath);
-      headers = headers ?? {};
+      final realUrl = ehCoverUrl(url);
+      headers = {...?headers};
+      headers.removeWhere((name, value) {
+        final key = name.toLowerCase();
+        if (url != realUrl && (key == 'authorization' || key == 'cookie')) {
+          return true;
+        }
+        if (key != 'cookie' || isEhSite(realUrl)) return false;
+        final siteData = EhNetwork().cookiesStr;
+        return siteData.isNotEmpty && value.contains(siteData);
+      });
       headers["User-Agent"] ??= webUA;
       headers["Connection"] = "Keep-Alive";
-      var realUrl = url;
-      if (url.contains("s.exhentai.org")) {
-        // s.exhentai.org 有严格的加载限制
-        realUrl = url.replaceFirst("s.exhentai.org", "ehgt.org");
-      }
-      if (realUrl.contains("ehgt.org")) {
+      if (Uri.tryParse(realUrl)?.host == "ehgt.org") {
         while (ehgtLoading > 2) {
           await Future.delayed(const Duration(milliseconds: 50));
         }
@@ -178,7 +195,7 @@ class ImageManager {
           followRedirects: true,
           connectTimeout: const Duration(seconds: 8),
           receiveTimeout: const Duration(seconds: 20),
-          headers: {"user-agent": webUA, "cookie": EhNetwork().cookiesStr});
+          headers: {"user-agent": webUA});
 
       var dio = logDio(options);
 
@@ -249,7 +266,9 @@ class ImageManager {
         data.clear();
         cachingFile.reset();
         final response = await dio.get<ResponseBody>(image,
-            options: Options(responseType: ResponseType.stream));
+            options: Options(responseType: ResponseType.stream, headers: {
+              if (isEhSite(image)) 'cookie': EhNetwork().cookiesStr,
+            }));
         final body = response.data!;
         if (response.headers.value("content-type")?.startsWith("text/html") ==
             true) {
@@ -385,9 +404,6 @@ class ImageManager {
             var (newImage, newNl) = await EhNetwork().getImageLinkWithNL(
                 getGalleryId(galleryLink), imgKey, page, nl);
             image = newImage;
-            if (kDebugMode) {
-              print("Get new image: $image, new nl $newNl");
-            }
             if (newNl != null) {
               nl = newNl;
             }

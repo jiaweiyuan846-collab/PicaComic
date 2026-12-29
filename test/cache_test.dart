@@ -12,6 +12,7 @@ import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/eh_network/eh_download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/res.dart';
@@ -20,11 +21,15 @@ import 'package:sqlite3/open.dart';
 import 'fake_webdav.dart' show png;
 
 class _GallerySource implements EhNetwork {
-  _GallerySource(this.host);
+  _GallerySource(this.host, {this.manual = false});
+  final bool manual;
   final String host;
 
   @override
-  String get cookiesStr => '';
+  String get cookiesStr => manual ? 'fixture' : '';
+
+  @override
+  String get ehBaseUrl => 'https://exhentai.org';
 
   @override
   Future<Res<String>> getReaderLink(String gLink, int page) async =>
@@ -59,6 +64,83 @@ void main() {
             (call) async => root.path);
     await App.init();
     SingleInstanceCookieJar('${root.path}/cookies.db');
+  });
+
+  for (final multi in [false, true]) {
+    test('R16 EH reader sends no site credentials to the returned image host ($multi)', () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final received = <bool>[];
+      server.listen((request) {
+        received.add(request.headers.value(HttpHeaders.cookieHeader) != null);
+        request.response..add(png)..close();
+      });
+      final host = 'http://127.0.0.1:${server.port}';
+      final original = EhNetwork.cache;
+      addTearDown(() => EhNetwork.cache = original);
+      EhNetwork.cache = _GallerySource(host, manual: true);
+      final gallery = Gallery.fromJson({
+        'title': 'mock', 'type': '', 'time': '', 'uploader': '', 'stars': 0.0,
+        'coverPath': '', 'favorite': false, 'link': '$host/g/2/a/',
+        'maxPage': '1', 'tags': <String, dynamic>{},
+        'auth': multi ? {'mpvKey': '', 'imgKey': ''} : {'showKey': ''},
+      });
+      expect((await ImageManager().getEhImageNew(gallery, 1).last).data, png);
+      expect(received, [false]);
+    });
+  }
+
+  test('R16 EH site credentials are restricted to the exact HTTPS origin', () {
+    final original = EhNetwork.cache;
+    addTearDown(() => EhNetwork.cache = original);
+    EhNetwork.cache = _GallerySource('', manual: true);
+    expect(ImageManager.isEhSite('https://exhentai.org/page'), isTrue);
+    for (final url in [
+      'http://exhentai.org/page',
+      'https://exhentai.org:444/page',
+      'https://exhentai.org.example.invalid/page',
+      'https://example.invalid/?host=exhentai.org',
+    ]) {
+      expect(ImageManager.isEhSite(url), isFalse);
+    }
+    const path = 'https://example.invalid/s.exhentai.org';
+    expect(ImageManager.ehCoverUrl(path), path);
+  });
+
+  test('R16 EH cover URL rewriting cannot forward a site header', () {
+    final original = EhNetwork.cache;
+    addTearDown(() => EhNetwork.cache = original);
+    EhNetwork.cache = _GallerySource('', manual: true);
+    final gallery = Gallery.fromJson({
+      'title': 'mock', 'type': '', 'time': '', 'uploader': '', 'stars': 0.0,
+      'coverPath': 'https://s.exhentai.org/mock', 'favorite': false,
+      'link': '', 'maxPage': '1', 'tags': <String, dynamic>{},
+    });
+    final item = EhDownloadingItem(gallery, () {}, () {}, () async {}, 'eh1', 0);
+    expect(Uri.parse(item.cover).host, 'ehgt.org');
+    expect(item.headers.keys.map((k) => k.toLowerCase()), isNot(contains('cookie')));
+  });
+
+  test('R16 a manual EH header never reaches an unrelated thumbnail URL', () async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final received = <bool>[];
+    server.listen((request) {
+      received.add(request.headers.value(HttpHeaders.cookieHeader) != null);
+      request.response..add(png)..close();
+    });
+    final original = EhNetwork.cache;
+    addTearDown(() => EhNetwork.cache = original);
+    EhNetwork.cache = _GallerySource('', manual: true);
+    await ImageManager().getImage('http://127.0.0.1:${server.port}/thumbnail',
+        {'cOoKiE': EhNetwork().cookiesStr}).last;
+    expect(received, [false]);
   });
 
   for (final multi in [false, true]) {

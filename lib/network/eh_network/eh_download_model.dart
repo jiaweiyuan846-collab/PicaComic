@@ -97,13 +97,13 @@ class EhDownloadingItem extends DownloadingItem{
 
   @override
   Map<String, String> get headers => {
-    "Cookie": EhNetwork().cookiesStr,
+    if (ImageManager.isEhSite(cover)) "Cookie": EhNetwork().cookiesStr,
     "User-Agent": webUA,
     "Referer": EhNetwork().ehBaseUrl,
   };
 
   @override
-  String get cover => gallery.coverPath.replaceFirst('s.exhentai.org', 'ehgt.org');
+  String get cover => ImageManager.ehCoverUrl(gallery.coverPath);
 
   @override
   String get title => gallery.title;
