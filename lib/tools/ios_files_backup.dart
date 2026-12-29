@@ -13,6 +13,7 @@ import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
+import 'package:pica_comic/tools/io_tools.dart' show directoriesOverlap;
 import 'package:pica_comic/tools/translations.dart';
 
 const String kIosFilesBackupFolderName = 'PicaComic_Backup';
@@ -143,7 +144,7 @@ Future<bool> clearIosFilesBackup() async {
   }
   final downloadPath = downloadManager.path;
   if (downloadPath != null &&
-      Directory(downloadPath).absolute.path == backupRoot.absolute.path) {
+      directoriesOverlap(downloadPath, backupRoot.path)) {
     throw StateError('Refusing to delete active download directory.');
   }
   if (!await backupRoot.exists()) {

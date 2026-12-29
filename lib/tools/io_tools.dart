@@ -582,6 +582,9 @@ bool _containsDirectory(String parent, String child) {
   }
 }
 
+bool directoriesOverlap(String a, String b) =>
+    _containsDirectory(a, b) || _containsDirectory(b, a);
+
 /// Whether a library in [path] contains the working files of the app.
 bool containsAppData(String path) =>
     [App.dataPath, App.cachePath].any((dir) =>
@@ -607,8 +610,7 @@ Future<DirectoryCopy> copyDirectory(Directory source, Directory destination,
   return Isolate.run(() {
     final from = Directory(source.resolveSymbolicLinksSync());
     final to = Directory(destination.resolveSymbolicLinksSync());
-    if (_containsDirectory(from.path, to.path) ||
-        _containsDirectory(to.path, from.path)) {
+    if (directoriesOverlap(from.path, to.path)) {
       throw const FileSystemException('下载目录不能相同或互相包含');
     }
     for (final item in from.listSync(followLinks: false)) {

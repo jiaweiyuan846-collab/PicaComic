@@ -573,6 +573,24 @@ void main() {
       HistoryManager().remove('keep-h');
     });
 
+    test('clearing iOS backups refuses a nested download library', () async {
+      final backup = await getIosFilesBackupRoot();
+      final old = manager.path!;
+      manager.dispose();
+      try {
+        appdata.settings[22] = '${backup.path}/active';
+        await manager.init();
+        seedDownloadedComic(manager.path!, 'guard');
+        await expectLater(clearIosFilesBackup(), throwsStateError);
+        expect(manager.getImage('src-guard', 0, 0).readAsBytesSync(), [...png, 0]);
+      } finally {
+        manager.dispose();
+        appdata.settings[22] = old;
+        await manager.init();
+        if (backup.existsSync()) backup.deleteSync(recursive: true);
+      }
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();
