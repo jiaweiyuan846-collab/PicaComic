@@ -14,6 +14,7 @@ import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/ios_files_backup.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'sync_harness.dart';
@@ -271,5 +272,57 @@ void main() {
     page('book').deleteSync();
     await expectLater(exportDataToFile(true, path), throwsA(anything));
     expect(File(path).readAsBytesSync(), before);
+  });
+
+  Future<IosBackupProgress> copyBooks() => runIosFilesBackup(
+      comics: manager.getAll(), cancelToken: IosBackupCancelToken(), onProgress: (_) {});
+
+  Future<Directory> backupBook() async {
+    final backup = await getIosFilesBackupRoot();
+    addTearDown(() {
+      if (backup.existsSync()) backup.deleteSync(recursive: true);
+    });
+    record('ios');
+    page('ios', 1).writeAsBytesSync([...png, 1]);
+    expect((await copyBooks()).copiedComics, 1);
+    return Directory('${backup.path}/ios');
+  }
+
+  test('R07 same-size damaged source cannot overwrite a good Files page', () async {
+    final folder = await backupBook();
+    final before = snapshotDir(folder);
+    page('ios').writeAsBytesSync([...png, 0]..[42] ^= 1);
+    await copyBooks();
+    expectDirBytesEqual(folder, before);
+  });
+
+  test('R07 broken images never count as backed up', () async {
+    await backupBook();
+    page('ios').writeAsBytesSync(List.filled(png.length + 1, 0));
+    expect((await copyBooks()).failedComics, 1);
+  });
+
+  test('R08 locked second page leaves the entire previous backup intact', () async {
+    final folder = await backupBook();
+    final before = snapshotDir(folder);
+    page('ios').writeAsBytesSync([...png, 8]);
+    final lock = page('ios', 1).openSync(mode: FileMode.append)
+      ..lockSync(FileLock.blockingExclusive);
+    try {
+      await copyBooks();
+      expectDirBytesEqual(folder, before);
+    } finally {
+      lock.closeSync();
+    }
+  }, skip: !Platform.isWindows);
+
+  test('S02 in-flight download files are not sent to Files', () async {
+    final folder = await backupBook();
+    for (final name in ['temp.zip', 'temp.zip.download', 'cover.jpg.tmp']) {
+      File('${manager.path}/ios/$name').writeAsBytesSync([1]);
+    }
+    final before = snapshotDir(folder);
+    await copyBooks();
+    expectDirBytesEqual(folder, before);
   });
 }

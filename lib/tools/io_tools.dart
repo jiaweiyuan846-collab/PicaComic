@@ -273,12 +273,13 @@ Future<bool> runningExportComics(List<ExportComicData> datas) async =>
 
 /// What a download writes before it has a complete file, see [DownloadingItem],
 /// [EhDownloadingItem] and [DownloadManager].
-bool _isUnfinished(FileSystemEntity entry) => entry is Directory
+bool isUnfinishedDownload(FileSystemEntity entry) => entry is Directory
     ? entry.name == '.archive' ||
         entry.name == '.pica-hd-work' ||
         entry.name.startsWith('.pica-del-')
     : RegExp(r'^(\.\d+-\d+\.part|cover\.jpg\.tmp|newDownload\.json(\.recovery)?(\.\d+)?\.(tmp|bad)|newDownload\.json\.recovery|'
-            r'temp\.zip(\.part|\.download|\.download\.tmp)?)$')
+            r'temp\.zip(\.part|\.download|\.download\.tmp)?)$',
+            caseSensitive: false)
         .hasMatch(entry.name);
 
 String _uniqueZipSegment(Set<String> usedLower, String raw, String fallback) {
@@ -321,7 +322,7 @@ bool _zipComics(List<ExportComicData> comics, String fileName) {
         final chapters = <(int, Directory)>[];
         for (final entry in rootDir.listSync()) {
           // More chapters of it may be downloading right now.
-          if (_isUnfinished(entry) || isOwn(entry)) continue;
+          if (isUnfinishedDownload(entry) || isOwn(entry)) continue;
           if (entry is Directory) {
             chapters.add((int.parse(entry.name), entry));
           } else if (entry is File) {
@@ -337,7 +338,7 @@ bool _zipComics(List<ExportComicData> comics, String fileName) {
         void addChapterFiles(Directory dir, String prefix) {
           final usedHere = <String>{};
           for (final entry in dir.listSync()) {
-            if (_isUnfinished(entry) || isOwn(entry)) continue;
+            if (isUnfinishedDownload(entry) || isOwn(entry)) continue;
             if (entry is Directory) {
               final sub = _uniqueZipSegment(usedHere, entry.name, entry.name);
               addChapterFiles(entry, '$prefix/$sub');
@@ -732,7 +733,7 @@ String? _exportData(String staging, String? library, Set<String> finished,
       }
       packed.add(name.substring('download/'.length));
       for (final entry in entries) {
-        if (_isUnfinished(entry) || isOwn(entry)) continue;
+        if (isUnfinishedDownload(entry) || isOwn(entry)) continue;
         final nameInZip = '$name/${entry.name}';
         if (entry is Directory) {
           add(entry, nameInZip, stable);
@@ -752,7 +753,7 @@ String? _exportData(String staging, String? library, Set<String> finished,
     }
 
     for (final entry in Directory(library).listSync()) {
-      if (_isUnfinished(entry) || isOwn(entry)) continue;
+      if (isUnfinishedDownload(entry) || isOwn(entry)) continue;
       // Already there, as they were when the export was started.
       if (entry.name.toLowerCase().startsWith('download.db') ||
           entry.name.toLowerCase() == 'newdownload.json') {
