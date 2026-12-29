@@ -32,11 +32,11 @@ Future<List<T>?> getFavorites<T extends Object>(BuildContext context,
       if (res.error) {
         throw res.errorMessageWithoutNull;
       }
-      // A user limit caps the import. Only the source can promise pages.
-      final pages = res.subData;
-      if (pages != null) {
-        if (pages is! int || pages < 0 ||
-            (announced != null && pages != announced)) {
+      // Only page one sets the target. Later paginators may omit the
+      // current page, and cursor sources end with an empty result.
+      if (current == 0 && res.subData != null) {
+        final pages = res.subData;
+        if (pages is! int || pages < 0 || (pages == 0 && res.data.isNotEmpty)) {
           throw const FormatException('Invalid favorite page count');
         }
         announced = pages;
@@ -47,9 +47,6 @@ Future<List<T>?> getFavorites<T extends Object>(BuildContext context,
           throw const FormatException('Incomplete favorites');
         }
         return;
-      }
-      if (announced != null && announced <= current) {
-        throw const FormatException('Invalid favorite page');
       }
       comics.addAll(res.data);
       if (interval != null) {
