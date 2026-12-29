@@ -8,13 +8,20 @@ import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 
-void nhLogin(void Function() onFinished) async{
+void nhLogin(void Function() onFinished) async {
+  var finished = false;
+  void finish() {
+    if (finished) return;
+    finished = true;
+    onFinished();
+  }
 
   if(App.isDesktop && (await DesktopWebview.isAvailable())){
     var webview = DesktopWebview(
       initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
+      onClose: finish,
       onTitleChange: (title, controller) async{
-        print(title);
+        if (finished) return;
         if(title == "nhentai.net")  return;
         if (!title.contains("Login") && !title.contains("Register") && title.contains("nhentai")) {
           var ua = controller.userAgent;
@@ -23,6 +30,7 @@ void nhLogin(void Function() onFinished) async{
             appdata.writeImplicitData();
           }
           var cookies = await controller.getCookies("${NhentaiNetwork().baseUrl}/");
+          if (finished) return;
           List<io.Cookie> cookiesList = [];
           cookies.forEach((key, value) {
             var cookie = io.Cookie(key, value);
@@ -36,14 +44,14 @@ void nhLogin(void Function() onFinished) async{
           });
           NhentaiNetwork().cookieJar!.saveFromResponse(
               Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
-          onFinished();
+          finish();
           controller.close();
         }
       },
     );
     webview.open();
   } else if(App.isMobile) {
-    App.globalTo(() => AppWebview(
+    await App.globalTo(() => AppWebview(
       initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
       singlePage: true,
       onTitleChange: (title, controller) async{
@@ -54,6 +62,7 @@ void nhLogin(void Function() onFinished) async{
             appdata.writeImplicitData();
           }
           var cookies = await controller.getCookies("${NhentaiNetwork().baseUrl}/") ?? {};
+          if (finished) return;
           List<io.Cookie> cookiesList = [];
           cookies.forEach((key, value) {
             var cookie = io.Cookie(key, value);
@@ -67,12 +76,14 @@ void nhLogin(void Function() onFinished) async{
           });
           NhentaiNetwork().cookieJar!.saveFromResponse(
               Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
-          onFinished();
+          finish();
           App.globalBack();
         }
       },
     ));
+    finish();
   } else {
+    finish();
     showToast(message: "当前设备不支持".tl);
   }
 }
