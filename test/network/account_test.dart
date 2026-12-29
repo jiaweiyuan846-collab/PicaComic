@@ -121,6 +121,64 @@ void main() {
     expect(htManga.isLogin, isFalse);
   });
 
+  test('concurrent HT renewals share the same response', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    appdata.settings[31] = 'http://127.0.0.1:${server.port}';
+    var calls = 0;
+    server.listen((request) async {
+      calls++;
+      await request.drain<void>();
+      request.response.write('{"html":"登錄成功"}');
+      await request.response.close();
+    });
+    htManga.data = {'account': ['sample', 'input']};
+    expect(await Future.wait([htManga.reLogin(), htManga.reLogin()]), [true, true]);
+    expect(calls, 1);
+  });
+
+  for (final replace in [false, true]) {
+    test('HT ignores delayed sign-in after account changes (replace=$replace)',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final origin = Uri.parse('http://127.0.0.1:${server.port}');
+      appdata.settings[31] = origin.origin;
+      final jar = SingleInstanceCookieJar.instance!..deleteAll();
+      final started = Completer<void>();
+      final release = Completer<void>();
+      server.listen((request) async {
+        await request.drain<void>();
+        started.complete();
+        await release.future;
+        request.response.cookies.add(Cookie('test', 'late'));
+        request.response.write('{"html":"登錄成功"}');
+        await request.response.close();
+      });
+      htManga.data = {'name': 'before', 'account': ['before', 'input']};
+      await htManga.saveData();
+      final pending = htManga.reLogin();
+      await started.future;
+      if (replace) {
+        htManga.data = {'name': 'other', 'account': ['other', 'input']};
+        jar.saveFromResponse(origin, [Cookie('test', 'other')]);
+      } else {
+        htManga.data['account'] = null;
+        htManga.account!.logout();
+      }
+      await htManga.saveData();
+      release.complete();
+      final accepted = await pending;
+      final expected = replace ? 'other' : null;
+      final memory = htManga.data['name'];
+      await htManga.loadData();
+      expect([memory, htManga.data['name']], [expected, expected]);
+      expect(htManga.isLogin, replace);
+      expect(jar.loadForRequest(origin).firstOrNull?.value == expected, isTrue);
+      expect(accepted, isFalse);
+    });
+  }
+
   test('missing or invalid stored account cannot start re-login', () async {
     for (final value in ['ok', [], ['sample'], ['sample', null]]) {
       final source = ComicSource.named(
