@@ -670,7 +670,7 @@ class JmNetwork {
         expiredTime: CacheExpiredTime.no);
     if (res.error) {
       if (res.errorMessage!.contains("Empty data")) {
-        throw Exception("漫畫不存在: id = $id");
+        return Res.error("漫畫不存在: id = $id");
       }
       return Res(null, errorMessage: res.errorMessage);
     }

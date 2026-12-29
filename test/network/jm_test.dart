@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/res.dart';
 
@@ -16,6 +17,20 @@ class _Jm extends JmNetwork {
     calls.add(data);
     return replies.removeAt(0);
   }
+}
+
+class _Missing extends JmNetwork {
+  _Missing() : super.create();
+
+  @override
+  String get baseUrl => 'https://example.invalid';
+
+  @override
+  Future<Res<dynamic>> get(String url,
+          {Map<String, String>? header,
+          CacheExpiredTime expiredTime = CacheExpiredTime.long,
+          bool isRetry = false}) async =>
+      const Res.error('Empty data');
 }
 
 void main() {
@@ -52,5 +67,10 @@ void main() {
     await client.createFolder('A+B & test');
     final fields = Uri.splitQueryString(client.calls.single);
     expect(fields['folder_name'], 'A+B & test');
+  });
+
+  test('nonexistent JM books are returned as a request error', () async {
+    final result = await _Missing().getComicInfo('1');
+    expect(result.error, isTrue);
   });
 }
