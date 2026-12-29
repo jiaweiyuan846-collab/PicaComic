@@ -1216,11 +1216,16 @@ Future<void> checkFolder(String name) async {
             available = false;
           }
         default:
-          var res = await comic.type.comicSource.loadComicInfo!(comic.target);
-          if (res.error && !res.errorMessageWithoutNull.contains("404")) {
+          try {
+            var res = await comic.type.comicSource.loadComicInfo!(comic.target);
+            if (res.error && !res.errorMessageWithoutNull.contains("404")) {
+              networkError++;
+            } else if (res.error) {
+              available = false;
+            }
+          } catch (_) {
+            // A custom source can be removed or fail during its request.
             networkError++;
-          } else if (res.error) {
-            available = false;
           }
       }
       if (!available) {

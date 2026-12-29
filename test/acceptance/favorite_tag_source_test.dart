@@ -96,6 +96,25 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  testWidgets('checking a removed source completes without marking it missing',
+      (tester) async {
+    final sources = ComicSource.sources;
+    addTearDown(() => ComicSource.sources = sources);
+    ComicSource.sources = [second];
+    await open(tester);
+    final done = checkFolder('Removed');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    final finished = find.text('Network Error: 2').evaluate().isNotEmpty;
+    App.globalBack();
+    await tester.pumpAndSettle();
+    await done;
+    expect(finished, isTrue);
+    expect(read('Removed', first).tags, ['old']);
+    expect(read('Removed', second).tags, ['old']);
+  });
+
   testWidgets('a missing comic only marks its source unavailable',
       (tester) async {
     await open(tester);
