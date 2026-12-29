@@ -44,4 +44,38 @@ void main() {
     await tester.pump();
     expect(logic.comics, [2]);
   });
+
+  testWidgets('a thrown list request can be retried', (tester) async {
+    final logic = ComicsPageLogic<int>();
+    logic.get((_) async => throw StateError('offline'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(logic.loadingData, isFalse);
+    expect(logic.message, isNotEmpty);
+    logic.refresh();
+    logic.get((_) async => const Res([1]));
+    await tester.pump();
+    logic.loadNextPage((_) async => throw StateError('offline'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(logic.current, 1);
+    expect(logic.loadingData, isFalse);
+    logic.loadNextPage((_) async => const Res([2]));
+    await tester.pump();
+    expect(logic.comics, [1, 2]);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a failed next page must not skip its contents', (tester) async {
+    final logic = ComicsPageLogic<int>();
+    logic.get((_) async => Res([1]));
+    await tester.pump();
+    logic.loadNextPage((_) async => const Res.error('offline'));
+    await tester.pump();
+    expect(logic.current, 1);
+    logic.loadNextPage((page) async => Res([page]));
+    await tester.pump();
+    expect(logic.comics, [1, 2]);
+    await tester.pump(const Duration(seconds: 3));
+  });
 }

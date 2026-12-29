@@ -24,18 +24,27 @@ class ComicsPageLogic<T> extends StateController {
   bool showFloatingButton = true;
   int _generation = 0;
 
+  Future<Res<List<T>>> _load(
+      Future<Res<List<T>>> Function(int) getComics, int page) async {
+    try {
+      return await getComics(page);
+    } catch (_) {
+      return Res.error("加载失败".tl);
+    }
+  }
+
   void get(Future<Res<List<T>>> Function(int) getComics) async {
     if (loadingData) return;
     final generation = _generation;
     loadingData = true;
     Future.microtask(() => update());
     if (comics == null) {
-      var res = await getComics(1);
+      var res = await _load(getComics, 1);
       if (generation != _generation) return;
       if (res.error) {
         message = res.errorMessage;
       } else {
-        comics = res.data;
+        comics = res.data.toList();
         dividedComics = {};
         dividedComics![1] = res.data;
         if (res.subData is int) {
@@ -49,7 +58,7 @@ class ComicsPageLogic<T> extends StateController {
       loadingData = false;
       update();
     } else {
-      var res = await getComics(current);
+      var res = await _load(getComics, current);
       if (generation != _generation) return;
       if (res.error) {
         message = res.errorMessage;
@@ -70,11 +79,14 @@ class ComicsPageLogic<T> extends StateController {
     final generation = _generation;
     loadingData = true;
     Future.microtask(() => update());
-    var res = await getComics(current + 1);
+    var res = await _load(getComics, current + 1);
     if (generation != _generation) return;
     if (res.error) {
-      showToast(message: res.errorMessage!);
+      // Rebuilding the last tile immediately requests another page. Wait for
+      // an explicit retry instead of skipping the page or looping on errors.
+      message = res.errorMessage;
     } else {
+      message = null;
       if (res.subData is int) {
         maxPage = res.subData;
       }
@@ -93,8 +105,8 @@ class ComicsPageLogic<T> extends StateController {
         _emptyPageCount = 0;
         comics!.addAll(res.data);
       }
+      current++;
     }
-    current++;
     loadingData = false;
     update();
   }
@@ -204,7 +216,14 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 Expanded(
                     child: NetworkError(
                   message: logic.message ?? "Network Error",
-                  retry: logic.refresh,
+                  retry: () {
+                    if (logic.comics != null && appdata.settings[25] == "0") {
+                      logic.message = null;
+                      logic.loadNextPage(getComics);
+                    } else {
+                      logic.refresh();
+                    }
+                  },
                   withAppbar: title != null,
                 ))
               ],
