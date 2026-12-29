@@ -20,6 +20,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
@@ -2237,6 +2238,33 @@ class StaleReqSrc extends ComicSource {
       expect(freshFav.error, isFalse, reason: freshFav.errorMessage);
       expect(newFavPostHits, 1);
       expect(newFavPostCookie, contains('sid=acctA_secret'));
+    });
+
+    test('Pre3 Suggestion 3: ComicSource.loadMissing recognizes already-loaded sources across mixed path separators without duplicate key error',
+        () async {
+      const origin = 'http://127.0.0.1:1';
+      final installed = await ComicSourceParser().createAndParse(
+        _customScript(origin, 's_mixed', 'SMixedPath'),
+        's_mixed.js',
+      );
+      ComicSource.sources.add(installed);
+      final beforeInstanceId = installed.jsInstanceId;
+
+      File('${App.dataPath}/comic_source/s_missing.js').writeAsStringSync(
+          _customScript(origin, 's_missing', 'SMissingPath'));
+
+      final beforeLogs = LogManager.logs.length;
+      await ComicSource.loadMissing();
+
+      final newLogs = LogManager.logs.sublist(beforeLogs);
+      expect(
+        newLogs.where((l) => l.content.contains('already exists')),
+        isEmpty,
+        reason: 'Unexpected duplicate-key parse logs: '
+            '${newLogs.map((l) => l.content).toList()}',
+      );
+      expect(ComicSource.find('s_mixed')?.jsInstanceId, beforeInstanceId);
+      expect(ComicSource.find('s_missing'), isNotNull);
     });
   });
 }

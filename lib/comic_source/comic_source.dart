@@ -134,14 +134,25 @@ class ComicSource {
     await _loadCustomSources();
   }
 
+  static String _normalizePath(String path) {
+    final normalized = File(path)
+        .absolute
+        .path
+        .replaceAll('\\', '/')
+        .replaceAll(RegExp(r'/+'), '/');
+    return Platform.isWindows ? normalized.toLowerCase() : normalized;
+  }
+
   static Future<void> _loadCustomSources({bool onlyMissing = false}) async {
     final dir = Directory("${App.dataPath}/comic_source");
     if (!await dir.exists()) return;
     final startEpoch = SessionGate.epoch;
-    final loadedPaths = onlyMissing ? sources.map((s) => s.filePath).toSet() : null;
+    final loadedPaths =
+        onlyMissing ? sources.map((s) => _normalizePath(s.filePath)).toSet() : null;
     await for (var entity in dir.list()) {
       if (entity is! File || !entity.path.endsWith(".js")) continue;
-      if (loadedPaths != null && loadedPaths.contains(entity.absolute.path)) {
+      if (loadedPaths != null &&
+          loadedPaths.contains(_normalizePath(entity.path))) {
         continue;
       }
       try {
