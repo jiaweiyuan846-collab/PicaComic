@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -87,11 +86,34 @@ class ImageManager {
     return result;
   }
 
+  Stream<DownloadProgress> _receive(Response<ResponseBody> response,
+      CachingFile file, String url, BytesBuilder data,
+      {bool writeChunks = true}) async* {
+    final expected = int.tryParse(response.headers.value('content-length') ?? '');
+    await for (final chunk in response.data!.stream) {
+      if (writeChunks) await file.writeBytes(chunk);
+      data.add(chunk);
+      final event = DownloadProgress.receiving(
+          data.length, expected, url, file.file.path);
+      loadingItems[file.key] = event;
+      yield event;
+    }
+  }
+
+  // The last network chunk can arrive before response processing and before
+  // the buffer has been written. Only a closed cache entry is ready to use.
+  Future<DownloadProgress> _publish(
+      CachingFile file, String url, Uint8List data, String? ext) async {
+    await file.close();
+    if (ext != null) CacheManager().setType(file.key, ext);
+    return DownloadProgress(
+        data.length, data.length, url, file.file.path, data, ext);
+  }
+
   /// 获取图片, 适用于没有任何限制的图片链接
   Stream<DownloadProgress> getImage(final String url,
       [Map<String, String>? headers]) async* {
     await wait(url);
-    loadingItems[url] = DownloadProgress(0, 1, url, "");
     CachingFile? caching;
     bool limited = false;
 
@@ -108,7 +130,7 @@ class ImageManager {
       final cachingFile = await CacheManager().openWrite(key);
       caching = cachingFile;
       final savePath = cachingFile.file.path;
-      yield DownloadProgress(0, 100, url, savePath);
+      yield DownloadProgress.receiving(0, 100, url, savePath);
       final realUrl = ehCoverUrl(url);
       if (Uri.tryParse(realUrl)?.host == "ehgt.org") {
         while (ehgtLoading > 2) {
@@ -129,35 +151,12 @@ class ImageManager {
       if (dioRes.data == null) {
         throw Exception("Empty Data");
       }
-      var imageData = BytesBuilder(copy: false);
-      int? expectedBytes;
-      try {
-        expectedBytes =
-            int.parse(dioRes.data!.headers["Content-Length"]![0]) + 1;
-      } catch (e) {
-        //忽略
-      }
-      await for (var res in dioRes.data!.stream) {
-        imageData.add(res);
-        await cachingFile.writeBytes(res);
-        var progress = DownloadProgress(imageData.length,
-            (expectedBytes ?? imageData.length + 1), url, savePath);
-        yield progress;
-        loadingItems[url] = progress;
-      }
-      await cachingFile.close();
+      final imageData = BytesBuilder(copy: false);
+      yield* _receive(dioRes, cachingFile, url, imageData);
+      final ready = await _publish(
+          cachingFile, url, imageData.takeBytes(), getExt(dioRes));
       caching = null;
-      var ext = getExt(dioRes);
-      CacheManager().setType(key, ext);
-      var result = imageData.takeBytes();
-      yield DownloadProgress(
-        result.length,
-        result.length,
-        url,
-        savePath,
-        result,
-        ext,
-      );
+      yield ready;
     } catch (e, s) {
       log("$e\n$s", "Network", LogLevel.error);
       if (e is DioException && e.type == DioExceptionType.badResponse) {
@@ -184,7 +183,6 @@ class ImageManager {
 
     // check whether this image is loading
     await wait(cacheKey);
-    loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
 
     CachingFile? caching;
 
@@ -201,7 +199,7 @@ class ImageManager {
       final cachingFile = await CacheManager().openWrite(key);
       caching = cachingFile;
       final savePath = cachingFile.file.path;
-      yield DownloadProgress(0, 100, key, savePath);
+      yield DownloadProgress.receiving(0, 100, key, savePath);
 
       final options = BaseOptions(
           followRedirects: true,
@@ -268,7 +266,7 @@ class ImageManager {
       assert(
           gallery.auth?["showKey"] != null || gallery.auth?["mpvKey"] != null);
 
-      yield DownloadProgress(0, 100, cacheKey, savePath);
+      yield DownloadProgress.receiving(0, 100, cacheKey, savePath);
 
       var imgKey = readerLink.split('/')[4];
       final data = BytesBuilder(copy: false);
@@ -281,20 +279,11 @@ class ImageManager {
             options: Options(responseType: ResponseType.stream, headers: {
               if (isEhSite(image)) 'cookie': EhNetwork().cookiesStr,
             }));
-        final body = response.data!;
         if (response.headers.value("content-type")?.startsWith("text/html") ==
             true) {
           throw ImageExceedError();
         }
-        final expected = int.tryParse(response.headers.value("content-length") ?? "");
-        await for (final chunk in body.stream) {
-          await cachingFile.writeBytes(chunk);
-          data.add(chunk);
-          final progress = DownloadProgress(
-              data.length, max(expected ?? 0, data.length) + 1, cacheKey, savePath);
-          loadingItems[cacheKey] = progress;
-          yield progress;
-        }
+        yield* _receive(response, cachingFile, cacheKey, data);
         if (data.isEmpty) throw const FormatException("Empty image response");
       }
 
@@ -423,19 +412,11 @@ class ImageManager {
         }
       }
 
-      await cachingFile.close();
+      final result = data.takeBytes();
+      final ext = detectFileType(result).ext.replaceFirst('.', '');
+      final ready = await _publish(cachingFile, cacheKey, result, ext);
       caching = null;
-      var result = data.takeBytes();
-      var ext = detectFileType(result).ext.replaceFirst(('.'), '');
-      CacheManager().setType(key, ext);
-      yield DownloadProgress(
-        result.length,
-        result.length,
-        cacheKey,
-        savePath,
-        result,
-        ext,
-      );
+      yield ready;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
       if (e is DioException && e.type == DioExceptionType.badResponse) {
@@ -457,7 +438,6 @@ class ImageManager {
   Stream<DownloadProgress> getHitomiImage(
       HitomiFile image, String galleryId) async* {
     await wait(image.hash);
-    loadingItems[image.hash] = DownloadProgress(0, 1, image.hash, "");
     CachingFile? caching;
 
     try {
@@ -473,7 +453,7 @@ class ImageManager {
       final cachingFile = await CacheManager().openWrite(key);
       caching = cachingFile;
       final savePath = cachingFile.file.path;
-      yield DownloadProgress(0, 100, key, savePath);
+      yield DownloadProgress.receiving(0, 100, key, savePath);
 
       final gg = GG();
       var url = await gg.urlFromUrlFromHash(galleryId, image, 'webp', null);
@@ -491,34 +471,11 @@ class ImageManager {
 
       var res = await dio.get<ResponseBody>(url,
           options: Options(responseType: ResponseType.stream));
-      var stream = res.data!.stream;
-      int? expectedBytes;
-      try {
-        expectedBytes = int.parse(res.data!.headers["Content-Length"]![0]);
-      } catch (e) {
-        try {
-          expectedBytes = int.parse(res.data!.headers["content-length"]![0]);
-        } catch (e) {
-          //忽视
-        }
-      }
-      var currentBytes = 0;
-      var data = BytesBuilder(copy: false);
-      await for (var b in stream) {
-        data.add(b);
-        await cachingFile.writeBytes(b);
-        currentBytes += b.length;
-        var progress = DownloadProgress(
-            currentBytes, (expectedBytes ?? currentBytes + 1), url, savePath);
-        yield progress;
-        loadingItems[image.hash] = progress;
-      }
-      await cachingFile.close();
+      final data = BytesBuilder(copy: false);
+      yield* _receive(res, cachingFile, url, data);
+      final ready = await _publish(cachingFile, url, data.takeBytes(), getExt(res));
       caching = null;
-      var ext = getExt(res);
-      CacheManager().setType(key, ext);
-      yield DownloadProgress(currentBytes, currentBytes, url, savePath,
-          data.takeBytes(), ext);
+      yield ready;
     } catch (e) {
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
@@ -541,7 +498,6 @@ class ImageManager {
     bookId = bookId.replaceAll(RegExp(r"\..+"), "");
     final urlWithoutParam = url.replaceAll(RegExp(r"\?.+"), "");
     await wait(urlWithoutParam);
-    loadingItems[urlWithoutParam] = DownloadProgress(0, 1, url, "");
     CachingFile? caching;
 
     try {
@@ -556,61 +512,29 @@ class ImageManager {
       final cachingFile = await CacheManager().openWrite(key);
       caching = cachingFile;
       final savePath = cachingFile.file.path;
-      yield DownloadProgress(0, 1, url, savePath);
+      yield DownloadProgress.receiving(0, 1, url, savePath);
 
       var dio = logDio();
 
       var received = BytesBuilder(copy: false);
-      String? ext;
-      try {
-        var res = await dio.get<ResponseBody>(
-            url,
-            options: Options(
-                responseType: ResponseType.stream,
-                headers: getImgHeaders()
-            )
-        );
-        ext = getExt(res);
-        var stream = res.data!.stream;
-        await for (var b in stream) {
-          //不直接写入文件, 因为需要对图片进行重组, 处理完成后再写入
-          received.add(b);
-          //构建虚假的进度条, 因为无法获取jm文件大小
-          var total = max(1 << 20, received.length + 1);
-          var progress =
-              DownloadProgress(received.length, total, url, savePath);
-          yield progress;
-          loadingItems[urlWithoutParam] = progress;
-        }
-      } catch (e) {
-        rethrow;
-      }
+      final res = await dio.get<ResponseBody>(url,
+          options: Options(
+              responseType: ResponseType.stream, headers: getImgHeaders()));
+      // JM pages are rearranged before writing.
+      yield* _receive(res, cachingFile, url, received, writeChunks: false);
       var bytes = received.takeBytes();
-      var progress = DownloadProgress(
-        bytes.length,
-        (bytes.length / 0.75).toInt(),
-        url,
-        savePath,
-      );
+      final progress = DownloadProgress.receiving(
+          bytes.length, (bytes.length / 0.75).toInt(), url, savePath);
+      loadingItems[key] = progress;
       yield progress;
-      loadingItems[urlWithoutParam] = progress;
       if (url.split('.').last != "gif") {
         bytes = await JmRecombine.recombineImage(
             bytes, epsId, scrambleId, bookId);
       }
       await cachingFile.writeBytes(bytes);
-      await cachingFile.close();
+      final ready = await _publish(cachingFile, url, bytes, getExt(res));
       caching = null;
-      CacheManager().setType(key, ext);
-      progress = DownloadProgress(
-        bytes.length,
-        bytes.length,
-        url,
-        savePath,
-        bytes,
-        ext,
-      );
-      yield progress;
+      yield ready;
     } catch (e) {
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
@@ -630,11 +554,19 @@ class ImageManager {
       jsonEncode([sourceKey, comicId, epId, url]);
 
   Stream<DownloadProgress> getCustomImage(
-      String url, String comicId, String epId, String sourceKey) async* {
-    var cacheKey = customImageKey(sourceKey, comicId, epId, url);
-    await wait(cacheKey);
-    loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
+          String url, String comicId, String epId, String sourceKey) =>
+      _customImage(url, sourceKey, page: (comicId, epId));
 
+  Stream<DownloadProgress> getCustomThumbnail(
+          String url, String sourceKey, [Map<String, String>? headers]) =>
+      _customImage(url, sourceKey, headers: headers);
+
+  Stream<DownloadProgress> _customImage(String url, String sourceKey,
+      {(String, String)? page, Map<String, String>? headers}) async* {
+    final cacheKey = page == null
+        ? '$sourceKey$url'
+        : customImageKey(sourceKey, page.$1, page.$2, url);
+    await wait(cacheKey);
     CachingFile? caching;
     try {
       final cache = await CacheManager().findCache(cacheKey);
@@ -645,71 +577,39 @@ class ImageManager {
 
       final source = ComicSource.find(sourceKey) ??
           (throw "Unknown Comic Source $sourceKey");
-      final config = source.getImageLoadingConfig?.call(url, comicId, epId) ?? {};
+      final config = (page == null
+              ? source.getThumbnailLoadingConfig?.call(url)
+              : source.getImageLoadingConfig?.call(url, page.$1, page.$2)) ??
+          {};
       final String target = config['url'] ?? url;
-      final headers = _imageHeaders(target, config['headers'], original: url);
-
+      final requestHeaders = _imageHeaders(target, config['headers'] ?? headers,
+          original: config['headers'] == null ? null : url);
       caching = await CacheManager().openWrite(cacheKey);
-      final savePath = caching.file.path;
-
-      var res = await dio.request<ResponseBody>(target,
+      final res = await dio.request<ResponseBody>(target,
           data: config['data'],
           options: Options(
               method: config['method'] ?? 'GET',
-              headers: headers.isEmpty ? {'user-agent': webUA} : headers,
+              headers: requestHeaders.isEmpty ? {'user-agent': webUA} : requestHeaders,
               responseType: ResponseType.stream));
 
-      var imageData = BytesBuilder(copy: false);
-
-      int? expectedBytes = res.data!.contentLength;
-      if (expectedBytes == -1) {
-        expectedBytes = null;
-      }
-
-      bool shouldModifyData = config['onResponse'] != null;
-
-      await for (var data in res.data!.stream) {
-        if (!shouldModifyData) {
-          await caching.writeBytes(data);
-        }
-        imageData.add(data);
-        var progress = DownloadProgress(
-          imageData.length,
-          (expectedBytes ?? imageData.length + 1),
-          url,
-          savePath,
-        );
-        yield progress;
-        loadingItems[cacheKey] = progress;
-      }
-
-      Uint8List? result;
-
-      if (shouldModifyData) {
-        var data = (config['onResponse']
-            as JSInvokable)(imageData.takeBytes());
+      final imageData = BytesBuilder(copy: false);
+      final transform = config['onResponse'] as JSInvokable?;
+      yield* _receive(res, caching, url, imageData, writeChunks: transform == null);
+      var result = imageData.takeBytes();
+      if (transform != null) {
+        final data = transform(result);
         if (data is! Uint8List) {
           throw "Invalid Config: onImageLoad.onResponse return invalid type\n"
               "Expected: Uint8List(ArrayBuffer)\n"
               "Got: ${data.runtimeType}";
         }
         result = data;
-        await caching.writeBytes(data);
+        await caching.writeBytes(result);
       }
-
-      var ext = getExt(res);
-      CacheManager().setType(cacheKey, ext);
-      await caching.close();
+      final ready = await _publish(
+          caching, url, result, page == null ? null : getExt(res));
       caching = null;
-      var length = result?.length ?? imageData.length;
-      yield DownloadProgress(
-        length,
-        length,
-        url,
-        savePath,
-        result ?? imageData.takeBytes(),
-        ext,
-      );
+      yield ready;
     } catch (e) {
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
@@ -733,91 +633,7 @@ class ImageManager {
       await Future.delayed(const Duration(milliseconds: 100));
     }
     // Reserved without a gap, otherwise two waiting requests would both start.
-    loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
-  }
-
-  Stream<DownloadProgress> getCustomThumbnail(
-      String url, String sourceKey, [Map<String, String>? headers]) async* {
-    var cacheKey = "$sourceKey$url";
-    await wait(cacheKey);
-    loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
-
-    CachingFile? caching;
-    try {
-      final cache = await CacheManager().findCache(cacheKey);
-      if (cache != null) {
-        yield DownloadProgress(1, 1, cacheKey, cache);
-        return;
-      }
-
-      final source = ComicSource.find(sourceKey) ??
-          (throw "Unknown Comic Source $sourceKey");
-      final config = source.getThumbnailLoadingConfig?.call(url) ?? {};
-      final String target = config['url'] ?? url;
-      final requestHeaders = _imageHeaders(target, config['headers'] ?? headers,
-          original: config['headers'] == null ? null : url);
-
-      caching = await CacheManager().openWrite(cacheKey);
-      final savePath = caching.file.path;
-
-      var res = await dio.request<ResponseBody>(target,
-          data: config['data'],
-          options: Options(
-              method: config['method'] ?? 'GET',
-              headers: requestHeaders.isEmpty ? {'user-agent': webUA} : requestHeaders,
-              responseType: ResponseType.stream));
-
-      var imageData = BytesBuilder(copy: false);
-
-      int? expectedBytes = res.data!.contentLength;
-      if (expectedBytes == -1) {
-        expectedBytes = null;
-      }
-
-      bool shouldModifyData = config['onResponse'] != null;
-
-      await for (var data in res.data!.stream) {
-        if (!shouldModifyData) {
-          await caching.writeBytes(data);
-        }
-        imageData.add(data);
-        var progress = DownloadProgress(imageData.length,
-            expectedBytes ?? (imageData.length + 1), url, savePath);
-        yield progress;
-        loadingItems[cacheKey] = progress;
-      }
-
-      Uint8List? result;
-
-      if (shouldModifyData) {
-        var data = (config['onResponse']
-            as JSInvokable)(imageData.takeBytes());
-        if (data is! Uint8List) {
-          throw "Invalid Config: onImageLoad.onResponse return invalid type\n"
-              "Expected: Uint8List(ArrayBuffer)\n"
-              "Got: ${data.runtimeType}";
-        }
-        result = data;
-        await caching.writeBytes(data);
-      }
-
-      await caching.close();
-      caching = null;
-      yield DownloadProgress(
-          1, 1, url, savePath, result ?? imageData.takeBytes());
-    } catch (e) {
-      Log.error("Network", "Failed to load a image:\nUrl:$url\nError:$e");
-      if (e is DioException && e.type == DioExceptionType.badResponse) {
-        var statusCode = e.response?.statusCode;
-        if (statusCode != null && statusCode >= 400 && statusCode < 500) {
-          throw BadRequestException(e.message.toString());
-        }
-      }
-      rethrow;
-    } finally {
-      await caching?.cancel();
-      loadingItems.remove(cacheKey);
-    }
+    loadingItems[cacheKey] = DownloadProgress.receiving(0, 1, cacheKey, "");
   }
 
   Future<File?> getFile(String key) async {
@@ -869,22 +685,31 @@ class ImageManager {
 }
 
 class DownloadProgress {
-  final int _currentBytes;
-  final int _expectedBytes;
+  final int currentBytes;
+  final int expectedBytes;
   final String url;
   final String savePath;
   final Uint8List? data;
   final String? ext;
+  final bool finished;
 
-  int get currentBytes => _currentBytes;
-
-  int get expectedBytes => _expectedBytes;
-
-  bool get finished => _currentBytes == _expectedBytes;
-
+  /// A local file, a cache hit, or a response published by the cache.
   const DownloadProgress(
-      this._currentBytes, this._expectedBytes, this.url, this.savePath,
-      [this.data, this.ext]);
+      this.currentBytes, this.expectedBytes, this.url, this.savePath,
+      [this.data, this.ext])
+      : assert(currentBytes == expectedBytes),
+        finished = true;
+
+  /// Content-Length is only an estimate. Keep the progress bar below its
+  /// endpoint until the image is ready, even when the estimate is too small.
+  const DownloadProgress.receiving(
+      this.currentBytes, int? expected, this.url, this.savePath)
+      : expectedBytes = expected != null && expected > currentBytes
+            ? expected
+            : currentBytes + 1,
+        finished = false,
+        data = null,
+        ext = null;
 
   File getFile() => File(savePath);
 }

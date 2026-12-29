@@ -33,7 +33,7 @@ class CachedImageProvider
       ? manager.getImage(url, headers)
       : manager.getCustomThumbnail(url, sourceKey!);
     await for (var progress in stream) {
-      if (progress.currentBytes == progress.expectedBytes) {
+      if (progress.finished) {
         finishProgress = progress;
       }
       chunkEvents.add(ImageChunkEvent(
