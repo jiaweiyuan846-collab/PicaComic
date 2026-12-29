@@ -263,11 +263,8 @@ class WebdavBackups {
           final data = await import(path);
           _damaged.remove(_key(file));
           _setSeen(file);
-          final firstImport = !found;
-          found = true;
-          if (restore) break;
-          // Account for everything this successful import covers before any
-          // subsequent I/O can persist a partial first sync.
+          // A manual restore can also be the first sync. Record its coverage
+          // and cutoff before stopping, or the next sync restores deleted history.
           if (data['merged'] case final Map merged) {
             merged.forEach((name, id) {
               final previous = remaining[name];
@@ -276,7 +273,7 @@ class WebdavBackups {
               }
             });
           }
-          if (firstSync && !older && firstImport) {
+          if (firstSync && !older && !found) {
             final cutoff = (_version(file) ?? 0) - 86400;
             for (final previous in remaining.values) {
               if ((_version(previous) ?? 0) < cutoff && !_isKnown(previous)) {
@@ -284,6 +281,8 @@ class WebdavBackups {
               }
             }
           }
+          found = true;
+          if (restore) break;
           continue;
         } on FormatException catch (e) {
           // Kept in the cloud, only the user can decide to delete it.

@@ -293,6 +293,21 @@ void main() {
       expect(await download(restore: true), ['GET $next']);
     });
 
+    test('first manual restore defers old history across automatic sync and restart',
+        () async {
+      const ancient = '/${now - 120 * 86400}.picadata';
+      server.files[next] = zip;
+      server.files[ancient] = zip;
+      expect(await download(restore: true), ['GET $next']);
+      state = SyncState(state.file)..select('test');
+      backups = WebdavBackups(dav.newClient(server.url), '/', state);
+      expect(await download(), ['GET $old']);
+      expect(state.deferred.keys, [ancient.substring(1)]);
+      expect(await download(), isEmpty);
+      expect(await download(older: true), ['GET $ancient']);
+      expect(state.deferred, isEmpty);
+    });
+
     test('the first sync does not bring back years of history', () async {
       server.files['/1600000000.picadata'] = zip;
       server.files['/${now - 60}.picadata'] = zip;
