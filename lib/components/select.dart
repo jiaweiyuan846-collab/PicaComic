@@ -39,7 +39,9 @@ class _SelectState extends State<Select> {
 
   @override
   Widget build(BuildContext context) {
-    if (value != null && value! < 0) value = null;
+    if (value != null && (value! < 0 || value! >= widget.values.length)) {
+      value = null;
+    }
     return MouseRegion(
       onEnter: (_) => setState(() => isHover = true),
       onExit: (_) => setState(() => isHover = false),
