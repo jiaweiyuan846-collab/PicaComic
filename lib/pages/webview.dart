@@ -221,11 +221,15 @@ class DesktopWebview {
     }
     if (decoded case {
       "id": "document_created",
-      "data": {"title": String pageTitle, "ua": String userAgent}
+      "data": final Map data,
     }) {
-      title = pageTitle;
-      _ua = userAgent;
-      onTitleChange?.call(pageTitle, this);
+      final pageTitle = data["title"];
+      final userAgent = data["ua"];
+      if (pageTitle is String && (userAgent == null || userAgent is String)) {
+        title = pageTitle;
+        _ua = userAgent as String?;
+        onTitleChange?.call(pageTitle, this);
+      }
     }
   }
 
