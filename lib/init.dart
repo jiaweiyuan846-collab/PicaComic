@@ -28,6 +28,7 @@ import 'comic_source/built_in/jm.dart';
 import 'comic_source/built_in/nhentai.dart';
 import 'comic_source/built_in/picacg.dart';
 import 'foundation/app.dart';
+import 'legacy_sessions.dart';
 import 'network/nhentai_network/nhentai_main_network.dart';
 
 Future<void> init() async {
@@ -101,8 +102,8 @@ Future<void> checkOldData() async {
     }
     appdata.blockingKeyword.removeWhere((value) => value.isEmpty);
 
-    // Do not purge legacy login directories. Reading them into memory alone
-    // does not transfer their contents to the current database.
+    final active = SingleInstanceCookieJar.instance;
+    if (active != null) migrateLegacySessions(App.dataPath, active.path);
 
     if (io.File("${App.dataPath}/cache.json").existsSync()) {
       io.File("${App.dataPath}/cache.json").deleteIgnoreError();
