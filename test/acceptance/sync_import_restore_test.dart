@@ -609,6 +609,21 @@ void main() {
       expect(page.readAsBytesSync(), [...png, 0]);
     });
 
+    test('an unavailable iOS backup root ends the progress dialog', () async {
+      final backup = await getIosFilesBackupRoot();
+      final blocked = File(backup.path)..createSync();
+      addTearDown(() => blocked.deleteSync());
+      seedDownloadedComic(manager.path!, 'unavailable');
+      final updates = <IosBackupProgress>[];
+      final result = await runIosFilesBackup(
+          comics: manager.getAll(),
+          cancelToken: IosBackupCancelToken(),
+          onProgress: updates.add);
+      expect(updates.last.isDone, isTrue);
+      expect(result.failedComics, 1);
+      expect(result.errorMessage, isNotEmpty);
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();

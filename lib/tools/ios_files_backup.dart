@@ -161,11 +161,20 @@ Future<IosBackupProgress> runIosFilesBackup({
   required IosBackupCancelToken cancelToken,
   required void Function(IosBackupProgress progress) onProgress,
 }) async {
-  if (downloadManager.path == null) {
-    await downloadManager.init();
-  }
-  final downloadBasePath = downloadManager.path;
-  if (downloadBasePath == null || downloadBasePath.isEmpty) {
+  final Directory backupRoot;
+  final String downloadBasePath;
+  try {
+    if (downloadManager.path == null) await downloadManager.init();
+    downloadBasePath = downloadManager.path ?? '';
+    if (downloadBasePath.isEmpty) {
+      throw StateError('Download directory is not initialized.');
+    }
+    backupRoot = await getIosFilesBackupRoot();
+    if (directoriesOverlap(downloadBasePath, backupRoot.path)) {
+      throw StateError('Backup and download directories overlap.');
+    }
+    await backupRoot.create(recursive: true);
+  } catch (e) {
     final err = IosBackupProgress(
       totalComics: comics.length,
       completedComics: 0,
@@ -176,14 +185,11 @@ Future<IosBackupProgress> runIosFilesBackup({
       skippedFiles: 0,
       currentComicName: '',
       isDone: true,
-      errorMessage: 'Download directory is not initialized.',
+      errorMessage: e.toString(),
     );
     onProgress(err);
     return err;
   }
-
-  final backupRoot = await getIosFilesBackupRoot();
-  await backupRoot.create(recursive: true);
 
   final usedLowerFolderNames = <String>{};
   int completedComics = 0;
