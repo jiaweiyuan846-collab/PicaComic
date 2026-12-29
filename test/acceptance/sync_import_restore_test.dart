@@ -648,6 +648,23 @@ void main() {
       expect(fav.folderSync.singleWhere((item) => item.folderName == folder).syncData, data);
     });
 
+    test('iOS backup does not mark a book with missing pages as complete', () async {
+      final backup = await getIosFilesBackupRoot();
+      addTearDown(() async {
+        if (backup.existsSync()) await backup.delete(recursive: true);
+      });
+      seedDownloadedComic(manager.path!, 'gap');
+      manager.getImage('src-gap', 0, 0).deleteSync();
+      final result = await runIosFilesBackup(
+          comics: manager.getAll(),
+          cancelToken: IosBackupCancelToken(),
+          onProgress: (_) {});
+      expect(result.failedComics, 1);
+      expect(result.copiedComics, 0);
+      expect(File('${backup.path}/gap/$kIosFilesMetadataFileName').existsSync(),
+          isFalse);
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();

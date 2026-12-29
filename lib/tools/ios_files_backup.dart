@@ -14,6 +14,7 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart' show directoriesOverlap, sameContent;
+import 'package:pica_comic/tools/page_files.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 const String kIosFilesBackupFolderName = 'PicaComic_Backup';
@@ -242,6 +243,22 @@ Future<IosBackupProgress> runIosFilesBackup({
         );
         emit(force: true);
         continue;
+      }
+
+      final layout = DownloadManager.expectedLayout(comic);
+      final chapters = layout.chapters ?? const [0];
+      if (chapters.isEmpty) throw const FormatException('No chapters');
+      for (final chapter in chapters) {
+        final dir = chapter == 0 ? srcDir : Directory('${srcDir.path}/$chapter');
+        final pages = pageFiles(dir);
+        if (pages.isEmpty || pages.length < (layout.pageCount ?? 1)) {
+          throw const FormatException('Missing comic pages');
+        }
+        for (var i = 0; i < pages.length; i++) {
+          if ((pages[i]?.lengthSync() ?? 0) == 0) {
+            throw const FormatException('Missing comic page');
+          }
+        }
       }
 
       final folderName = await _resolveComicDestFolderName(

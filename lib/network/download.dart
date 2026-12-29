@@ -81,7 +81,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         _ => comic.eps.length,
       };
 
-  static ExpectedLayout _expectedLayout(DownloadedItem comic) {
+  static ExpectedLayout expectedLayout(DownloadedItem comic) {
     final chapters = switch (comic) {
       DownloadedComic() || DownloadedJmComic() => comic.downloadedEps,
       CustomDownloadedItem(chapters: != null) => comic.downloadedEps,
@@ -114,7 +114,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           isDownloading,
       (id, json) {
         final comic = _getComicFromJson(id, json, DateTime(0));
-        return comic == null ? null : _expectedLayout(comic);
+        return comic == null ? null : expectedLayout(comic);
       },
     );
   }
@@ -136,7 +136,7 @@ class DownloadManager with _DownloadDb implements Listenable {
             DateTime.fromMillisecondsSinceEpoch(row['time']), row['directory']);
         if (comic == null) continue;
         final id = row['id'] as String;
-        registerExpectedLayout(root, id, _expectedLayout(comic));
+        registerExpectedLayout(root, id, expectedLayout(comic));
         yield (
           id: id,
           title: comic.name,
