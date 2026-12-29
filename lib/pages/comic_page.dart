@@ -598,6 +598,7 @@ class ComicPageLogic<T extends Object> extends StateController {
   int colorIndex = 0;
   bool? favoriteOnPlatform;
   String Function()? _getId;
+  bool _requesting = false;
 
   HistoryType? get _historyType => switch (data) {
         final HistoryMixin comic => comic.historyType,
@@ -606,21 +607,28 @@ class ComicPageLogic<T extends Object> extends StateController {
 
   void get(Future<Res<T>> Function() loadData,
       Future<bool> Function(T) loadFavorite, String Function() getId) async {
+    if (_requesting) return;
+    _requesting = true;
     _getId = getId;
-    var [res, _] = await Future.wait(
-        [loadData(), Future.delayed(const Duration(milliseconds: 300))]);
-    if (res.error) {
-      message = res.errorMessage;
-      if (message == "Exit") {
-        loading = false;
-        return;
+    try {
+      final (res, _) = await (
+        Future.sync(loadData),
+        Future.delayed(const Duration(milliseconds: 300)),
+      ).wait;
+      if (res.error) {
+        message = res.errorMessage;
+        if (message == "Exit") return;
+      } else {
+        data = res.data;
+        favorite = await loadFavorite(res.data);
+        history = await HistoryManager().find(getId(), _historyType);
       }
-    } else {
-      data = res.data;
-      favorite = await loadFavorite(res.data);
+    } catch (_) {
+      message = "加载失败".tl;
+    } finally {
+      _requesting = false;
+      loading = false;
     }
-    loading = false;
-    history = await HistoryManager().find(getId(), _historyType);
     update();
   }
 
