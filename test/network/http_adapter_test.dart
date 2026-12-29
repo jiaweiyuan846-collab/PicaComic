@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 
 import '../fake_webdav.dart';
 
@@ -165,8 +166,14 @@ void main() {
       await first.close(force: true);
       await other.close(force: true);
     });
+    final jar = CookieJarSql(':memory:');
+    addTearDown(jar.dispose);
+    jar.saveFromResponse(Uri.parse('http://127.0.0.1:${first.port}/'),
+        [Cookie('sample', 'session')]);
     final seen = <bool>[];
+    final hasSession = <bool>[];
     first.listen((request) async {
+      hasSession.add(request.cookies.isNotEmpty);
       seen.add(request.headers.value('x-private') != null);
       request.response
         ..statusCode = 302
@@ -174,12 +181,14 @@ void main() {
       await request.response.close();
     });
     other.listen((request) async {
+      hasSession.add(request.cookies.isNotEmpty);
       seen.add(request.headers.value('x-private') != null);
       request.response.write(request.uri.query);
       await request.response.close();
     });
     final dio = logDio();
     addTearDown(() => dio.close(force: true));
+    dio.interceptors.add(CookieManagerSql(jar));
     final original = HttpOverrides.current;
     HttpOverrides.global = null;
     addTearDown(() => HttpOverrides.global = original);
@@ -187,6 +196,7 @@ void main() {
         options: Options(headers: {'x-private': 'sample'}));
     expect(result.data, 'p=3');
     expect(seen, [true, false]);
+    expect(hasSession, [true, false]);
     expect(result.realUri.port, other.port);
   });
 }

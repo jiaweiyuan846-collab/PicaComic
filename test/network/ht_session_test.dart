@@ -44,6 +44,36 @@ void main() {
     });
   });
 
+  test('HT reloads the destination session on same-origin redirects', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final origin = Uri.parse('http://127.0.0.1:${server.port}/');
+    appdata.settings[31] = origin.origin;
+    final jar = SingleInstanceCookieJar.instance!;
+    jar.saveFromResponse(origin, [
+      Cookie('sample', 'start')..path = '/start',
+      Cookie('sample', 'protected')..path = '/private',
+    ]);
+    server.listen((request) async {
+      await request.drain<void>();
+      if (request.uri.path == '/start') {
+        request.response
+          ..statusCode = 302
+          ..headers.set('location', '/private/book')
+          ..cookies.add(Cookie('fresh', 'yes')..path = '/private');
+      } else {
+        final fields = request.cookies.map((c) => c.value).toSet();
+        if (fields.length != 2 || !fields.containsAll(['protected', 'yes'])) {
+          request.response.statusCode = 403;
+        }
+        request.response.write('ok');
+      }
+      await request.response.close();
+    });
+    final result = await HtmangaNetwork().get('${origin}start', cache: false);
+    expect(result.dataOrNull, 'ok');
+  });
+
   test('HT commits replacement session only after confirmed login', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

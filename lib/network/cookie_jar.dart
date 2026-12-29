@@ -247,8 +247,13 @@ class CookieManagerSql extends Interceptor {
 
   CookieManagerSql(this.cookieJar);
 
+  // Redirects are followed inside the adapter, below Dio's interceptors.
+  static final _requests = Expando<CookieJarSql>();
+  static CookieJarSql? forRequest(RequestOptions request) => _requests[request];
+
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    _requests[options] = cookieJar;
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
     if (cookies.isNotEmpty) {
       options.headers["cookie"] = cookies;

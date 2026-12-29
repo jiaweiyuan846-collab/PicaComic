@@ -5,6 +5,7 @@ import 'package:dio/io.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:dio_http2_adapter/dio_http2_adapter.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/jm_network/headers.dart' show getImgHeaders;
 import '../base.dart';
@@ -231,6 +232,7 @@ class AppHttpAdapter implements HttpClientAdapter{
     options.followRedirects = false;
     final redirects = <RedirectRecord>[];
     var current = o.uri;
+    var jar = CookieManagerSql.forRequest(o);
     while (true) {
       final transport = _transport(options, requestStream != null);
       final res = await transport.fetch(options, requestStream, cancelFuture);
@@ -254,6 +256,15 @@ class AppHttpAdapter implements HttpClientAdapter{
       options.headers.removeWhere((name, _) =>
           !const {'accept', 'accept-language', 'user-agent'}
               .contains(name.toLowerCase()));
+      // Re-evaluate path, expiry and Secure on every hop. Once a redirect
+      // leaves the origin, the rest of that chain stays anonymous.
+      if (current.origin != target.origin) jar = null;
+      if (jar != null) {
+        jar.saveFromResponseCookieHeader(
+            current, checkCookie(res).headers['set-cookie'] ?? const []);
+        final session = jar.loadForRequestCookieHeader(target);
+        if (session.isNotEmpty) options.headers['cookie'] = session;
+      }
       redirects.add(RedirectRecord(res.statusCode, o.method, target));
       current = target;
       options.path = target.toString();
