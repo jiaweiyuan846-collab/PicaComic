@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -6,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
+
+import '../fake_webdav.dart';
 
 class _Transport implements HttpClientAdapter {
   _Transport(this.reply);
@@ -82,5 +86,74 @@ void main() {
     expect((await adapter.fetch(RequestOptions(path: '/'), null, null)).statusCode,
         200);
     expect(transport.requests, hasLength(2));
+  });
+
+  group('mapped requests', () {
+    setUpAll(() async {
+      final root = await initTestApp();
+      addTearDown(() => root.deleteSync(recursive: true));
+      File('${root.path}/rule.json').writeAsStringSync(jsonEncode({
+        'sni': ['example.invalid'],
+        'rule': {'example.invalid': '192.0.2.1'}
+      }));
+    });
+    setUp(() => appdata.settings[58] = '1');
+
+    RequestOptions request({bool follow = true}) => RequestOptions(
+        path: 'https://example.invalid/books/start?q=1',
+        followRedirects: follow,
+        maxRedirects: 2,
+        headers: {'x-private': 'marker'});
+
+    test('relative redirect keeps the original host and resolves the query',
+        () async {
+      var first = true;
+      final transport = _Transport((options) {
+        if (first) {
+          first = false;
+          return ResponseBody.fromString('', 302, headers: {
+            'location': ['next?p=2']
+          });
+        }
+        return ResponseBody.fromString('ok', 200);
+      });
+      final adapter = AppHttpAdapter(false)..adapter = transport;
+      await adapter.fetch(request(), null, null);
+      expect(transport.requests.first.headers['host'], 'example.invalid');
+      expect(transport.requests.last.uri.toString(),
+          'https://192.0.2.1/books/next?p=2');
+    });
+
+    test('honor redirect opt-out and do not forward private headers', () async {
+      final transport = _Transport((options) {
+        if (options.uri.host == '192.0.2.1') {
+          return ResponseBody.fromString('', 302, headers: {
+            'location': ['https://other.invalid/end']
+          });
+        }
+        return ResponseBody.fromString('ok', 200);
+      });
+      final adapter = AppHttpAdapter(false)..adapter = transport;
+      final res = await adapter.fetch(request(follow: false), null, null);
+      expect(res.statusCode, 302);
+      expect(transport.requests, hasLength(1));
+      await adapter.fetch(request(), null, null);
+      expect(transport.requests.last.headers.containsKey('x-private'), false);
+      expect(transport.requests.last.headers['host'], isNot('example.invalid'));
+    });
+
+    test('redirect limit terminates a loop without restarting it', () async {
+      var calls = 0;
+      final transport = _Transport((options) {
+        if (++calls > 4) return ResponseBody.fromString('stop', 200);
+        return ResponseBody.fromString('', 302, headers: {
+          'location': ['/again']
+        });
+      });
+      final adapter = AppHttpAdapter(false)..adapter = transport;
+      await expectLater(adapter.fetch(request(), null, null),
+          throwsA(isA<DioException>()));
+      expect(calls, 3);
+    });
   });
 }

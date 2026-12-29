@@ -106,9 +106,12 @@ class AppHttpAdapter implements HttpClientAdapter{
   /// 直接使用ip访问绕过sni
   bool changeHost(RequestOptions options){
     var config = const JsonDecoder().convert(File("${App.dataPath}/rule.json").readAsStringSync());
-    if((config["sni"] ?? []).contains(options.uri.host) && (config["rule"] ?? {})[options.uri.host] != null) {
-      options.path = options.path.replaceFirst(
-          options.uri.host, config["rule"][options.uri.host]!);
+    final uri = options.uri;
+    final address = config["rule"]?[uri.host];
+    if ((config["sni"] ?? []).contains(uri.host) && address is String) {
+      options.headers.putIfAbsent('host', () => uri.hasPort ? '${uri.host}:${uri.port}' : uri.host);
+      options.path = uri.replace(host: address).toString();
+      options.queryParameters = {};
       return true;
     }
     return false;
@@ -149,41 +152,41 @@ class AppHttpAdapter implements HttpClientAdapter{
     var options = o.copyWith();
     // Paths, bodies and headers can all contain account data.
     LogManager.addLog(LogLevel.info, "Network", "Sending request");
-    if(appdata.settings[58] == "0"){
+    if (appdata.settings[58] == "0" || !changeHost(options)) {
       return checkCookie(await adapter!.fetch(options, requestStream, cancelFuture));
-    }
-    if(!changeHost(options)){
-      return checkCookie(await adapter!.fetch(options, requestStream, cancelFuture));
-    }
-    if(options.headers["host"] == null && options.headers["Host"] == null){
-      options.headers["host"] = options.uri.host;
     }
     options.followRedirects = false;
-    var res = await adapter!.fetch(options, requestStream, cancelFuture);
-    while(res.statusCode < 400 && res.statusCode > 300){
-      var location = res.headers["location"]!.first;
-      if(location.contains("http") && Uri.tryParse(location) != null){
-        if(Uri.parse(location).host != o.uri.host){
-          options.path = location;
-          changeHost(options);
-          res = await adapter!.fetch(options, requestStream, cancelFuture);
-        } else {
-          location = Uri
-              .parse(location)
-              .path;
-          options.path = options.path.contains("https://")
-              ? "https://${options.uri.host}$location"
-              : "http://${options.uri.host}$location";
-          res = await adapter!.fetch(options, requestStream, cancelFuture);
-        }
-      } else {
-        options.path = options.path.contains("https://")
-            ? "https://${options.uri.host}$location"
-            : "http://${options.uri.host}$location";
-        res = await adapter!.fetch(options, requestStream, cancelFuture);
+    final redirects = <RedirectRecord>[];
+    var current = o.uri;
+    while (true) {
+      final res = await adapter!.fetch(options, requestStream, cancelFuture);
+      final location = res.headers['location']?.firstOrNull;
+      if (!o.followRedirects ||
+          requestStream != null ||
+          (o.method != 'GET' && o.method != 'HEAD') ||
+          !const {301, 302, 303, 307, 308}.contains(res.statusCode) ||
+          location == null) {
+        if (redirects.isNotEmpty) res.redirects = redirects;
+        return checkCookie(res);
       }
+      await res.stream.listen(null).cancel();
+      final target = current.resolve(location);
+      if (redirects.length >= o.maxRedirects ||
+          !const {'http', 'https'}.contains(target.scheme) ||
+          target.host.isEmpty ||
+          target.userInfo.isNotEmpty) {
+        throw DioException(requestOptions: o, message: 'Invalid redirect');
+      }
+      if (current.origin != target.origin) {
+        options.headers.removeWhere((name, _) =>
+            !const {'accept', 'accept-language', 'user-agent'}
+                .contains(name.toLowerCase()));
+      }
+      redirects.add(RedirectRecord(res.statusCode, o.method, target));
+      current = target;
+      options.path = target.toString();
+      changeHost(options);
     }
-    return checkCookie(res);
   }
 
   /// 检查cookie是否合法, 去除无效cookie
