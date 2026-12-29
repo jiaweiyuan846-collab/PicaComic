@@ -193,6 +193,38 @@ void main() {
   });
 
   group('download', () {
+    test('interrupted first sync preserves the same cutoff after restarting',
+        () async {
+      const ancient = '/1500000000.picadata';
+      server.files[next] = zip;
+      server.files[ancient] = zip;
+      final expected = SyncState(File('${root.path}/reference.json'))
+        ..select('test');
+      final reference = WebdavBackups(dav.newClient(server.url), '/', expected);
+      final once = <String>[];
+      expect(await reference.pull((_) async {
+        once.add(server.requests.last);
+        return {};
+      }, local: '${root.path}/reference'), PullResult.ok);
+
+      final actual = <String>[];
+      expect(await backups.pull((_) async {
+        if (server.requests.last == 'GET $old') throw StateError('storage busy');
+        actual.add(server.requests.last);
+        return {};
+      }, local: '${root.path}/download'), PullResult.failed);
+      state = SyncState(state.file)..select('test');
+      backups = WebdavBackups(dav.newClient(server.url), '/', state);
+      actual.addAll(await download());
+      expect(result, PullResult.ok);
+      expect(once, ['GET $next', 'GET $old']);
+      expect(actual, once);
+      expect(state.seen, expected.seen);
+      expect(state.deferred, expected.deferred);
+      expect(await download(), isEmpty);
+      expect(await download(older: true), ['GET $ancient']);
+    });
+
     test('automatic merge stops at a local failure and retries newest first',
         () async {
       server.files[next] = zip;

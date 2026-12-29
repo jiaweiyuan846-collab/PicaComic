@@ -242,30 +242,15 @@ class WebdavBackups {
         state.seen.isEmpty && state.own.isEmpty && state.deferred.isEmpty;
     var damaged = false;
     dav.File? newest;
-    final covered = <String, String>{};
+    final remaining = {for (final file in backups) file.name: file};
     for (final file in backups) {
+      remaining.remove(file.name);
       if (!restore) {
         if (_isKnown(file)) {
           newest ??= file;
           continue;
         }
-        if (newest != null) {
-          // The data of this one is part of a newer backup.
-          if (covered[file.name] == _identity(file)) {
-            _setSeen(file);
-            continue;
-          }
-          if (!older && _isDeferred(file)) continue;
-          // The history of the last years would bring back everything that
-          // was deleted since.
-          if (!older &&
-              firstSync &&
-              (_version(file) ?? 0) < (_version(newest) ?? 0) - 86400) {
-            state.deferred[file.name!] = _identity(file);
-            newlyDeferred++;
-            continue;
-          }
-        }
+        if (newest != null && !older && _isDeferred(file)) continue;
       }
       if (restore || older || !_damaged.contains(_key(file))) {
         await client.read2File('$directory${file.name}', path);
@@ -278,11 +263,26 @@ class WebdavBackups {
           final data = await import(path);
           _damaged.remove(_key(file));
           _setSeen(file);
+          if (restore) break;
+          // Account for everything this successful import covers before any
+          // subsequent I/O can persist a partial first sync.
           if (data['merged'] case final Map merged) {
-            merged.forEach((name, id) => covered['$name'] = '$id');
+            merged.forEach((name, id) {
+              final previous = remaining[name];
+              if (previous != null && id == _identity(previous)) {
+                _setSeen(previous);
+              }
+            });
+          }
+          if (firstSync && !older && newest == null) {
+            final cutoff = (_version(file) ?? 0) - 86400;
+            for (final previous in remaining.values) {
+              if ((_version(previous) ?? 0) < cutoff && !_isKnown(previous)) {
+                state.deferred[previous.name!] = _identity(previous);
+              }
+            }
           }
           newest ??= file;
-          if (restore) break;
           continue;
         } on FormatException catch (e) {
           // Kept in the cloud, only the user can decide to delete it.
@@ -301,6 +301,7 @@ class WebdavBackups {
     }
     state.seen.removeWhere((name, _) => !names.contains(name));
     state.deferred.removeWhere((name, _) => !names.contains(name));
+    if (firstSync) newlyDeferred = state.deferred.length;
     state.save();
     return damaged && newest == null ? PullResult.damaged : PullResult.ok;
   }
