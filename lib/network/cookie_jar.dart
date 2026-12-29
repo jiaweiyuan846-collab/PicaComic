@@ -323,9 +323,11 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
       epoch,
       canSave == null ? null : () => canSave!(options),
     );
-    var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
-    if (cookies.isNotEmpty) {
-      options.headers["cookie"] = cookies;
+    if (canSave == null || canSave!(options)) {
+      var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
+      if (cookies.isNotEmpty) {
+        options.headers["cookie"] = cookies;
+      }
     }
     handler.next(options);
   }

@@ -343,11 +343,12 @@ let Network = {
      * @param {string} url - The URL to get the cookies from.
      * @returns {Promise<Cookie[]>} The cookies for the given URL.
      */
-    getCookies(url) {
+    getCookies(url, instanceId = null) {
         return sendMessage({
             method: 'cookie',
             function: 'get',
             url: url,
+            instance_id: instanceId,
         });
     },
 
@@ -376,6 +377,9 @@ function _createScopedNetwork(instanceId) {
         },
         setCookies(url, cookies) {
             return Network.setCookies(url, cookies, instanceId);
+        },
+        getCookies(url) {
+            return Network.getCookies(url, instanceId);
         },
         deleteCookies(url) {
             return Network.deleteCookies(url, instanceId);
@@ -562,7 +566,8 @@ class ComicSource {
         return sendMessage({
             method: 'load_data',
             key: this.key,
-            data_key: dataKey
+            data_key: dataKey,
+            instance_id: this._instanceId
         })
     }
 

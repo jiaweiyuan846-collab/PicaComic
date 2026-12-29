@@ -142,6 +142,10 @@ class JsEngine with _JSEngineApi{
             {
               String key = message["key"];
               String dataKey = message["data_key"];
+              var instanceId = message["instance_id"];
+              if (instanceId != null && !_isCurrentInstance(instanceId, key)) {
+                return null;
+              }
               return ComicSource.sources
                   .firstWhereOrNull((element) => element.key == key)
                   ?.data[dataKey];
@@ -206,6 +210,19 @@ class JsEngine with _JSEngineApi{
         headers["User-Agent"] = webUA;
       }
       final instanceId = req["instance_id"];
+      final httpMethod = (req['http_method'] as String? ?? 'GET').toUpperCase();
+      final isReadOnly =
+          httpMethod == 'GET' || httpMethod == 'HEAD' || httpMethod == 'OPTIONS';
+      if (instanceId != null &&
+          !_isCurrentInstance(instanceId) &&
+          !isReadOnly) {
+        return {
+          "status": null,
+          "headers": <String, String>{},
+          "body": null,
+          "error": "账号已切换，请重试",
+        };
+      }
       response = await _dio!.request(req["url"], data: req["data"], options: Options(
         method: req['http_method'],
         responseType: req["bytes"] == true ? ResponseType.bytes : ResponseType.plain,
@@ -317,6 +334,9 @@ mixin class _JSEngineApi{
             }).toList());
         return null;
       case "get":
+        if (instanceId != null && !JsEngine._isCurrentInstance(instanceId)) {
+          return <Map<String, dynamic>>[];
+        }
         var cookies = _cookieJar!.loadForRequest(Uri.parse(data["url"]));
         return cookies.map((e) => {
           "name": e.name,

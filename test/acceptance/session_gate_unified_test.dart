@@ -2071,5 +2071,172 @@ class SIso extends ComicSource {
         await tester.runAsync(() async => await server?.close(force: true));
       }
     });
+
+    test('Pre3 Suggestion 2: Stale JS instance never sends new account cookies; mutating requests fail with account switched while reads proceed anonymously',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final origin = 'http://127.0.0.1:${server.port}';
+
+      final epStep1Started = Completer<void>();
+      final epStep1Release = Completer<void>();
+      final favPostStep1Started = Completer<void>();
+      final favPostStep1Release = Completer<void>();
+      final favGetStep1Started = Completer<void>();
+      final favGetStep1Release = Completer<void>();
+
+      final epStep2Cookies = <String?>[];
+      final favGetStep2Cookies = <String?>[];
+      var favPostStep2Hits = 0;
+      var newFavPostHits = 0;
+      String? newFavPostCookie;
+
+      server.listen((req) async {
+        await req.drain<void>();
+        switch (req.uri.path) {
+          case '/ep_step1':
+            if (!epStep1Started.isCompleted) epStep1Started.complete();
+            await epStep1Release.future;
+            req.response.write(jsonEncode({'ok': true}));
+          case '/ep_step2':
+            epStep2Cookies.add(req.headers.value(HttpHeaders.cookieHeader));
+            req.response.write(jsonEncode({'images': ['$origin/page1.png']}));
+          case '/fav_post_step1':
+            if (!favPostStep1Started.isCompleted) favPostStep1Started.complete();
+            await favPostStep1Release.future;
+            req.response.write(jsonEncode({'csrf': 'tok1'}));
+          case '/fav_post_step2':
+            favPostStep2Hits++;
+            req.response.write(jsonEncode({'ok': true}));
+          case '/fav_get_step1':
+            if (!favGetStep1Started.isCompleted) favGetStep1Started.complete();
+            await favGetStep1Release.future;
+            req.response.write(jsonEncode({'csrf': 'tok2'}));
+          case '/fav_get_step2':
+            favGetStep2Cookies.add(req.headers.value(HttpHeaders.cookieHeader));
+            req.response.write(jsonEncode({'ok': true}));
+          case '/fav_new':
+            newFavPostHits++;
+            newFavPostCookie = req.headers.value(HttpHeaders.cookieHeader);
+            req.response.write(jsonEncode({'ok': true}));
+          default:
+            req.response.statusCode = 404;
+        }
+        await req.response.close();
+      });
+
+      final script = '''
+class StaleReqSrc extends ComicSource {
+  name = "stale_req";
+  key = "stale_req";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  url = "https://example.invalid/stale_req.js";
+  account = {
+    login: async (u, p) => "ok",
+    logout: () => {},
+  };
+  comic = {
+    loadEp: async (comicId, epId) => {
+      if (epId === "two_step") {
+        await Network.get("$origin/ep_step1");
+        let leaked = await Network.getCookies("$origin");
+        if (leaked && leaked.some(c => c.value === "acctA_secret")) {
+          throw "leaked cookie via getCookies";
+        }
+        if (this.loadData("secret") === "tok_A") {
+          throw "leaked data via loadData";
+        }
+      }
+      let res = await Network.get("$origin/ep_step2");
+      return { images: JSON.parse(res.body).images };
+    },
+  };
+  favorites = {
+    multiFolder: false,
+    addOrDelFavorite: async (comicId, folderId, isAdding) => {
+      if (comicId === "two_step_post") {
+        await Network.get("$origin/fav_post_step1");
+        await Network.post("$origin/fav_post_step2", {}, "del=1");
+        return "ok";
+      }
+      if (comicId === "two_step_get") {
+        await Network.get("$origin/fav_get_step1");
+        await Network.get("$origin/fav_get_step2");
+        return "ok";
+      }
+      let res = await Network.post("$origin/fav_new", {}, "ok=1");
+      if (res.status !== 200) throw "failed";
+      return "ok";
+    },
+    loadComics: async (page, folder) => ({ comics: [], maxPage: 1 }),
+  };
+}
+''';
+
+      // Export backup A with account A cookie and secret token.
+      File('${App.dataPath}/comic_source/stale_req.js').writeAsStringSync(script);
+      File('${App.dataPath}/comic_source/stale_req.data')
+          .writeAsStringSync(jsonEncode({'account': ['acctA', 'passA'], 'secret': 'tok_A'}));
+      jar.saveFromResponse(Uri.parse(origin), [Cookie('sid', 'acctA_secret')..path = '/']);
+      appdata.settings[46] = '20';
+      await appdata.writeData(false);
+      final backupA = '${root.path}/pre3_s2_a.picadata';
+      await exportDataToFile(false, backupA);
+
+      // Start locally on account B.
+      File('${App.dataPath}/comic_source/stale_req.data')
+          .writeAsStringSync(jsonEncode({'account': ['acctB', 'passB'], 'secret': 'tok_B'}));
+      jar.deleteAll();
+      jar.saveFromResponse(Uri.parse(origin), [Cookie('sid', 'acctB_old')..path = '/']);
+      await ComicSource.reload();
+
+      final oldSrc = ComicSource.find('stale_req')!;
+      final epFuture = oldSrc.loadComicPages!('1', 'two_step');
+      final favPostFuture = oldSrc.favoriteData!.addOrDelFavorite!('two_step_post', '', false);
+      final favGetFuture = oldSrc.favoriteData!.addOrDelFavorite!('two_step_get', '', false);
+      await Future.wait([
+        epStep1Started.future,
+        favPostStep1Started.future,
+        favGetStep1Started.future,
+      ]);
+
+      // Restore account A while all three old-instance calls are mid-flight.
+      await importBackup(backupA, manual: true);
+
+      // Release step 1 of all three old calls.
+      epStep1Release.complete();
+      favPostStep1Release.complete();
+      favGetStep1Release.complete();
+
+      final epRes = await epFuture.timeout(const Duration(seconds: 5));
+      final favPostRes = await favPostFuture.timeout(const Duration(seconds: 5));
+      final favGetRes = await favGetFuture.timeout(const Duration(seconds: 5));
+
+      // 1. Read (loadEp) completes cleanly without sending acctA_secret cookie or reading tok_A!
+      expect(epRes.error, isFalse, reason: epRes.errorMessage);
+      expect(epRes.data, ['$origin/page1.png']);
+      expect(epStep2Cookies, hasLength(1));
+      expect(epStep2Cookies.single ?? '', isNot(contains('acctA_secret')));
+
+      // 2. POST mutation is blocked before hitting server and returns account switched!
+      expect(favPostRes.error, isTrue);
+      expect(favPostRes.errorMessage, contains('账号已切换，请重试'));
+      expect(favPostStep2Hits, 0);
+
+      // 3. GET-based favorite mutation never carries acctA_secret and still reports account switched!
+      expect(favGetRes.error, isTrue);
+      expect(favGetRes.errorMessage, contains('账号已切换，请重试'));
+      for (final c in favGetStep2Cookies) {
+        expect(c ?? '', isNot(contains('acctA_secret')));
+      }
+
+      // 3. New instance after restore still sends acctA_secret normally!
+      final newSrc = ComicSource.find('stale_req')!;
+      final freshFav = await newSrc.favoriteData!.addOrDelFavorite!('fresh', '', true);
+      expect(freshFav.error, isFalse, reason: freshFav.errorMessage);
+      expect(newFavPostHits, 1);
+      expect(newFavPostCookie, contains('sid=acctA_secret'));
+    });
   });
 }

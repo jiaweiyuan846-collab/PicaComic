@@ -445,6 +445,7 @@ class ComicSourceParser {
     String sourceKey,
     Future<Res<T>> Function() func, {
     bool requireLogin = false,
+    bool mutating = false,
   }) async {
     final source = ComicSource.find(sourceKey);
     if (source == null) {
@@ -487,7 +488,14 @@ class ComicSourceParser {
       if (!unchanged()) {
         return switchedOrUnavailable();
       }
-      return func();
+      final retried = await func();
+      if (mutating && !retried.error && !unchanged()) {
+        return switchedOrUnavailable();
+      }
+      return retried;
+    }
+    if (mutating && !res.error && !unchanged()) {
+      return switchedOrUnavailable();
     }
     return res;
   }
@@ -498,8 +506,10 @@ class ComicSourceParser {
     final bool multiFolder = _getValue("favorites.multiFolder");
     final sourceKey = _key!;
 
-    Future<Res<T>> retryZone<T>(Future<Res<T>> Function() func) =>
-        _runWithRelogin(sourceKey, func, requireLogin: true);
+    Future<Res<T>> retryZone<T>(Future<Res<T>> Function() func,
+            {bool mutating = false}) =>
+        _runWithRelogin(sourceKey, func,
+            requireLogin: true, mutating: mutating);
 
     Future<Res<bool>> addOrDelFavFunc(comicId, folderId, isAdding) async {
       func() async {
@@ -515,7 +525,7 @@ class ComicSourceParser {
         }
       }
 
-      return retryZone(func);
+      return retryZone(func, mutating: true);
     }
 
     Future<Res<List<BaseComic>>> loadComic(int page, [String? folder]) async {
@@ -564,10 +574,23 @@ class ComicSourceParser {
         return retryZone(func);
       };
       addFolder = (name) async {
+        final source = ComicSource.find(sourceKey);
+        final account = source?.data['account'];
+        final epoch = SessionGate.epoch;
         try {
           await JsEngine().runCode("""
             ComicSource.sources.$_key.favorites.addFolder(${jsonEncode(name)})
           """);
+          if (source != null &&
+              !SessionGate.sameSession(
+                currentSource: ComicSource.find(sourceKey),
+                initialSource: source,
+                currentAccount: source.data['account'],
+                initialAccount: account,
+                epoch: epoch,
+              )) {
+            return const Res.error("账号已切换，请重试");
+          }
           return const Res(true);
         } catch (e, s) {
           log("$e\n$s", "Network", LogLevel.error);
@@ -575,10 +598,23 @@ class ComicSourceParser {
         }
       };
       deleteFolder = (key) async {
+        final source = ComicSource.find(sourceKey);
+        final account = source?.data['account'];
+        final epoch = SessionGate.epoch;
         try {
           await JsEngine().runCode("""
             ComicSource.sources.$_key.favorites.deleteFolder(${jsonEncode(key)})
           """);
+          if (source != null &&
+              !SessionGate.sameSession(
+                currentSource: ComicSource.find(sourceKey),
+                initialSource: source,
+                currentAccount: source.data['account'],
+                initialAccount: account,
+                epoch: epoch,
+              )) {
+            return const Res.error("账号已切换，请重试");
+          }
           return const Res(true);
         } catch (e, s) {
           log("$e\n$s", "Network", LogLevel.error);
@@ -635,7 +671,7 @@ class ComicSourceParser {
           return Res.error(e.toString());
         }
       }
-      return _runWithRelogin(sourceKey, func);
+      return _runWithRelogin(sourceKey, func, mutating: true);
     };
   }
 
