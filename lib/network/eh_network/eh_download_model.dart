@@ -127,6 +127,7 @@ class EhDownloadingItem extends DownloadingItem{
     "_downloadLink": _downloadLink,
     "_currentBytes": _currentBytes,
     "_totalBytes": _totalBytes,
+    if (_newArchiveParts.isNotEmpty) 'archiveParts': _newArchiveParts.toList(),
     ...super.toBaseMap()
   };
 
@@ -165,22 +166,31 @@ class EhDownloadingItem extends DownloadingItem{
   _IsolateDownloader? _downloader;
   final _newArchiveParts = <String>{};
 
-  // Only the archive writer creates these reserved names. Remember which
-  // were absent before it started, including across a pause and resume.
-  void Function() _trackArchiveParts(String root) {
-    for (final suffix in ['', '.part', '.download', '.download.tmp']) {
-      final file = '$root/temp.zip$suffix';
-      if (FileSystemEntity.typeSync(file, followLinks: false) ==
+  static const _parts = {
+    'temp.zip', 'temp.zip.part', 'temp.zip.download', 'temp.zip.download.tmp'
+  };
+
+  @override
+  bool isArchivePart(String name) =>
+      downloadType != 0 && _parts.contains(name) && _newArchiveParts.contains(name);
+
+  // Reserve only absent writer files, before the worker can start. A restart
+  // may interrupt a write, so the final size is known only when it closes.
+  Future<void> _reserveArchiveParts() async {
+    for (final name in _parts) {
+      if (FileSystemEntity.typeSync('$path/$name', followLinks: false) ==
           FileSystemEntityType.notFound) {
-        _newArchiveParts.add(file);
+        _newArchiveParts.add(name);
       }
     }
-    return () {
-      for (final name in _newArchiveParts) {
-        final file = File(name);
-        if (file.existsSync()) trackCreatedFile(file);
-      }
-    };
+    await downloadManager.saveDownloadStart(this);
+  }
+
+  void _rememberParts(String root) {
+    for (final name in _newArchiveParts) {
+      final file = File('$root/$name');
+      if (file.existsSync()) trackCreatedFile(file);
+    }
   }
 
   /// Changes with every start, pause and stop, so that an earlier start which
@@ -236,6 +246,9 @@ class EhDownloadingItem extends DownloadingItem{
           }
           _downloadLink = res.data;
         }
+        await _reserveArchiveParts();
+        if (run != _run) return;
+        final root = path;
         _downloader = _IsolateDownloader(
             _downloadLink!,
             path,
@@ -251,7 +264,8 @@ class EhDownloadingItem extends DownloadingItem{
               }
             },
             onError!,
-            _trackArchiveParts(path),
+            () => _rememberParts(root),
+            trackArchivePages,
         );
         _downloader!.start();
       }
@@ -323,6 +337,12 @@ class EhDownloadingItem extends DownloadingItem{
     }
   }
 
+  @override
+  void cleanCanceledFiles() {
+    if (_downloader == null && directory != null) _rememberParts(path);
+    super.cleanCanceledFiles();
+  }
+
   EhDownloadingItem.fromMap(
       Map<String, dynamic> map,
       DownloadProgressCallback whenFinish,
@@ -334,7 +354,11 @@ class EhDownloadingItem extends DownloadingItem{
         _currentBytes = map["_currentBytes"],
         _totalBytes = map["_totalBytes"],
         _downloadLink = map["_downloadLink"],
-        super.fromMap(map, whenFinish, whenError, updateInfo);
+        super.fromMap(map, whenFinish, whenError, updateInfo) {
+    if (map['archiveParts'] case List parts) {
+      _newArchiveParts.addAll(_parts.where(parts.contains));
+    }
+  }
 
   @override
   FutureOr<DownloadedItem> toDownloadedItem() async {
@@ -345,22 +369,44 @@ class EhDownloadingItem extends DownloadingItem{
 /// Turn temp.zip into numbered pages. It is only deleted when it is damaged,
 /// so that it gets downloaded again, or when all pages are there. The gallery
 /// has [pageCount] of them, if that is known.
-Future<void> _unpackArchive(String savePath, int? pageCount) async {
-  final pages = await Isolate.run(() => _extractPages(savePath, pageCount));
-  for (final path in pages) {
-    if (await isUsableImage(await File(path).readAsBytes())) continue;
-    await File("$savePath/temp.zip").delete();
-    throw FormatException('Damaged page in the archive: ${File(path).name}');
+typedef _TrackPages = Future<void> Function(Map<String, List<int>> pages);
+
+Future<void> _unpackArchive(
+    String savePath, int? pageCount, _TrackPages track) async {
+  final work = Directory('$savePath/.archive')..createSync();
+  final extracted = work.createTempSync();
+  try {
+    final pages = await Isolate.run(
+        () => _extractPages(savePath, pageCount, extracted));
+    final names = <String>[];
+    final created = <String, List<int>>{};
+    for (final (i, path) in pages.indexed) {
+      final page = File(path);
+      final bytes = await page.readAsBytes();
+      if (!await isUsableImage(bytes)) {
+        await File("$savePath/temp.zip").delete();
+        throw FormatException('Damaged page in the archive: ${page.name}');
+      }
+      final ext = detectFileType(bytes).ext;
+      final name = ext == '.' ? '$i.${page.name.split('.').last}' : '$i$ext';
+      names.add(name);
+      if (FileSystemEntity.typeSync('$savePath/$name', followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        final stat = page.statSync();
+        created[name] = [stat.size, stat.modified.microsecondsSinceEpoch];
+      }
+    }
+    await track(created);
+    await Isolate.run(() => _savePages(savePath, pages, names));
+  } finally {
+    if (extracted.existsSync()) await extracted.delete(recursive: true);
+    if (work.existsSync() && work.listSync().isEmpty) work.deleteSync();
   }
-  await Isolate.run(() => _savePages(savePath, pages));
 }
 
 /// The images in the archive in their order.
-List<String> _extractPages(String savePath, int? pageCount) {
+List<String> _extractPages(String savePath, int? pageCount, Directory extracted) {
   final zip = File("$savePath/temp.zip");
-  // Not directly, a page may have the same name as an original file.
-  final extracted = Directory("$savePath/.archive");
-  if (extracted.existsSync()) extracted.deleteSync(recursive: true);
   try {
     extractZip(zip.path, extracted.path);
   } on FormatException {
@@ -393,13 +439,11 @@ List<String> _extractPages(String savePath, int? pageCount) {
   return pages..sort();
 }
 
-void _savePages(String savePath, List<String> pages) {
-  final old = Directory(savePath).listSync().whereType<File>().toList();
+void _savePages(String savePath, List<String> pages, List<String> names) {
+  final old = Directory(savePath).listSync(followLinks: false).whereType<File>().toList();
   for (int i = 0; i < pages.length; i++) {
     final page = File(pages[i]);
-    var ext = detectFileType(page.readAsBytesSync()).ext;
-    if (ext == ".") ext = ".${page.name.split(".").last}";
-    final name = "$i$ext";
+    final name = names[i];
     page.renameSync("$savePath/$name");
     // The same page of an earlier attempt can have another type.
     for (final file in old) {
@@ -409,7 +453,6 @@ void _savePages(String savePath, List<String> pages) {
       }
     }
   }
-  Directory("$savePath/.archive").deleteSync(recursive: true);
   File("$savePath/temp.zip").deleteSync();
 }
 
@@ -432,7 +475,9 @@ class _IsolateDownloader{
   final void Function() onClosed;
 
   _IsolateDownloader(this.url, this.savePath, this.pageCount, this.updateInfo,
-      this.onError, this.onClosed);
+      this.onError, this.onClosed, this.track);
+
+  final _TrackPages track;
 
   Isolate? isolate;
 
@@ -446,7 +491,7 @@ class _IsolateDownloader{
 
   Future<bool> _unpack() async {
     try {
-      await _unpackArchive(savePath, pageCount);
+      await _unpackArchive(savePath, pageCount, track);
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Download", "$e\n$s");

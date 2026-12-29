@@ -262,6 +262,45 @@ void main() {
     expect(Directory('${manager.path}/Series/2').existsSync(), isFalse);
   });
 
+  for (final first in [true, false]) {
+    test('R03 paused files stay owned after restart (first=$first)', () async {
+      final task = addComic();
+      final old = File('${task.path}/0.png');
+      await task.onStart();
+      final created = write('Finishing/1.png');
+      final changed = write('Finishing/2.png');
+      task.trackCreatedFile(created);
+      task.trackCreatedFile(changed);
+      changed.writeAsBytesSync([...png, 33]);
+      if (!first) {
+        final other = addChapter(1);
+        manager.downloading.removeLast();
+        manager.downloading.addFirst(other);
+      }
+      manager.pause();
+      await settle();
+      manager.dispose();
+      await manager.init();
+      expect(manager.isQueued(task.id), isTrue);
+      manager.cancel(task.id);
+      await settle();
+      expect(old.readAsBytesSync(), png);
+      expect(changed.readAsBytesSync(), [...png, 33]);
+      expect(created.existsSync(), isFalse);
+    });
+  }
+
+  test('R03 directory and ownership are durable before the first page', () async {
+    final task = addComic();
+    await settle();
+    task.directory = null;
+    await task.onStart();
+    final queue = File('${manager.path}/newDownload.json');
+    final saved = jsonDecode(queue.readAsStringSync())['downloading'].single;
+    expect(saved['directory'], task.directory);
+    expect(saved['created'], isEmpty);
+  });
+
   test('full export never takes over an existing part file', () async {
     final out = '${root.path}/keep.picadata';
     final other = File('$out.part')..writeAsStringSync('keep');

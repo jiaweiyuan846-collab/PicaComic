@@ -109,6 +109,13 @@ abstract final class FolderWork {
   }
 }
 
+typedef _Page = ({String path, int size, int modified});
+
+_Page _snapshot(File file) {
+  final stat = file.statSync();
+  return (path: file.path, size: stat.size, modified: stat.modified.microsecondsSinceEpoch);
+}
+
 abstract class DownloadingItem with _TransferSpeedMixin {
   ///完成时调用
   final DownloadProgressCallback? onFinish;
@@ -139,12 +146,23 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   String? directory;
 
   bool restored = false;
-  final _created = <String, FileStat>{};
+  // Relative names only. On cancellation we enumerate real files and match
+  // their stamps, never interpret names supplied by a queue as paths.
+  final _created = <String, List<int>>{};
 
-  // Only files created by this running task are candidates for cancellation.
-  // A restored directory or a requested chapter alone proves no ownership.
   void trackCreatedFile(File file) {
-    _created[file.path] = file.statSync();
+    final root = path.replaceAll('\\', '/');
+    final filename = file.path.replaceAll('\\', '/');
+    if (!filename.startsWith('$root/')) return;
+    final entry = _snapshot(file);
+    final name = filename.substring(root.length + 1);
+    _created[name] = [entry.size, entry.modified];
+  }
+
+  // Archive pages will keep their timestamps when renamed into the book.
+  Future<void> trackArchivePages(Map<String, List<int>> pages) async {
+    _created.addAll(pages);
+    await downloadManager.saveDownloadStart(this);
   }
 
   /// Timestamp (ms since epoch) recorded when this task started finishing.
@@ -252,28 +270,30 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     if (downloadManager.folderInUse(this)) {
       throw StateError('Download directory in use');
     }
+    await downloadManager.saveDownloadStart(this);
   }
 
   final _downloading = <(int, int), _ImageDownloadWrapper>{};
-  Set<int> _existingPages = const {};
+  Map<int, _Page> _existingPages = const {};
 
   /// The complete pages of each chapter. The saved progress can be ahead of
   /// the files, so only trust the files.
   ///
   /// Pages that are cut off stay there until they are downloaded again. What
   /// an interrupted write of this app left is removed.
-  Future<Map<int, Set<int>>> _pagesOnDisk() async {
+  Future<Map<int, Map<int, _Page>>> _pagesOnDisk() async {
     final root = path;
     final chapters = haveEps;
     final episodes = links!.keys.toList();
-    final pages = {for (final ep in episodes) ep: <int>{}};
+    final pages = {for (final ep in episodes) ep: <int, _Page>{}};
     final files = await Isolate.run(() {
-      final files = <(int, int, File)>[];
+      final files = <(int, int, _Page)>[];
       final temporary = RegExp(r'^\.\d+-\d+\.part$');
       for (final ep in episodes) {
         final dir = Directory(chapters ? '$root/$ep' : root);
         if (!dir.existsSync()) continue;
-        for (final file in dir.listSync(followLinks: false).whereType<File>()) {
+        final entries = dir.listSync(followLinks: false).whereType<File>();
+        for (final file in entries) {
           if (!temporary.hasMatch(file.name)) continue;
           try {
             file.deleteSync();
@@ -281,14 +301,16 @@ abstract class DownloadingItem with _TransferSpeedMixin {
             // A canceled task is still writing it, and removes it itself.
           }
         }
-        for (final MapEntry(key: page, value: file) in pageFiles(dir).entries) {
-          files.add((ep, page, file));
+        for (final MapEntry(key: page, value: file) in selectPages(entries).entries) {
+          files.add((ep, page, _snapshot(file)));
         }
       }
       return files;
     });
     for (final (ep, page, file) in files) {
-      if (await isUsableImage(await file.readAsBytes())) pages[ep]!.add(page);
+      if (await isUsableImage(await File(file.path).readAsBytes())) {
+        pages[ep]![page] = file;
+      }
     }
     return pages;
   }
@@ -325,7 +347,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     var urls = links![ep]!;
     int downloading = 0;
     for (int i = index; i < urls.length; i++) {
-      if (_existingPages.contains(i)) continue;
+      if (_existingPages.containsKey(i)) continue;
       var task = _downloading[(ep, i)];
       if (task == null || task.error != null) {
         _addDownloading(urls[i], ep, i);
@@ -371,7 +393,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         var urls = links![ep]!;
         _existingPages = existing[ep]!;
         while (index < urls.length && currentKey == _runtimeKey) {
-          if (_existingPages.contains(index)) {
+          if (_existingPages.containsKey(index)) {
             index++;
             _downloadedNum++;
             continue;
@@ -392,6 +414,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           if (!task.isFinished) {
             throw Exception("Task not finished");
           }
+          _existingPages[index] = task.saved!;
           _downloading.remove((ep, index));
           index++;
           _downloadedNum++;
@@ -405,14 +428,23 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
       // finish downloading
       if (currentKey != _runtimeKey) return;
-      final saved = await FolderWork.add(path, _pagesOnDisk());
+      // Both resumed and newly written pages have already been decoded.
+      // Check their file stamps without listing or decoding the book again.
+      final pages = existing.values.expand((ep) => ep.values).toList();
+      await FolderWork.add(path, Isolate.run(() {
+        for (final page in pages) {
+          if (_snapshot(File(page.path)) != page) {
+            throw const FileSystemException('Downloaded page changed');
+          }
+        }
+      }));
       if (currentKey != _runtimeKey ||
           !identical(DownloadManager().downloading.firstOrNull, this)) {
         return;
       }
       for (final entry in links!.entries) {
         for (int i = 0; i < entry.value.length; i++) {
-          if (!saved[entry.key]!.contains(i)) {
+          if (!existing[entry.key]!.containsKey(i)) {
             throw Exception('Missing page ${entry.key}/$i');
           }
         }
@@ -461,6 +493,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     cleanCanceledFiles();
   }
 
+  bool isArchivePart(String name) => false;
+
   void cleanCanceledFiles() {
     if (directory == null) return;
     final folder = path;
@@ -481,13 +515,20 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         downloadManager.folderInUse(this, cleaning: true)) {
       return;
     }
-    final folders = <String>{
-      if (!recorded) root,
-      for (final ep in links?.keys ?? const <int>[])
-        if (ep > 0 && !(comic?.downloadedEps.contains(ep - 1) ?? false))
-          "$root/$ep"
-    };
-    for (final folder in folders.toList().reversed) {
+    if (FileSystemEntity.typeSync(root, followLinks: false) !=
+        FileSystemEntityType.directory) return;
+    final chapters = <int>{...?links?.keys};
+    for (final name in _created.keys) {
+      final slash = name.indexOf('/');
+      if (slash > 0) chapters.add(int.tryParse(name.substring(0, slash)) ?? 0);
+    }
+    for (final ep in [
+      for (final ep in chapters)
+        if (ep > 0 && !(comic?.downloadedEps.contains(ep - 1) ?? false)) ep,
+      if (!recorded) 0,
+    ]) {
+      final prefix = ep == 0 ? '' : '$ep/';
+      final folder = ep == 0 ? root : '$root/$ep';
       try {
         final dir = Directory(folder);
         if (FileSystemEntity.typeSync(folder, followLinks: false) !=
@@ -495,10 +536,15 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           continue;
         }
         for (final file in dir.listSync(followLinks: false).whereType<File>()) {
-          final saved = _created['$folder/${file.name}'];
+          final name = file.name;
+          if (pageNumber(name) == null &&
+              !(prefix.isEmpty && (name == 'cover.jpg' || isArchivePart(name)))) {
+            continue;
+          }
+          final saved = _created['$prefix$name'];
           if (saved == null) continue;
-          final now = file.statSync();
-          if (saved.size == now.size && saved.modified == now.modified) {
+          final now = _snapshot(file);
+          if (saved[0] == now.size && saved[1] == now.modified) {
             file.deleteSync();
           }
         }
@@ -527,6 +573,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       "index": index,
       "links": convertedData,
       "directory": directory,
+      "created": _created,
       if (finishingAt != null) "finishingAt": finishingAt,
     };
   }
@@ -551,6 +598,13 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     directory = map["directory"];
     if (directory != null && !isLibraryFolderName(directory!)) {
       throw const FormatException("Invalid download folder");
+    }
+    if (map['created'] case Map<String, dynamic> created) {
+      for (final entry in created.entries) {
+        if (entry.value case [int size, int modified]) {
+          _created[entry.key] = [size, modified];
+        }
+      }
     }
     final finishing = map["finishingAt"];
     finishingAt = finishing is int ? finishing : null;
@@ -619,6 +673,7 @@ class _ImageDownloadWrapper {
   Object? error;
 
   bool isFinished = false;
+  _Page? saved;
 
   bool _canceled = false;
 
@@ -686,6 +741,7 @@ class _ImageDownloadWrapper {
       if (_canceled) return false;
       final existed = file.existsSync();
       temp.renameSync(file.path);
+      saved = _snapshot(file);
       if (!existed) created(file);
       await _removeOther(file);
     } finally {

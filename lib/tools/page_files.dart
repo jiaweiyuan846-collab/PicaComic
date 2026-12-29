@@ -26,9 +26,12 @@ bool isImageName(String fileName) => _imageName.hasMatch(fileName);
 ///
 /// A page that was downloaded again can have another type. Until the old file
 /// is removed there are two, then the newer one is used.
-Map<int, File> pageFiles(Directory directory) {
+Map<int, File> pageFiles(Directory directory) =>
+    selectPages(directory.listSync(followLinks: false).whereType<File>());
+
+Map<int, File> selectPages(Iterable<File> files) {
   final pages = <int, File>{};
-  for (final file in directory.listSync(followLinks: false).whereType<File>()) {
+  for (final file in files) {
     final number = pageNumber(file.name);
     if (number == null) continue;
     final other = pages[number];

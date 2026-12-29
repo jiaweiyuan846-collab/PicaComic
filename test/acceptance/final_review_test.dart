@@ -572,6 +572,18 @@ void main() {
       return (error, folder.existsSync());
     }
 
+    test('R03 paused EH archive can be cancelled after reopening the queue', () async {
+      final folder = await startArchive();
+      manager.pause();
+      await manager.idle;
+      manager.dispose();
+      await manager.init();
+      expect(manager.isQueued(item.id), isTrue);
+      manager.cancel(item.id);
+      await manager.idle;
+      expect(folder.existsSync(), isFalse);
+    });
+
     test('R03 cancelling an EH archive removes only its own files', () async {
       final folder = await startArchive();
       final other = File('${folder.path}/note.txt')..writeAsStringSync('keep');

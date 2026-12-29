@@ -1037,6 +1037,14 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool _writeQueued = false;
   bool _writeFailed = false;
 
+  /// Persist the resolved folder and ownership list before writing into it.
+  Future<void> saveDownloadStart(DownloadingItem item) async {
+    if (!downloading.any((e) => identical(item, e))) return;
+    if (!await _writeInfo()) {
+      throw const FileSystemException('Could not save the download queue');
+    }
+  }
+
   ///储存当前的下载队列信息, 每完成一张图片的下载调用一次
   ///
   /// 编码整个队列(包含所有图片链接)的开销很大, 因此进度更新最多每秒写入一次.
@@ -1239,6 +1247,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     isDownloading = false;
     // Empty while the last one is added to the library.
     downloading.firstOrNull?.pause();
+    if (downloading.isNotEmpty) unawaited(_writeInfo());
   }
 
   ///出现错误时调用此函数
@@ -1267,6 +1276,9 @@ class DownloadManager with _DownloadDb implements Listenable {
       downloading.first.stop();
       downloading.removeFirst();
     } else {
+      for (final item in downloading.where((e) => e.id == id)) {
+        item.cleanCanceledFiles();
+      }
       downloading.removeWhere((element) => element.id == id);
     }
 
@@ -1459,6 +1471,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       downloading.removeWhere((e) {
         if (identical(e, first) || !targets.contains(e.id)) return false;
         e.pause();
+        e.cleanCanceledFiles();
         return true;
       });
       if (downloading.length != before) {
