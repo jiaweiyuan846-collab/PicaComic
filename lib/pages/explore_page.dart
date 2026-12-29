@@ -47,10 +47,16 @@ class _ExplorePageState extends State<ExplorePage>
     super.initState();
   }
 
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
   void refresh() {
-    int page = controller.index;
-    String currentPageId = pages[page];
-    StateController.find<SimpleController>(tag: currentPageId).refresh();
+    if (pages.isEmpty) return;
+    final currentPageId = pages[controller.index];
+    StateController.findOrNull<SimpleController>(tag: currentPageId)?.refresh();
   }
 
   Widget buildFAB() => Material(
