@@ -466,12 +466,20 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
           appdata.appSettings.setComicSourceEnabled(key, v);
           await appdata.updateSettings();
           if(!v) {
+            var source = ComicSource.builtIn.firstWhere((e) => e.key == key);
             ComicSource.sources.removeWhere((e) => e.key == key);
+            source.cancelLogin();
+            source.data = {};
+            await syncBuiltInSourceSession(key);
             _validatePages();
           } else {
             var source = ComicSource.builtIn.firstWhere((e) => e.key == key);
-            ComicSource.sources.add(source);
-            source.loadData();
+            if (!ComicSource.sources.any((e) => e.key == key)) {
+              ComicSource.sources.add(source);
+            }
+            await source.loadData();
+            source.initData?.call(source);
+            await syncBuiltInSourceSession(key);
             _addAllPagesWithComicSource(source);
           }
           isLoading = false;

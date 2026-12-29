@@ -1498,6 +1498,24 @@ Future<Map<String, dynamic>> importBackup(String file,
   }
 }
 
+/// Sync the in-memory network session of a single built-in source after its
+/// enabled toggle or on-disk data changes.
+Future<void> syncBuiltInSourceSession(String key,
+    {String? previousHtBaseUrl}) async {
+  switch (key) {
+    case 'picacg':
+      PicacgNetwork.syncSession();
+    case 'ehentai':
+      EhNetwork.syncSession();
+    case 'jm':
+      JmNetwork.suspendSessions()(false);
+    case 'htmanga':
+      HtmangaNetwork.syncSession(previousBaseUrl: previousHtBaseUrl);
+    case 'nhentai':
+      await NhentaiNetwork.syncSession();
+  }
+}
+
 /// Reload comic sources and rebuild/clear all built-in network sessions so
 /// memory matches the restored (or rolled-back) files on disk.
 Future<void> _syncRestoredSessions({String? previousHtBaseUrl}) async {
@@ -1506,25 +1524,12 @@ Future<void> _syncRestoredSessions({String? previousHtBaseUrl}) async {
   } catch (e, s) {
     Log.error("importData", "$e\n$s");
   }
-  try {
-    PicacgNetwork.syncSession();
-  } catch (e, s) {
-    Log.error("importData", "$e\n$s");
-  }
-  try {
-    EhNetwork.syncSession();
-  } catch (e, s) {
-    Log.error("importData", "$e\n$s");
-  }
-  try {
-    HtmangaNetwork.syncSession(previousBaseUrl: previousHtBaseUrl);
-  } catch (e, s) {
-    Log.error("importData", "$e\n$s");
-  }
-  try {
-    await NhentaiNetwork.syncSession();
-  } catch (e, s) {
-    Log.error("importData", "$e\n$s");
+  for (final key in const ['picacg', 'ehentai', 'htmanga', 'nhentai']) {
+    try {
+      await syncBuiltInSourceSession(key, previousHtBaseUrl: previousHtBaseUrl);
+    } catch (e, s) {
+      Log.error("importData", "$e\n$s");
+    }
   }
 }
 

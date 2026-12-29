@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
@@ -14,6 +15,7 @@ import 'package:pica_comic/comic_source/built_in/jm.dart';
 import 'package:pica_comic/comic_source/built_in/nhentai.dart';
 import 'package:pica_comic/comic_source/built_in/picacg.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -26,6 +28,7 @@ import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
+import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 
 import '../fake_webdav.dart';
@@ -583,5 +586,127 @@ class ImgSource extends ComicSource {
         .toList()
         .timeout(const Duration(seconds: 10));
     expect(postRollback.last.finished, isTrue);
+  });
+
+  testWidgets(
+      '4. Re-enabling all 5 built-in sources after restore while disabled rebuilds sessions',
+      (tester) async {
+    late HttpServer nhServer;
+    late String nhOrigin;
+    final nhHits = <String?>[];
+    final backupPath = '${root.path}/reenable_all5.picadata';
+    final ehUri = Uri.https('e-hentai.org', '/');
+    final htUri = Uri.parse('https://ht.example.invalid');
+    final jmOrigin = Uri.parse('http://127.0.0.1:9997');
+    final localJm = _LocalJm(jmOrigin.origin);
+    JmNetwork.cache = localJm;
+    jmNetwork = localJm;
+
+    await tester.runAsync(() async {
+      nhServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      nhOrigin = 'http://127.0.0.1:${nhServer.port}';
+      nhServer.listen((req) async {
+        await req.drain<void>();
+        nhHits.add(req.headers.value(HttpHeaders.cookieHeader));
+        req.response
+          ..headers.contentType = ContentType.html
+          ..write('<html><body></body></html>');
+        await req.response.close();
+      });
+
+      // Build a backup where all 5 built-in sources are disabled in settings[82]
+      // yet carry saved logged-in account A data & cookies on disk.
+      NhentaiNetwork().baseUrl = nhOrigin;
+      picacg.data = {
+        'account': ['pA', 'pass'],
+        'token': 'tok_pA',
+        'user': Profile('1', '', '', 0, 1, 'pA', '', false, '', '').toJson(),
+      };
+      await picacg.saveData();
+      ehentai.data = {
+        'account': 'ok',
+        'name': 'ehA',
+        'favoriteNames': List.generate(10, (i) => 'EhA$i'),
+      };
+      await ehentai.saveData();
+      jar.saveFromResponse(ehUri, [
+        Cookie('ipb_member_id', '111')..domain = '.e-hentai.org',
+        Cookie('ipb_pass_hash', 'hashA')..domain = '.e-hentai.org',
+      ]);
+      jm.data = {'account': ['jmA', 'pass'], 'name': 'jmA', 'id': 1};
+      await jm.saveData();
+      htManga.data = {'account': ['htA', 'pass'], 'name': 'htA'};
+      await htManga.saveData();
+      jar.saveFromResponse(htUri, [Cookie('ht_sid', 'htA')]);
+      nhentai.data = {'account': 'ok'};
+      await nhentai.saveData();
+      jar.saveFromResponse(Uri.parse(nhOrigin), [Cookie('sessionid', 'nhA')]);
+
+      appdata.settings[82] = '000000';
+      await exportDataToFile(false, backupPath);
+
+      // Put stale local state (logged out / old B sessions) before restore.
+      jar.deleteAll();
+      for (final s in [picacg, ehentai, jm, htManga, nhentai]) {
+        s.data = {};
+        await s.saveData();
+      }
+      await localJm.cookieJar.saveFromResponse(jmOrigin, [Cookie('AVS', 'stale_B')]);
+      NhentaiNetwork().logged = false;
+      ComicSource.sources = [];
+
+      // Restore while all 5 built-in sources are disabled.
+      await importBackup(backupPath, manual: true);
+      expect(NhentaiNetwork().logged, isFalse);
+      expect(ComicSource.sources, isEmpty);
+    });
+    addTearDown(() => tester.runAsync(() => nhServer.close(force: true)));
+
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (_, child) => OverlayWidget(child!),
+        home: const Scaffold(
+            body: SingleChildScrollView(child: ComicSourceSettings()))));
+    await tester.pumpAndSettle();
+
+    // Toggle all 5 built-in sources ON through ComicSourceSettings switches.
+    for (final key in ['picacg', 'ehentai', 'jm', 'htmanga', 'nhentai']) {
+      final title = ComicSource.builtIn.firstWhere((e) => e.key == key).name;
+      final tile = find.widgetWithText(ListTile, title);
+      await tester.ensureVisible(tile);
+      final sw = find.descendant(of: tile, matching: find.byType(Switch));
+      final onChanged = tester.widget<Switch>(sw).onChanged!;
+      await tester.runAsync(() async {
+        onChanged(true);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    // Verify every single built-in source rebuilt its session from restored disk data.
+    expect(picacg.isLogin, isTrue);
+    expect(PicacgNetwork().token, 'tok_pA');
+    expect(PicacgNetwork().user?.name, 'pA');
+
+    expect(ehentai.isLogin, isTrue);
+    expect(EhNetwork().id, '111');
+    expect(EhNetwork().folderNames.first, 'EhA0');
+
+    expect(jm.isLogin, isTrue);
+    expect(jm.data['name'], 'jmA');
+    final jmCookies = await tester.runAsync(() => localJm.cookieJar.loadForRequest(jmOrigin));
+    expect(jmCookies, isEmpty);
+
+    expect(htManga.isLogin, isTrue);
+    expect(htManga.data['name'], 'htA');
+    expect(jar.loadForRequest(htUri).map((c) => '${c.name}=${c.value}'),
+        contains('ht_sid=htA'));
+
+    expect(nhentai.isLogin, isTrue);
+    expect(NhentaiNetwork().logged, isTrue);
+    final nhFav = await tester.runAsync(() => NhentaiNetwork().getFavorites(1));
+    expect(nhFav!.error, isFalse, reason: nhFav.errorMessage);
+    expect(nhHits, isNotEmpty);
+    expect(nhHits.first, contains('sessionid=nhA'));
   });
 }
