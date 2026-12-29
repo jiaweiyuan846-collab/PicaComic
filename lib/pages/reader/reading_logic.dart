@@ -57,7 +57,9 @@ class ComicReadingPageLogic extends StateController with WidgetsBindingObserver 
     return !hdClosed &&
         (_route?.isCurrent ?? true) &&
         OverlayWidget.lockScreen.value == null &&
-        (state == null || state == AppLifecycleState.resumed);
+        (state == null ||
+            state == AppLifecycleState.resumed ||
+            (state == AppLifecycleState.inactive && appdata.settings[13] != "1"));
   }
 
   void _checkVisibility() {
