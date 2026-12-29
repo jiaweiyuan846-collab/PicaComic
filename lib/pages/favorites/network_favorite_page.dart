@@ -45,17 +45,23 @@ class _NormalFavoritePage extends ComicsPage<BaseComic> {
         ComicTileMenuOption(
           "取消收藏".tl,
           Icons.playlist_remove_outlined,
-          (id) {
+          (id) async {
             if (id == null) return;
-            var dialog = showLoadingDialog(App.globalContext!);
-            data.addOrDelFavorite!(id, "0", false).then((res) {
-              dialog.close();
-              if (res.error) {
-                showToast(message: res.errorMessage!);
-              } else {
-                refresh();
+            final dialog = showLoadingDialog(App.globalContext!);
+            try {
+              final res = await data.addOrDelFavorite!(id, "0", false);
+              if (res.error || !res.data) {
+                showToast(message: res.errorMessage ?? "取消收藏失败".tl);
+                return;
               }
-            });
+            } catch (_) {
+              showToast(message: "取消收藏失败".tl);
+              return;
+            } finally {
+              dialog.close();
+            }
+            StateController.findOrNull<ComicsPageLogic<BaseComic>>(tag: tag)
+                ?.refresh();
           },
         )
     ];
@@ -267,15 +273,18 @@ class _FolderTile extends StatelessWidget {
                   onPressed: () async {
                     context.pop();
                     showToast(message: "正在删除收藏夹".tl);
-                    var res = await deleteFolder!();
-                    showToast(
-                        message: res.error ? res.errorMessage! : "删除成功".tl);
-                    if (!res.error) {
-                      updateState?.call();
-                    } else {
-                      showToast(
-                          message: res.error ? res.errorMessage! : "删除失败".tl);
+                    try {
+                      final res = await deleteFolder!();
+                      if (res.error || !res.data) {
+                        showToast(message: res.errorMessage ?? "删除失败".tl);
+                        return;
+                      }
+                    } catch (_) {
+                      showToast(message: "删除失败".tl);
+                      return;
                     }
+                    showToast(message: "删除成功".tl);
+                    updateState?.call();
                   },
                   child: Text("确认".tl)),
             ],
