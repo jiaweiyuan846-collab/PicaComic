@@ -975,14 +975,10 @@ class LocalFavoriteTile extends ComicTile {
                             Center(
                               child: FilledButton(
                                   onPressed: () {
-                                    try {
-                                      LocalFavoritesManager().editTags(
-                                          comic.target, folderName, tags);
-                                    } catch (_) {
-                                      showToast(message: "更新失败".tl);
+                                    if (!_saveTags(folderName, comic,
+                                        (_) => List.of(tags))) {
                                       return;
                                     }
-                                    comic.tags = tags;
                                     App.globalBack();
                                     StateController.findOrNull<
                                             FavoritesPageController>()
@@ -999,6 +995,24 @@ class LocalFavoriteTile extends ComicTile {
             ],
           );
         });
+  }
+}
+
+bool _saveTags(String folder, FavoriteItem comic,
+    List<String> Function(List<String>) update) {
+  try {
+    final manager = LocalFavoritesManager();
+    // The same target can occur in multiple sources. Fetch by both keys
+    // so an older tile cannot overwrite a newer title, author or cover.
+    final current = manager.getComic(folder, comic.target, comic.type);
+    current.tags = update(current.tags);
+    manager.updateInfo(folder, current);
+    comic.tags = current.tags;
+    manager.saveData();
+    return true;
+  } catch (_) {
+    showToast(message: "更新失败".tl);
+    return false;
   }
 }
 
@@ -1212,7 +1226,8 @@ Future<void> checkFolder(String name) async {
       if (!available) {
         unavailableNum++;
         if (!comic.tags.contains("Unavailable")) {
-          LocalFavoritesManager().addTagTo(name, comic.target, "Unavailable");
+          _saveTags(name, comic, (tags) =>
+              tags.contains("Unavailable") ? tags : ["Unavailable", ...tags]);
         }
       }
       checked++;

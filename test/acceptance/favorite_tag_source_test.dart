@@ -65,6 +65,15 @@ void main() {
     return item;
   }
 
+  testWidgets('editing tags only changes the selected source', (tester) async {
+    final item = await edit(tester, 'Tags');
+    await tester.tap(find.text('提交'));
+    await tester.pumpAndSettle();
+    expect(item.tags, ['old', 'new']);
+    expect(read('Tags', first).tags, item.tags);
+    expect(read('Tags', second).tags, ['old']);
+  });
+
   testWidgets('dismissing the editor discards its draft', (tester) async {
     final item = await edit(tester, 'Cancel');
     App.globalBack();
@@ -85,5 +94,18 @@ void main() {
     expect(read('Denied', first).tags, item.tags);
     App.globalBack();
     await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a missing comic only marks its source unavailable',
+      (tester) async {
+    await open(tester);
+    final done = checkFolder('CheckTags');
+    await tester.pumpAndSettle();
+    expect(find.text('Unavailable: 1'), findsOneWidget);
+    App.globalBack();
+    await tester.pumpAndSettle();
+    await done;
+    expect(read('CheckTags', first).tags, ['Unavailable', 'old']);
+    expect(read('CheckTags', second).tags, ['old']);
   });
 }
