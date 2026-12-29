@@ -749,8 +749,16 @@ class JmNetwork {
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
       }
-      jm.data['name'] = res.data['username'];
-      jm.data['id'] = res.data['uid'];
+      final data = res.dataOrNull;
+      final name = data is Map ? data['username'] : null;
+      final uid = data is Map ? data['uid'] : null;
+      if (name is! String || name.trim().isEmpty ||
+          (uid is! int && uid is! String) ||
+          (int.tryParse('$uid') ?? 0) <= 0) {
+        return const Res.error("Invalid login response");
+      }
+      jm.data['name'] = name;
+      jm.data['id'] = uid;
       appdata.writeData();
     } finally {
       _performingLogin = false;
