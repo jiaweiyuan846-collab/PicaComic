@@ -13,7 +13,7 @@ import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
-import 'package:pica_comic/tools/io_tools.dart' show directoriesOverlap;
+import 'package:pica_comic/tools/io_tools.dart' show directoriesOverlap, sameContent;
 import 'package:pica_comic/tools/translations.dart';
 
 const String kIosFilesBackupFolderName = 'PicaComic_Backup';
@@ -627,7 +627,7 @@ Future<void> _writeComicMetadata({
     'backupUpdatedAt': DateTime.now().toUtc().toIso8601String(),
   };
   final encoded = const JsonEncoder.withIndent('  ').convert(data);
-  await metadataFile.writeAsString(encoded, flush: true);
+  metadataFile.replaceWithStringSync(encoded);
 }
 
 Future<_FileCopyOutcome> _copyFileStreaming(
@@ -639,51 +639,34 @@ Future<_FileCopyOutcome> _copyFileStreaming(
     return _FileCopyOutcome.cancelled;
   }
 
-  final srcLength = await src.length();
-  if (await dst.exists()) {
-    final dstLength = await dst.length();
-    if (dstLength == srcLength) {
-      return _FileCopyOutcome.skipped;
-    }
+  if (await dst.exists() && await sameContent(src, dst)) {
+    return _FileCopyOutcome.skipped;
   }
 
   await dst.parent.create(recursive: true);
-  final tempFile = File('${dst.path}.pica_part');
-  if (await tempFile.exists()) {
-    await tempFile.delete();
-  }
-
-  final sink = tempFile.openWrite();
+  final tempFile = File('${dst.path}.${Random.secure().nextInt(1 << 32)}.pica_part');
+  await tempFile.create(exclusive: true);
   try {
-    await for (final chunk in src.openRead()) {
-      if (isCancelled()) {
-        await sink.close();
-        if (await tempFile.exists()) {
-          await tempFile.delete();
-        }
-        return _FileCopyOutcome.cancelled;
-      }
-      sink.add(chunk);
-    }
-    await sink.flush();
-    await sink.close();
-  } catch (e) {
+    final output = await tempFile.open(mode: FileMode.writeOnly);
     try {
-      await sink.close();
-    } catch (_) {}
-    if (await tempFile.exists()) {
-      try {
-        await tempFile.delete();
-      } catch (_) {}
+      await for (final chunk in src.openRead()) {
+        if (isCancelled()) return _FileCopyOutcome.cancelled;
+        await output.writeFrom(chunk);
+      }
+      await output.flush();
+    } finally {
+      await output.close();
     }
-    rethrow;
+    if (isCancelled()) return _FileCopyOutcome.cancelled;
+    if (!await sameContent(src, tempFile)) {
+      throw const FileSystemException('Incomplete backup file');
+    }
+    if (isCancelled()) return _FileCopyOutcome.cancelled;
+    await tempFile.rename(dst.path);
+    return _FileCopyOutcome.copied;
+  } finally {
+    if (await tempFile.exists()) await tempFile.delete();
   }
-
-  if (await dst.exists()) {
-    await dst.delete();
-  }
-  await tempFile.rename(dst.path);
-  return _FileCopyOutcome.copied;
 }
 
 String _shortId(String id) {

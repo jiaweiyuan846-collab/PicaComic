@@ -591,6 +591,24 @@ void main() {
       }
     });
 
+    test('iOS backup repairs a changed page of the same size', () async {
+      final backup = await getIosFilesBackupRoot();
+      addTearDown(() async {
+        if (backup.existsSync()) await backup.delete(recursive: true);
+      });
+      seedDownloadedComic(manager.path!, 'fresh', pages: 1);
+      Future<IosBackupProgress> copy() => runIosFilesBackup(
+          comics: manager.getAll(),
+          cancelToken: IosBackupCancelToken(),
+          onProgress: (_) {});
+      expect((await copy()).copiedComics, 1);
+      expect((await copy()).skippedComics, 1);
+      final page = File('${backup.path}/fresh/0.png');
+      page.writeAsBytesSync([...png, 8]);
+      expect((await copy()).copiedComics, 1);
+      expect(page.readAsBytesSync(), [...png, 0]);
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();
