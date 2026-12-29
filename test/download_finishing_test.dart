@@ -235,6 +235,31 @@ void main() {
     expect(manager.total, 2);
   }, skip: zipMissing);
 
+  test('closing immediately after cancellation keeps recorded pages', () async {
+    addChapter(1).onFinish!();
+    await settle();
+    final retry = addChapter(1);
+    manager.cancel(retry.id);
+    manager.dispose();
+    await settle();
+    await manager.init();
+    expect(await chapters(), [0]);
+    expect(manager.getImage('series', 1, 0).readAsBytesSync(), png);
+  });
+
+  test('canceling a retry keeps every already recorded chapter', () async {
+    addChapter(1).onFinish!();
+    await settle();
+    final retry = addChapter(1);
+    write('Series/2/0.png');
+    retry.links![2] = ['page'];
+    manager.cancel(retry.id);
+    await settle();
+    expect(await chapters(), [0]);
+    expect(manager.getImage('series', 1, 0).readAsBytesSync(), png);
+    expect(Directory('${manager.path}/Series/2').existsSync(), isFalse);
+  });
+
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
     await settle();

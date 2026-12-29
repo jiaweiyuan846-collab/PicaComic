@@ -453,16 +453,24 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     _stopAllTasks();
     notifications.endProgress();
     if (directory == null) return; // It was never started.
-    FolderWork.add(
-        path,
-        _removeFolders(downloadManager.isExists(id)
-            ? [for (var ep in links?.keys ?? const <int>[]) "$path/$ep"]
-            : [path]));
+    final folder = path;
+    FolderWork.add(folder, _removeFolders(folder));
   }
 
-  Future<void> _removeFolders(List<String> folders) async {
-    // Pages that have arrived are still saved, and would be left there.
-    await FolderWork.of(path);
+  Future<void> _removeFolders(String root) async {
+    // An earlier task can still be writing pages or recording this book.
+    final queue = downloadManager.downloading;
+    await FolderWork.of(root);
+    if (!identical(queue, downloadManager.downloading)) return;
+    final recorded = downloadManager.isExists(id);
+    final comic = recorded ? await downloadManager.getComicOrNull(id) : null;
+    if (recorded && comic == null) return;
+    final folders = comic == null
+        ? [root]
+        : [
+            for (final ep in links?.keys ?? const <int>[])
+              if (!comic.downloadedEps.contains(ep - 1)) "$root/$ep"
+          ];
     for (var folder in folders) {
       try {
         var directory = Directory(folder);

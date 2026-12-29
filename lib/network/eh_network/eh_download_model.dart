@@ -307,7 +307,7 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _run++;
       _downloader?.stop();
-      if (directory == null) return; // It was never started.
+      if (directory == null || DownloadManager().isExists(id)) return;
       await FolderWork.add(path, _removeFolder());
     }
   }
