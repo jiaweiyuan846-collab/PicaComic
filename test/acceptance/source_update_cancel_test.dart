@@ -42,8 +42,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(client.started, isTrue);
+    expect(ComicSource.find('fake'), same(original));
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
+    expect(ComicSource.find('fake'), same(original));
     client.respond(403);
     await tester.pump();
     await tester.pump(const Duration(seconds: 3));
