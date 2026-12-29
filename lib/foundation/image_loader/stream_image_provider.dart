@@ -27,7 +27,7 @@ class StreamImageProvider
     DownloadProgress? finishProgress;
 
     await for (var progress in streamBuilder()) {
-      if (progress.currentBytes == progress.expectedBytes) {
+      if (progress.finished) {
         finishProgress = progress;
       }
       chunkEvents.add(ImageChunkEvent(

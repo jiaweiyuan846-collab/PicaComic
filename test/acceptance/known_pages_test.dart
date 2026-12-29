@@ -336,6 +336,45 @@ void main() {
     setUp(() => backup = '${root.path}/backup.picadata');
     tearDown(() => File(backup).deleteSync());
 
+    Future<File> exportKnownBook() async {
+      final (id, json) = records['htmanga']!;
+      insert(id, 'htmanga', json);
+      for (int i = 0; i < 5; i++) {
+        write('htmanga/$i.png');
+      }
+      return File(await exportDataToFile(true, backup));
+    }
+
+    test('R19 a damaged PNG signature cannot replace a complete package', () async {
+      final file = await exportKnownBook();
+      final before = file.readAsBytesSync();
+      write('htmanga/0.png', png.toList()..[0] ^= 1);
+      await expectLater(exportDataToFile(true, backup),
+          throwsA(isA<IncompleteLibrary>()));
+      expect(file.readAsBytesSync(), before);
+    });
+
+    test('R19 manual import asks before taking a page with a damaged signature', () async {
+      insert('src-other', 'other', custom('src-other'));
+      write('other/0.png');
+      final file = await exportKnownBook();
+      file.writeAsBytesSync(await repackZip(root, file.readAsBytesSync(), (dir) {
+        File('${dir.path}/download/htmanga/0.png')
+            .writeAsBytesSync(png.toList()..[0] ^= 1);
+      }));
+      final folder = Directory('${manager.path}/htmanga');
+      final before = snapshotDir(folder);
+      FileSelectorPlatform.instance = _Picker(file.path);
+      List<String>? asked;
+      final imported = await importData(null, false, (names) async {
+        asked = names;
+        return false;
+      });
+      expect(asked, ['htmanga']);
+      expect(imported, isFalse);
+      expectDirBytesEqual(folder, before);
+    });
+
     for (final MapEntry(key: name, value: (id, json)) in records.entries) {
       test('does not replace the whole one on this device: $name', () async {
         insert(id, name, json);
@@ -344,8 +383,13 @@ void main() {
         }
         insert('src-other', 'other', custom('src-other'));
         write('other/0.png');
-        await exportDataToFile(true, backup);
         final last = write('$name/4.png');
+        await exportDataToFile(true, backup);
+        // Simulate an incomplete legacy backup without depending on a broken
+        // exporter to produce one.
+        final file = File(backup);
+        file.writeAsBytesSync(await repackZip(root, file.readAsBytesSync(),
+            (dir) => File('${dir.path}/download/$name/4.png').deleteSync()));
         final folder = Directory('${manager.path}/$name');
         final before = snapshotDir(folder);
 
@@ -367,8 +411,14 @@ void main() {
         expect(await manager.getComicLength(id), 5);
         expect(manager.isExists('src-other'), isTrue);
 
-        // The whole one is taken without a question.
-        await exportDataToFile(true, backup);
+        // The other book has no known length. Keep the old path and
+        // select the complete export that was actually published.
+        final old = File(backup).readAsBytesSync();
+        final complete = await exportDataToFile(true, backup);
+        expect(complete, isNot(backup));
+        expect(File(backup).readAsBytesSync(), old);
+        addTearDown(File(complete).deleteSync);
+        FileSelectorPlatform.instance = _Picker(complete);
         expect(
             await importData(
                 null, false, (names) async => fail('asked for $names')),
@@ -507,8 +557,8 @@ void main() {
       insert('src-book', 'book', custom('src-book', [1, 2]));
       write('book/1/0.png');
       write('book/2/0.png');
-      await exportDataToFile(true, out.path);
-      before = out.readAsBytesSync();
+      final initial = await exportDataToFile(true, out.path);
+      before = File(initial).readAsBytesSync();
       // Packed first, so that the chapter is deleted before the pages are.
       final source = File('${root.path}/comic_source/large.data')
         ..writeAsBytesSync([
@@ -516,8 +566,10 @@ void main() {
         ]);
       addTearDown(source.deleteSync);
       var failed = false;
-      final export = exportDataToFile(true, out.path).then<void>((_) {},
-          onError: (_) {
+      String? saved;
+      final export = exportDataToFile(true, initial).then<void>((path) {
+        saved = path;
+      }, onError: (_) {
         failed = true;
       });
       expect(
@@ -525,21 +577,22 @@ void main() {
               (await manager.getComicOrNull('src-book'))!, 1),
           isNull);
       await export;
-      if (failed) {
-        expect(out.readAsBytesSync(), before);
-      } else {
+      expect(File(initial).readAsBytesSync(), before);
+      if (!failed) {
+        expect(saved, isNot(initial));
         // The disk was slow, the pages were packed before they were deleted.
         final folder = root.createTempSync('unpacked-');
         addTearDown(() => folder.deleteSync(recursive: true));
-        await unpackZip(out.path, folder.path);
+        await unpackZip(saved!, folder.path);
         for (final ep in [1, 2]) {
           expect(File('${folder.path}/download/book/$ep/0.png').existsSync(),
               isTrue);
         }
       }
       // It works again, without what is gone.
-      await exportDataToFile(true, out.path);
-      expect(out.readAsBytesSync(), isNot(before));
+      final after = await exportDataToFile(true, initial);
+      expect(File(initial).readAsBytesSync(), before);
+      expect(File(after).readAsBytesSync(), isNot(before));
     });
 
     test('nothing is left of a new file when the disk is full', () async {

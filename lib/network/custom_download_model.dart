@@ -92,31 +92,22 @@ class CustomDownloadedItem extends DownloadedItem {
 class CustomDownloadingItem extends DownloadingItem {
   CustomDownloadingItem(this.comic, this._downloadEps, super.whenFinish,
       super.whenError, super.updateInfo, super.id,
-      {super.type = DownloadType.other})
-      : source = ComicSource.find(comic.sourceKey)!;
+      {super.type = DownloadType.other});
 
   final ComicInfoData comic;
 
   final List<int> _downloadEps;
 
-  late final ComicSource source;
+  // Backup import restores queue metadata before installing its JS sources.
+  // Resolve on use, including after a source update or a failed import.
+  ComicSource get source => ComicSource.find(comic.sourceKey) ??
+      (throw StateError('Comic source unavailable'));
 
   @override
   String get cover => comic.cover;
 
   @override
   bool get haveEps => comic.chapters != null;
-
-  Stream<DownloadProgress> _getImage(String url) {
-    if (source.getImageLoadingConfig != null) {
-      int ep = links!.keys.elementAt(downloadingEp);
-      var config = source.getImageLoadingConfig!(url, comic.comicId,
-          comic.chapters?.keys.elementAtOrNull(ep - 1) ?? comic.comicId);
-      return ImageManager()
-          .getImage(config["url"] ?? url, Map.from(config['headers'] ?? {}));
-    }
-    return ImageManager().getImage(url);
-  }
 
   @override
   Map<String, String> get headers => {
@@ -182,9 +173,7 @@ class CustomDownloadingItem extends DownloadingItem {
       String id)
       : comic = ComicInfoData.fromJson(map["comic"]),
         _downloadEps = List<int>.from(map["_downloadEps"]),
-        super.fromMap(map, whenFinish, whenError, updateInfo) {
-    source = ComicSource.find(comic.sourceKey)!;
-  }
+        super.fromMap(map, whenFinish, whenError, updateInfo);
 
   @override
   Future<DownloadedItem> toDownloadedItem() async {
@@ -214,6 +203,9 @@ class CustomDownloadingItem extends DownloadingItem {
 
   @override
   Stream<DownloadProgress> downloadImage(String link) {
-    return _getImage(link);
+    final ep = links?.keys.elementAtOrNull(downloadingEp);
+    final chapter = ep == null ? null : comic.chapters?.keys.elementAtOrNull(ep - 1);
+    return ImageManager().getCustomImage(
+        link, comic.comicId, chapter ?? comic.comicId, comic.sourceKey);
   }
 }

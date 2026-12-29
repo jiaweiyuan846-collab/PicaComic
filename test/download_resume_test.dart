@@ -121,6 +121,7 @@ void main() {
     final task = _Resume();
     manager.downloading.add(task);
     final file = page(task, '1/1.png');
+    task.trackCreatedFile(file);
     manager.cancel('test');
     await manager.idle;
     expect(file.existsSync(), isFalse);
@@ -184,8 +185,11 @@ void main() {
   });
 
   group('pages that were cut off', () {
-    final whole = Uint8List.fromList(
-        [0xff, 0xd8, 0xff, 0xe0, ...List.filled(9000, 7), 0xff, 0xd9]);
+    final source = img.Image(width: 256, height: 256);
+    for (final pixel in source) {
+      pixel.setRgb(pixel.x * 37 % 256, pixel.y * 91 % 256, pixel.x ^ pixel.y);
+    }
+    final whole = img.encodeJpg(source);
     final cut = Uint8List.sublistView(whole, 0, 5000);
 
     test('are downloaded again when resuming', () async {
@@ -271,6 +275,17 @@ void main() {
               .listSync(recursive: true)
               .where((e) => e.path.contains('test') && e is File),
           isEmpty);
+    });
+
+    test('headers and trailers alone are not complete pages', () {
+      final empty = [
+        [0xff, 0xd8, 0xff, 0xd9],
+        [...png.take(33), ...png.skip(png.length - 12)],
+        [...'GIF89a'.codeUnits, 1, 0, 1, 0, 0, 0, 0, 0x3b],
+        [...'RIFF'.codeUnits, 4, 0, 0, 0, ...'WEBP'.codeUnits],
+      ];
+      expect(empty.map((data) => isWholeImage(Uint8List.fromList(data))),
+          everyElement(isFalse));
     });
 
     test('formats', () {

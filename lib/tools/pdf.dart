@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:flutter/services.dart';
 import 'package:pdf/widgets.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/tools/page_files.dart';
 
 Future<void> createPdfFromComic({
   required String title,
@@ -22,7 +23,8 @@ Future<void> createPdfFromComic({
   );
 
   // add cover
-  var imageData = File("$comicPath/cover.jpg").readAsBytesSync();
+  final cover = File("$comicPath/cover.jpg");
+  final imageData = cover.existsSync() ? cover.readAsBytesSync() : null;
   pdf.addPage(Page(
     build: (Context context) {
       return Column(
@@ -34,73 +36,43 @@ Future<void> createPdfFromComic({
               child: Text(title, style: const TextStyle(fontSize: 20)),
             )
           ),
-          Expanded(
-            child: Image(MemoryImage(imageData), fit: BoxFit.contain)
-          )
+          if (imageData != null && imageData.isNotEmpty)
+            Expanded(
+              child: Image(MemoryImage(imageData), fit: BoxFit.contain)
+            )
         ]
       );
     },
   ));
 
-  bool multiChapters = !(File("$comicPath/0.jpg").existsSync()
-      || File("$comicPath/0.png").existsSync()
-      || File("$comicPath/0.webp").existsSync()
-      || File("$comicPath/0.jpeg").existsSync()
-      || File("$comicPath/0.gif").existsSync());
-
-  void reorderFiles(List<FileSystemEntity> files) {
-    files.removeWhere((element) =>
-    element is! File ||
-        element.path.contains('info.json') ||
-        element.path.contains('cover.jpg') ||
-        element.path.contains('cover.png') ||
-        element.path.contains('cover.webp') ||
-        element.path.contains('cover.jpeg'));
-    files.sort((a, b) {
-      var aName = (a as File).path.replaceAll('\\', '/').split("/").last;
-      var bName = (b as File).path.replaceAll('\\', '/').split("/").last;
-      var aIndex = int.parse(aName.split(".").first);
-      var bIndex = int.parse(bName.split(".").first);
-      return aIndex.compareTo(bIndex);
-    });
-  }
-
-  if(!multiChapters){
-    var files = Directory(comicPath).listSync();
-    reorderFiles(files);
-
-    for (var file in files){
-      var imageData = (file as File).readAsBytesSync();
+  void addPages(Map<int, File> pages) {
+    if (pages.isEmpty) throw const FormatException('No comic pages');
+    for (final index in pages.keys.toList()..sort()) {
+      final bytes = pages[index]!.readAsBytesSync();
       pdf.addPage(Page(
-        build: (Context context) {
-          return Image(MemoryImage(imageData), fit: BoxFit.contain);
-        },
+        build: (_) => Image(MemoryImage(bytes), fit: BoxFit.contain),
       ));
     }
+  }
+
+  final pages = pageFiles(Directory(comicPath));
+  if (pages.isNotEmpty) {
+    addPages(pages);
   } else {
-    for (int current = 0; current < chapterIndexes!.length; current++){
-      var directory = Directory("$comicPath/${chapterIndexes[current]+1}");
-      // add chapter title
-      pdf.addPage(Page(
-        build: (Context context) {
-          return Center(
-            child: Text(chapters![chapterIndexes[current]],
-                style: const TextStyle(fontSize: 20)),
-          );
-        },
-      ));
-
-      var files = directory.listSync();
-      reorderFiles(files);
-
-      for (var file in files){
-        var imageData = (file as File).readAsBytesSync();
+    if (chapterIndexes == null || chapterIndexes.isEmpty) {
+      throw const FormatException('No comic pages');
+    }
+    for (final index in chapterIndexes) {
+      final directory = Directory("$comicPath/${index + 1}");
+      if (chapters != null && index >= 0 && index < chapters.length) {
+        final title = chapters[index];
         pdf.addPage(Page(
-          build: (Context context) {
-            return Image(MemoryImage(imageData), fit: BoxFit.contain);
-          },
+          build: (_) => Center(
+            child: Text(title, style: const TextStyle(fontSize: 20)),
+          ),
         ));
       }
+      addPages(pageFiles(directory));
     }
   }
 

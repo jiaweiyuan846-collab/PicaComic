@@ -294,10 +294,6 @@ class FolderSync {
   Map<String, dynamic> get syncDataObj => jsonDecode(syncData);
 }
 
-extension SQL on String {
-  String get toParam => replaceAll('\'', "''").replaceAll('"', "\"\"");
-}
-
 /// Favorites are the same if they are in the same folder, see
 /// [LocalFavoritesManager._foldName].
 typedef FavoriteKey = (String folder, String target, int type);
@@ -849,12 +845,15 @@ class LocalFavoritesManager {
   }
 
   void insertFolderSync(FolderSync folderSync) {
-    // 注意 syncData 不能用 toParam, 否则会没法 jsonDecode
     _db.execute("""
-        insert into folder_sync (folder_name, time, key, sync_data)
-        values ('${folderSync.folderName.toParam}', '${folderSync.time.toParam}', '${folderSync.key.toParam}', 
-          '${folderSync.syncData}');
-      """);
+      insert into folder_sync (folder_name, time, key, sync_data)
+      values (?, ?, ?, ?)
+    """, [
+      folderSync.folderName,
+      folderSync.time,
+      folderSync.key,
+      folderSync.syncData
+    ]);
   }
 
   int count(String folderName) {
@@ -890,12 +889,22 @@ class LocalFavoritesManager {
     return rows.map((element) => FavoriteItem.fromRow(element)).toList();
   }
 
-  void addTagTo(String folder, String target, String tag) {
+  // Legacy callers have no source. A target alone is safe only when unique.
+  int? _tagType(String folder, String target, FavoriteType? type) {
+    if (type != null) return type.key;
+    final rows = _db.select(
+        'SELECT type FROM "${folder.replaceAll('"', '""')}" WHERE target = ? LIMIT 2',
+        [target]);
+    if (rows.length > 1) throw StateError('Ambiguous favorite target');
+    return rows.firstOrNull?['type'];
+  }
+
+  void addTagTo(String folder, String target, String tag, {FavoriteType? type}) {
     _db.execute("""
-      update "$folder"
-      set tags = '$tag,' || tags
-      where target == '${target.toParam}'
-    """);
+      update "${folder.replaceAll('"', '""')}"
+      set tags = ? || tags
+      where target = ? and type = ?
+    """, ['$tag,', target, _tagType(folder, target, type)]);
     saveData();
   }
 
@@ -1106,12 +1115,14 @@ class LocalFavoritesManager {
     }
   }
 
+  File _cachedCover(FavoriteItem item) {
+    final hash = md5.convert(utf8.encode(item.coverPath));
+    return File("${App.dataPath}/favoritesCover/$hash.jpg");
+  }
+
   /// get comic cover
   Future<File> getCover(FavoriteItem item) async {
-    var path = "${App.dataPath}/favoritesCover";
-    var hash =
-        md5.convert(const Utf8Encoder().convert(item.coverPath)).toString();
-    var file = File("$path/$hash.jpg");
+    final file = _cachedCover(item);
     if (file.existsSync()) {
       return file;
     }
@@ -1156,9 +1167,22 @@ class LocalFavoritesManager {
     if (keys.isNotEmpty) saveData();
   }
 
-  void checkAndDeleteCover(FavoriteItem item) async {
-    if ((await find(item.target, item.type)).isEmpty) {
-      (await getCover(item)).deleteSync();
+  // The deletion has committed. Never fetch a missing cover for cleanup.
+  void checkAndDeleteCover(FavoriteItem item) {
+    try {
+      final file = _cachedCover(item);
+      if (!file.existsSync()) return;
+      for (final folder in folderNames) {
+        final table = folder.replaceAll('"', '""');
+        if (_db.select('SELECT 1 FROM main."$table" WHERE cover_path = ? LIMIT 1',
+            [item.coverPath]).isNotEmpty) {
+          return;
+        }
+      }
+      file.deleteSync();
+    } catch (e) {
+      LogManager.addLog(LogLevel.warning, "Favorites",
+          "Could not remove cached cover (${e.runtimeType})");
     }
   }
 
@@ -1332,12 +1356,10 @@ class LocalFavoritesManager {
             updateLocationSql = "display_order = ${minValue(folder) - 1},";
           }
           _db.execute("""
-            UPDATE "$folder"
-            SET 
-              $updateLocationSql
-              time = '$newTime'
-            WHERE target == '${target.toParam}';
-          """);
+            UPDATE "${folder.replaceAll('"', '""')}"
+            SET $updateLocationSql time = ?
+            WHERE target = ? AND type = ?;
+          """, [newTime, target, type.key]);
         }
       });
       _modifiedAfterLastCache = true;
@@ -1419,12 +1441,14 @@ class LocalFavoritesManager {
     return comics;
   }
 
-  void editTags(String target, String folder, List<String> tags) {
+  void editTags(String target, String folder, List<String> tags,
+      {FavoriteType? type}) {
     _db.execute("""
-        update "$folder"
-        set tags = '${tags.join(",")}'
-        where target == '${target.toParam}';
-      """);
+        update "${folder.replaceAll('"', '""')}"
+        set tags = ?
+        where target = ? and type = ?;
+      """, [tags.join(","), target, _tagType(folder, target, type)]);
+    saveData();
   }
 
   final _cachedFavoritedTargets = <String, bool>{};
@@ -1453,7 +1477,7 @@ class LocalFavoritesManager {
 
   void updateInfo(String folder, FavoriteItem comic) {
     _db.execute("""
-      update "$folder"
+      update "${folder.replaceAll('"', '""')}"
       set name = ?, author = ?, cover_path = ?, tags = ?
       where target == ? and type == ?;
     """, [comic.name, comic.author, comic.coverPath, comic.tags.join(","), comic.target, comic.type.key]);

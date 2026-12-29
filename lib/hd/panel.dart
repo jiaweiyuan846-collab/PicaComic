@@ -111,7 +111,12 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
     if (dm.downloading.isNotEmpty || dm.isDownloading) {
       throw const HdError('请等待下载队列完成');
     }
+    final root = dm.path!;
+    final folders = {for (final id in widget.books) id: dm.getDirectory(id)};
+    final current = dm.captureBooks(root, folders);
+    final finish = replace ? dm.preparePagesReplaced(folders.keys) : null;
     final lib = await HdLibrary.local;
+    if (dm.path != root) throw const HdError('下载目录已更改');
     if (HdSession.batchActive) throw const HdError('已有批量任务');
     HdSession.batchActive = true;
     // The batch stops when the system locks the screen.
@@ -119,8 +124,8 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
     try {
       done = total = reused = 0;
       await lib.batch(
-          dm.path!,
-          {for (final id in widget.books) id: dm.getDirectory(id)},
+          root,
+          folders,
           client.enhance,
           c, (n, t, r, s) {
         if (mounted) {
@@ -131,12 +136,12 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
             message = s;
           });
         }
-      }, replace: replace);
+      }, replace: replace, current: current);
     } finally {
       cancelKeepScreenOn();
       try {
         // Also after a cancelled batch, its finished pages are already replaced.
-        if (replace) await dm.pagesReplaced(widget.books);
+        await finish?.call();
       } finally {
         HdSession.batchActive = false;
       }

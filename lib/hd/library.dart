@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../library/fingerprint.dart';
 import '../network/download.dart';
+import '../tools/page_files.dart';
 import 'client.dart';
 
 typedef HdRequest = Future<Uint8List> Function(
@@ -82,7 +84,8 @@ class HdLibrary {
     return true;
   }
 
-  Future<void> _save(File file, Uint8List data, HdCancel cancel) async {
+  Future<void> _save(File file, Uint8List data, HdCancel cancel,
+      {void Function()? check}) async {
     await reserve(data.length + 32);
     final hash = await hashBytes(data);
     cancel.check();
@@ -101,7 +104,8 @@ class HdLibrary {
         await handle.close();
       }
       cancel.check();
-      await temp.rename(file.path);
+      check?.call();
+      temp.renameSync(file.path);
     } finally {
       if (await temp.exists()) await temp.delete();
       _writing.remove(name);
@@ -160,12 +164,13 @@ class HdLibrary {
 
   Future<({Uint8List bytes, bool reused})> page(
       String book, Uint8List original, HdRequest? request, HdCancel cancel,
-      {required bool persist}) async {
+      {required bool persist, void Function()? check}) async {
     cancel.check();
     if (original.isEmpty || original.length > 24 * mib) {
       throw const HdError('原图为空或过大');
     }
     final key = await hashBytes(original);
+    check?.call();
     if (marks.contains('$key')) return (bytes: original, reused: true);
     final offline = File('${folder(book).path}/$key.hd');
     final temporary = File('${cache.path}/$key.hd');
@@ -177,10 +182,12 @@ class HdLibrary {
     if (hit == null && request == null) throw const HdError('没有高清副本，请先配对');
     if (hit == null) await reserve(16 * mib);
     cancel.check();
+    check?.call();
     final bytes = hit ?? await request!(original, cancel);
     cancel.check();
+    check?.call();
     if (persist) {
-      await _save(offline, bytes, cancel);
+      await _save(offline, bytes, cancel, check: check);
     } else if (hit != null) {
       await temporary.setLastModified(DateTime.now());
     } else if (bytes.length + 32 <= limit) {
@@ -196,33 +203,43 @@ class HdLibrary {
   /// The page keeps its file name, so a single rename swaps the content: an
   /// interruption leaves either the complete original or the complete result.
   /// Readers detect the image format by content.
-  Future<bool> replacePage(String root, String book, File file,
-      HdRequest request, HdCancel cancel) async {
-    final original = await file.readAsBytes();
+  Future<bool> _replacePage(String root, String book, File file,
+      Uint8List original, Digest key, HdRequest request, HdCancel cancel,
+      void Function() check, void Function() checkBook) async {
     cancel.check();
     if (original.isEmpty) throw const HdError('原图为空或过大');
-    final key = await hashBytes(original);
+    checkBook();
     if (marks.contains('$key')) return true;
     final offline = File('${folder(book).path}/$key.hd');
     final temporary = File('${cache.path}/$key.hd');
     final hit = await _read(offline) ?? await _read(temporary);
     cancel.check();
     if (hit == null) await reserve(16 * mib);
+    check();
     final bytes = hit ?? await request(original, cancel);
+    checkBook();
     if (bytes.isEmpty) throw const HdError('回传内容为空');
     final digest = await hashBytes(bytes);
     await reserve(bytes.length);
+    checkBook();
     final temp = File('$root/$_work/$digest.part');
     await temp.parent.create(recursive: true);
+    if (await FileSystemEntity.type(temp.parent.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const HdError('无法使用临时目录');
+    }
+    await temp.create(exclusive: true);
     try {
       await temp.writeAsBytes(bytes, flush: true);
       if (await temp.length() != bytes.length) {
         throw const HdError('写入不完整，原图未改动');
       }
-      cancel.check();
-      // Marked first: a mark without a file is harmless, the reverse is not.
+      // Marking can call back into the library. There must be no await
+      // between the final identity and content checks and the rename.
+      check();
       marks.add('$digest');
-      await temp.rename(file.path);
+      check();
+      temp.renameSync(file.path);
     } finally {
       if (await temp.exists()) await temp.delete();
     }
@@ -237,58 +254,120 @@ class HdLibrary {
 
   Future<void> _clearWork(String root) async {
     final dir = Directory('$root/$_work');
-    if (await dir.exists()) await dir.delete(recursive: true);
+    final type = await FileSystemEntity.type(dir.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type != FileSystemEntityType.directory) {
+      throw const HdError('无法使用临时目录');
+    }
+    final part = RegExp(r'^[0-9a-f]{64}\.part$');
+    await for (final entry in dir.list(followLinks: false)) {
+      if (entry is File && part.hasMatch(entry.uri.pathSegments.last)) {
+        await entry.delete();
+      }
+    }
+    if (await dir.list().isEmpty) await dir.delete();
   }
 
   /// With [replace] the enhanced pages take the place of the originals,
   /// otherwise they are stored as separate copies.
   Future<void> batch(String root, Map<String, String> books, HdRequest request,
       HdCancel cancel, HdProgress progress,
-      {bool replace = false}) async {
+      {bool replace = false, bool Function(String)? current}) async {
+    final manager = DownloadManager();
+    if (current == null && (marks is _DownloadMarks || manager.path == root)) {
+      current = manager.captureBooks(root, books);
+    }
     if (replace) await _clearWork(root);
     try {
-      await _batch(root, books, request, cancel, progress, replace);
+      await _batch(root, books, request, cancel, progress, replace, current);
     } finally {
       if (replace) await _clearWork(root);
     }
   }
 
   Future<void> _batch(String root, Map<String, String> books,
-      HdRequest request, HdCancel cancel, HdProgress progress, bool replace) async {
-    final pages = <(String, File)>[];
+      HdRequest request, HdCancel cancel, HdProgress progress, bool replace,
+      bool Function(String)? current) async {
+    final pages = <(String, File, Digest?)>[];
+    void checkBook(String id) {
+      cancel.check();
+      if (current?.call(id) == false) throw const HdError('书库已更改，已停止处理');
+    }
     for (final entry in books.entries) {
+      checkBook(entry.key);
       final path = childPath(root, entry.value);
       final list = <(int, int, File)>[];
-      await for (final file
-          in Directory(path).list(recursive: true, followLinks: false)) {
+      void collect(Directory dir, int chapter) {
         cancel.check();
-        if (file is! File) continue;
-        final relative =
-            file.path.substring(path.length + 1).replaceAll('\\', '/');
-        final m =
-            RegExp(r'^(?:(\d+)/)?(\d+)\.[a-zA-Z0-9]+$').firstMatch(relative);
-        if (m != null) {
-          list.add((int.parse(m[1] ?? '0'), int.parse(m[2]!), file));
+        for (final page in pageFiles(dir).entries) {
+          list.add((chapter, page.key, page.value));
+        }
+      }
+
+      final book = Directory(path);
+      collect(book, 0);
+      await for (final child in book.list(followLinks: false)) {
+        if (child is! Directory) continue;
+        final name = child.path.substring(path.length + 1);
+        final chapter = int.tryParse(name);
+        if (chapter != null && chapter > 0 && name == '$chapter') {
+          collect(child, chapter);
         }
       }
       if (list.isEmpty) throw const HdError('下载目录没有可读取页面');
       list.sort(
           (a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : a.$1.compareTo(b.$1));
-      pages.addAll(list.map((e) => (entry.key, e.$3)));
+      for (final (_, _, file) in list) {
+        pages.add((entry.key, file, null));
+      }
+    }
+    // Snapshot every page before the first request. Scanned pages are not
+    // completed enhancements, so report this phase in the status text.
+    final scan = Stopwatch()..start();
+    progress(0, pages.length, 0, '正在预扫描，已核对 0 页');
+    for (int i = 0; i < pages.length; i++) {
+      final (id, file, _) = pages[i];
+      checkBook(id);
+      if (await file.length() <= 24 * mib) {
+        pages[i] = (id, file, await hashBytes(await file.readAsBytes()));
+      }
+      if (i + 1 == pages.length || scan.elapsedMilliseconds >= 150) {
+        progress(0, pages.length, 0, '正在预扫描，已核对 ${i + 1} 页');
+        scan.reset();
+      }
     }
     int done = 0, reused = 0, failed = 0;
     await reserve(0);
-    for (final (id, file) in pages) {
-      cancel.check();
+    for (final (id, file, key) in pages) {
+      checkBook(id);
       progress(done, pages.length, reused, '处理第 ${done + 1} 页');
       try {
-        if (await file.length() > 24 * mib) throw const HdError('单页过大');
+        if (key == null) throw const HdError('单页过大');
+        final original = await file.readAsBytes();
+        if (await hashBytes(original) != key) {
+          throw const HdError('页面已更改，已停止处理');
+        }
+        void check() {
+          checkBook(id);
+          if (FileSystemEntity.typeSync('$root/${books[id]}', followLinks: false) !=
+                  FileSystemEntityType.directory ||
+              FileSystemEntity.typeSync(file.parent.path, followLinks: false) !=
+                  FileSystemEntityType.directory ||
+              FileSystemEntity.typeSync(file.path, followLinks: false) !=
+                  FileSystemEntityType.file ||
+              file.lengthSync() != original.length ||
+              !listEquals(file.readAsBytesSync(), original)) {
+            throw const HdError('页面已更改，已停止处理');
+          }
+        }
+
         final bool hit;
         if (replace) {
-          hit = await replacePage(root, id, file, request, cancel);
+          hit = await _replacePage(root, id, file, original, key,
+              request, cancel, check, () => checkBook(id));
         } else {
-          final bytes = await file.readAsBytes();
-          hit = (await page(id, bytes, request, cancel, persist: true)).reused;
+          hit = (await page(id, original, request, cancel,
+              persist: true, check: check)).reused;
         }
         if (hit) reused++;
       } on HdError catch (e) {

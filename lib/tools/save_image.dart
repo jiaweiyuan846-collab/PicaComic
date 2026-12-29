@@ -6,6 +6,7 @@ import 'package:flutter_image_gallery_saver/flutter_image_gallery_saver.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/tools/file_type.dart';
+import 'package:pica_comic/tools/io_extensions.dart' show FileExtension;
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:share_plus/share_plus.dart';
@@ -46,9 +47,11 @@ void saveImage(File file) async {
 Future<String> persistentCurrentImage(File file, String owner) async {
   final prefix = md5.convert(utf8.encode(owner)).toString();
   var newFile = File("${App.dataPath}/images/$prefix-${file.name}");
-  if (!(await newFile.exists())) {
-    newFile.createSync(recursive: true);
-    newFile.writeAsBytesSync(await file.readAsBytes());
+  if (!await newFile.exists() || await newFile.length() == 0) {
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) throw const FileSystemException('Empty image');
+    newFile.parent.createSync(recursive: true);
+    newFile.replaceSync(bytes);
   }
   return newFile.path;
 }

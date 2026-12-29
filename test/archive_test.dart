@@ -64,7 +64,7 @@ void main() {
   });
 
   /// Whether the download finished, and the content of its files.
-  Future<(bool, Map<String, List<int>>)> download() async {
+  Future<(bool, Map<String, List<int>>)> download({bool cancelUnpacking = false}) async {
     final folder = Directory('${manager.path}/book')..createSync();
     File('${folder.path}/cover.jpg').writeAsBytesSync(png);
     final result = Completer<bool>();
@@ -99,7 +99,14 @@ void main() {
         '1');
     manager.downloading.add(item);
     item.start();
-    final finished = await result.future.timeout(const Duration(seconds: 20));
+    if (cancelUnpacking) {
+      await until(() => Directory('${folder.path}/.archive').existsSync());
+      manager.cancel(item.id);
+      await manager.idle;
+      expect(result.isCompleted, isFalse);
+    }
+    final finished = !cancelUnpacking &&
+        await result.future.timeout(const Duration(seconds: 20));
     return (
       finished,
       {
@@ -110,6 +117,13 @@ void main() {
   }
 
   group('gallery archives', skip: zipMissing, () {
+    test('R03 cancel while unpacking removes only the new pages', () async {
+      archive = pack({for (int i = 0; i < 300; i++) '$i.png': png});
+      final (_, files) = await download(cancelUnpacking: true);
+      expect(files.keys, ['cover.jpg']);
+      expect(Directory('${manager.path}/book/.archive').existsSync(), isFalse);
+    });
+
     test('all pages arrive, also when names overlap', () async {
       final (finished, files) = await download();
       expect(finished, isTrue);

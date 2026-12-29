@@ -51,6 +51,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
             data = _cache[key.key];
           } else {
             data = await load(chunkEvents);
+            evictData(key.key);
             _checkCacheSize();
             _cache[key.key] = data;
             _cacheSize += data.length;
@@ -82,20 +83,19 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
         throw Exception("Image loading is stopped");
       }
 
-      if(data!.isEmpty) {
-        throw Exception("Empty image data");
-      }
-
+      final bytes = data!;
       try {
-        final buffer = await ImmutableBuffer.fromUint8List(data);
+        if (bytes.isEmpty) throw Exception("Empty image data");
+        final buffer = await ImmutableBuffer.fromUint8List(bytes);
         return await decode(buffer);
       } catch (e) {
+        if (identical(_cache[key.key], bytes)) evictData(key.key);
         await CacheManager().delete(this.key);
         Object error = e;
-        if (data.length < 2 * 1024) {
+        if (bytes.length < 2 * 1024) {
           // data is too short, it's likely that the data is text, not image
           try {
-            var text = const Utf8Codec(allowMalformed: false).decoder.convert(data);
+            var text = const Utf8Codec(allowMalformed: false).decoder.convert(bytes);
             error = Exception("Expected image data, but got text: $text");
           } catch (e) {
             // ignore

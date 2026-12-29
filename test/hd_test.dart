@@ -10,7 +10,12 @@ import 'package:pica_comic/hd/library.dart';
 class Marks implements HdMarks {
   final digests = <String>{};
   @override
-  void add(String digest) => digests.add(digest);
+  void add(String digest) {
+    beforeAdd?.call();
+    digests.add(digest);
+  }
+
+  void Function()? beforeAdd;
   @override
   bool contains(String digest) => digests.contains(digest);
 }
@@ -147,6 +152,19 @@ void main() {
       expect(File('${dir.path}/$path').readAsBytesSync(), [i]);
     }
   });
+  test('working folder cleanup leaves unrelated files intact', () async {
+    final extra = File('${dir.path}/.pica-hd-work/notes')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([5]);
+    final page = File('${dir.path}/book/0.png')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([7]);
+    await lib.batch(dir.path, {'a': 'book'}, (data, c) async => Uint8List(5),
+        HdCancel(), (_, __, ___, ____) {}, replace: true);
+    expect(page.lengthSync(), 5);
+    expect(extra.readAsBytesSync(), [5]);
+  });
+
   group('replacing the originals', () {
     final books = {'a': 'first', 'b': 'second'};
     late List<File> pages;
@@ -173,6 +191,76 @@ void main() {
     });
     tearDown(() {
       expect(Directory('${dir.path}/.pica-hd-work').existsSync(), isFalse);
+    });
+
+    test('S05 the digest scan reports progress before sending pages', () async {
+      final scanning = <String>[];
+      var requested = false;
+      await replace((data, c) {
+        requested = true;
+        return enhance(data, c);
+      }, null, (done, total, reused, message) {
+        if (!requested && message.contains('核对')) {
+          expect((done, reused), (0, 0));
+          scanning.add(message);
+        }
+      });
+      expect(scanning.first, contains('0 页'));
+      expect(scanning.last, contains('3 页'));
+      expect(requested, isTrue);
+    });
+
+    test('R09 a later page changed in place is never sent', () async {
+      final sent = <int>[];
+      await expectLater(replace((data, c) {
+        sent.add(data.first);
+        final before = pages[1].lastModifiedSync();
+        pages[1]..writeAsBytesSync([44])..setLastModifiedSync(before);
+        return enhance(data, c);
+      }), throwsA(isA<HdError>()));
+      expect(sent, [0]);
+      expect(pages[1].readAsBytesSync(), [44]);
+    });
+
+    test('R10 changing the page while marking prevents the final rename', () async {
+      (lib.marks as Marks).beforeAdd = () => pages.first.writeAsBytesSync([77]);
+      await expectLater(replace(enhance), throwsA(isA<HdError>()));
+      expect(contents(), [77, 1, 2, 3]);
+    });
+
+    test('R11 only the page selected by the reader is sent and replaced', () async {
+      final old = pages[1]..setLastModifiedSync(DateTime(2020));
+      final fresh = File('${dir.path}/first/1/1.png')..writeAsBytesSync([9]);
+      final sent = <int>[];
+      await replace((data, c) {
+        sent.add(data.first);
+        return enhance(data, c);
+      });
+      expect(sent, [0, 9, 2]);
+      expect(old.readAsBytesSync(), [1]);
+      expect(fresh.readAsBytesSync().first, 109);
+    });
+
+    test('a changed source page is not overwritten by a late result', () async {
+      await expectLater(replace((data, c) {
+        pages.first.writeAsBytesSync([42]);
+        return enhance(data, c);
+      }), throwsA(isA<HdError>()));
+      expect(contents(), [42, 1, 2, 3]);
+      expect((lib.marks as Marks).digests, isEmpty);
+    });
+
+    test('only numbered image pages are sent for replacement', () async {
+      final note = File('${dir.path}/second/1.txt')..writeAsBytesSync([7]);
+      final extra = File('${dir.path}/second/1')..writeAsBytesSync([8]);
+      final sent = <int>[];
+      await replace((data, c) {
+        sent.add(data.first);
+        return enhance(data, c);
+      });
+      expect(sent, [0, 1, 2, 8]);
+      expect(note.readAsBytesSync(), [7]);
+      expect(extra.readAsBytesSync().first, 108);
     });
 
     test('keeps names, covers and page count, uses no second copy', () async {

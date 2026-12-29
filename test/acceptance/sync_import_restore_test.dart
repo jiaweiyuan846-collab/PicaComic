@@ -573,6 +573,112 @@ void main() {
       HistoryManager().remove('keep-h');
     });
 
+    test('clearing iOS backups refuses a nested download library', () async {
+      final backup = await getIosFilesBackupRoot();
+      final old = manager.path!;
+      manager.dispose();
+      try {
+        appdata.settings[22] = '${backup.path}/active';
+        await manager.init();
+        seedDownloadedComic(manager.path!, 'guard');
+        await expectLater(clearIosFilesBackup(), throwsStateError);
+        expect(manager.getImage('src-guard', 0, 0).readAsBytesSync(), [...png, 0]);
+      } finally {
+        manager.dispose();
+        appdata.settings[22] = old;
+        await manager.init();
+        if (backup.existsSync()) backup.deleteSync(recursive: true);
+      }
+    });
+
+    test('iOS backup repairs a changed page of the same size', () async {
+      final backup = await getIosFilesBackupRoot();
+      addTearDown(() async {
+        if (backup.existsSync()) await backup.delete(recursive: true);
+      });
+      seedDownloadedComic(manager.path!, 'fresh', pages: 1);
+      Future<IosBackupProgress> copy() => runIosFilesBackup(
+          comics: manager.getAll(),
+          cancelToken: IosBackupCancelToken(),
+          onProgress: (_) {});
+      expect((await copy()).copiedComics, 1);
+      expect((await copy()).skippedComics, 1);
+      final page = File('${backup.path}/fresh/0.png');
+      page.writeAsBytesSync([...png, 8]);
+      expect((await copy()).copiedComics, 1);
+      expect(page.readAsBytesSync(), [...png, 0]);
+    });
+
+    test('an unavailable iOS backup root ends the progress dialog', () async {
+      final backup = await getIosFilesBackupRoot();
+      final blocked = File(backup.path)..createSync();
+      addTearDown(() => blocked.deleteSync());
+      seedDownloadedComic(manager.path!, 'unavailable');
+      final updates = <IosBackupProgress>[];
+      final result = await runIosFilesBackup(
+          comics: manager.getAll(),
+          cancelToken: IosBackupCancelToken(),
+          onProgress: updates.add);
+      expect(updates.last.isDone, isTrue);
+      expect(result.failedComics, 1);
+      expect(result.errorMessage, isNotEmpty);
+    });
+
+    test('R12 tag edits and additions affect only the selected source', () {
+      final fav = LocalFavoritesManager();
+      final folder = fav.createFolderWith('Tag isolation', [
+        makeFavorite('same'),
+        makeFavorite('same', type: 2),
+      ]);
+      expect(() => fav.editTags('same', folder, ['all']), throwsStateError);
+      expect(() => fav.addTagTo(folder, 'same', 'all'), throwsStateError);
+      fav.editTags('same', folder, ['mine'], type: FavoriteType.picacg);
+      fav.addTagTo(folder, 'same', 'added', type: FavoriteType.picacg);
+      expect(fav.getComic(folder, 'same', FavoriteType.picacg).tags, ['added', 'mine']);
+      expect(fav.getComic(folder, 'same', FavoriteType.jm).tags, ['tag']);
+    });
+
+    test('reading a favorite changes only that source with the same id', () {
+      final fav = LocalFavoritesManager();
+      final folder = fav.createFolderWith('Read order', [
+        makeFavorite('same'),
+        makeFavorite('same', type: 2),
+      ]);
+      fav.onReadEnd('same', FavoriteType.picacg);
+      expect(fav.getComic(folder, 'same', FavoriteType.jm).time, '2024-01-01 00:00:00');
+      expect(fav.getComic(folder, 'same', FavoriteType.picacg).time,
+          isNot('2024-01-01 00:00:00'));
+    });
+
+    test('favorite tags and sync data preserve punctuation', () {
+      final fav = LocalFavoritesManager();
+      final folder = fav.createFolderWith("Owner's", [makeFavorite('tagged')]);
+      fav.editTags('tagged', folder, ["author's"]);
+      fav.addTagTo(folder, 'tagged', "reader's");
+      expect(fav.getComic(folder, 'tagged', FavoriteType.picacg).tags,
+          ["reader's", "author's"]);
+      final data = jsonEncode({'name': "author's"});
+      fav.insertFolderSync(FolderSync(folder, 'src', data));
+      expect(fav.folderSync.singleWhere((item) => item.folderName == folder).syncData, data);
+    });
+
+    test('iOS backup does not mark a book with missing pages as complete', () async {
+      final backup = await getIosFilesBackupRoot();
+      addTearDown(() async {
+        if (backup.existsSync()) await backup.delete(recursive: true);
+      });
+      seedDownloadedComic(manager.path!, 'gap');
+      manager.getImage('src-gap', 0, 0).deleteSync();
+      final result = await runIosFilesBackup(
+          comics: manager.getAll(),
+          cancelToken: IosBackupCancelToken(),
+          onProgress: (_) {});
+      expect(result.failedComics, 1);
+      expect(result.copiedComics, 0);
+      expect(File('${backup.path}/gap/$kIosFilesMetadataFileName').existsSync(),
+          isFalse);
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();

@@ -460,7 +460,7 @@ void main() {
           '2': ['x', 'y'],
         },
       );
-      writePage(task.path, '2/0.png', png);
+      task.trackCreatedFile(writePage(task.path, '2/0.png', png));
       manager.downloading.add(task);
 
       manager.cancel('src-multi');

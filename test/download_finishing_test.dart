@@ -12,6 +12,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -27,6 +28,8 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/tools/save_image.dart';
+import 'package:pica_comic/tools/pdf.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'fake_webdav.dart';
@@ -44,6 +47,22 @@ class _CountedDownload extends DownloadingHtComic {
 
   @override
   void start() => starts++;
+}
+
+class _InterruptedDownload extends DownloadingHtComic {
+  _InterruptedDownload(DownloadingHtComic item)
+      : super(item.comic, item.onFinish, item.onError, item.updateInfo, item.id) {
+    directory = item.directory;
+    links = {0: ['first', 'waiting']};
+  }
+
+  final waiting = Completer<void>();
+
+  @override
+  Stream<DownloadProgress> downloadImage(String link) async* {
+    if (link == 'waiting') await waiting.future;
+    yield DownloadProgress(1, 1, link, '', png);
+  }
 }
 
 /// The moment between the last page of a download and its library record.
@@ -156,6 +175,239 @@ void main() {
       db.dispose();
     };
   }
+
+  test('closing during an unwritable queue flush keeps the new task', () async {
+    addComic();
+    await settle();
+    final block = Directory('${manager.path}/newDownload.json.tmp')..createSync();
+    addComic('202', 'Next');
+    manager.dispose();
+    await settle();
+    block.deleteSync();
+    await manager.init();
+    expect(savedIds(), ['Ht201', 'Ht202']);
+    expect(manager.isQueued('Ht202'), isTrue);
+  });
+
+  test('a failed queue write is retried before reopening the library', () async {
+    addComic();
+    await settle();
+    final block = Directory('${manager.path}/newDownload.json.tmp')..createSync();
+    addComic('202', 'Next');
+    await settle();
+    expect(savedIds(), ['Ht201']);
+    block.deleteSync();
+    manager.dispose();
+    await manager.init();
+    expect(manager.downloading.map((item) => item.id), ['Ht201', 'Ht202']);
+    expect(savedIds(), ['Ht201', 'Ht202']);
+  });
+
+  test('a failed final queue write prevents a library swap', () async {
+    final staged = createLibrary();
+    manager.copyIndex(staged);
+    final block = Directory('${manager.path}/newDownload.json.tmp')..createSync();
+    final task = addComic();
+    await settle();
+    await expectLater(
+        manager.replaceLibrary(staged).then((finish) => finish(false)),
+        throwsA(isA<FileSystemException>()));
+    expect(manager.downloading.single, same(task));
+    block.deleteSync();
+    manager.dispose();
+    await manager.init();
+    expect(manager.isQueued(task.id), isTrue);
+  });
+
+  test('queue-only restore refuses to overwrite a local folder', () async {
+    addComic();
+    await settle();
+    final backup = await exportDataToFile(true, '${root.path}/collision.picadata');
+    manager.dispose();
+    appdata.settings[22] = createLibrary().path;
+    await manager.init();
+    final local = write('Finishing/private.txt')..writeAsBytesSync([9]);
+    await expectLater(importBackup(backup, manual: true), throwsA(anything));
+    expect(local.readAsBytesSync(), [9]);
+    expect(manager.downloading, isEmpty);
+  }, skip: zipMissing);
+
+  test('a queue-only backup restores partial pages and keeps local books', () async {
+    addComic();
+    await settle();
+    final backup = await exportDataToFile(true, '${root.path}/queued.picadata');
+    manager.dispose();
+    appdata.settings[22] = createLibrary().path;
+    await manager.init();
+    addComic('202', 'Local').onFinish!();
+    await settle();
+    final notices = <String>[];
+    await importBackup(backup, manual: true, onNotice: notices.add);
+    expect(manager.isQueued('Ht201'), isTrue);
+    expect(notices, isEmpty);
+    expect(manager.getImage('Ht202', 0, 0).readAsBytesSync(), png);
+    manager.dispose();
+    await manager.init();
+    expect(manager.downloading.single.id, 'Ht201');
+    await resume();
+    expect(manager.getImage('Ht201', 0, 0).readAsBytesSync(), png);
+    expect(manager.total, 2);
+  }, skip: zipMissing);
+
+  test('closing immediately after cancellation keeps recorded pages', () async {
+    addChapter(1).onFinish!();
+    await settle();
+    final retry = addChapter(1);
+    manager.cancel(retry.id);
+    manager.dispose();
+    await settle();
+    await manager.init();
+    expect(await chapters(), [0]);
+    expect(manager.getImage('series', 1, 0).readAsBytesSync(), png);
+  });
+
+  test('canceling a retry keeps every already recorded chapter', () async {
+    addChapter(1).onFinish!();
+    await settle();
+    final retry = addChapter(1);
+    retry.trackCreatedFile(write('Series/2/0.png'));
+    retry.links![2] = ['page'];
+    manager.cancel(retry.id);
+    await settle();
+    expect(await chapters(), [0]);
+    expect(manager.getImage('series', 1, 0).readAsBytesSync(), png);
+    expect(Directory('${manager.path}/Series/2').existsSync(), isFalse);
+  });
+
+  for (final first in [true, false]) {
+    test('R03 paused files stay owned after restart (first=$first)', () async {
+      final task = addComic();
+      final old = File('${task.path}/0.png');
+      await task.onStart();
+      final created = write('Finishing/1.png');
+      final changed = write('Finishing/2.png');
+      task.trackCreatedFile(created);
+      task.trackCreatedFile(changed);
+      changed.writeAsBytesSync([...png, 33]);
+      if (!first) {
+        final other = addChapter(1);
+        manager.downloading.removeLast();
+        manager.downloading.addFirst(other);
+      }
+      manager.pause();
+      await settle();
+      manager.dispose();
+      await manager.init();
+      expect(manager.isQueued(task.id), isTrue);
+      manager.cancel(task.id);
+      await settle();
+      expect(old.readAsBytesSync(), png);
+      expect(changed.readAsBytesSync(), [...png, 33]);
+      expect(created.existsSync(), isFalse);
+    });
+  }
+
+  test('S03 cancellation after interruption at first page removes that page', () async {
+    final task = _InterruptedDownload(addComic() as DownloadingHtComic);
+    final page = File('${task.path}/0.png')..deleteSync();
+    manager.downloading
+      ..removeLast()
+      ..add(task);
+    task.start();
+    await until(page.existsSync);
+    // Reopen exactly the queue that existed when the new page appeared.
+    final queue = File('${manager.path}/newDownload.json');
+    final atInterruption = queue.readAsBytesSync();
+    manager.pause();
+    task.waiting.complete();
+    await settle();
+    manager.dispose();
+    await manager.idle;
+    queue.writeAsBytesSync(atInterruption);
+    await manager.init();
+    expect(manager.isQueued(task.id), isTrue);
+    manager.cancel(task.id);
+    await settle();
+    expect(page.existsSync(), isFalse);
+  });
+
+  test('R03 directory and ownership are durable before the first page', () async {
+    final task = addComic();
+    await settle();
+    task.directory = null;
+    await task.onStart();
+    final queue = File('${manager.path}/newDownload.json');
+    final saved = jsonDecode(queue.readAsStringSync())['downloading'].single;
+    expect(saved['directory'], task.directory);
+    expect(saved['created'], isEmpty);
+  });
+
+  test('full export never takes over an existing part file', () async {
+    final out = '${root.path}/keep.picadata';
+    final other = File('$out.part')..writeAsStringSync('keep');
+    await exportDataToFile(true, out);
+    expect(other.readAsStringSync(), 'keep');
+    expect(File(out).lengthSync(), greaterThan(0));
+  }, skip: zipMissing);
+
+  test('a failed favorite image copy leaves no empty image on retry', () async {
+    final source = File('${root.path}/retry.png');
+    await expectLater(persistentCurrentImage(source, 'owner'),
+        throwsA(isA<FileSystemException>()));
+    source.writeAsBytesSync(png);
+    final saved = await persistentCurrentImage(source, 'owner');
+    expect(File(saved).readAsBytesSync(), png);
+  });
+
+  test('PDF export supports books without covers and skips partial files', () async {
+    final page = write('NoCover/0.PNG');
+    write('NoCover/.1-2.part');
+    final out = File('${root.path}/no-cover.pdf');
+    final font = File('fonts/NotoSansSC-Regular.ttf').readAsBytesSync();
+    await createPdfFromComic(
+        font: font.buffer.asByteData(),
+        title: 'No cover', comicPath: page.parent.path, savePath: out.path);
+    expect(out.readAsBytesSync().take(4), '%PDF'.codeUnits);
+  });
+
+  test('stale deletion metadata cannot remove a normal book directory', () async {
+    addComic().onFinish!();
+    await settle();
+    manager.dispose();
+    final db = sqlite3.open('${manager.path}/download.db');
+    db.execute("INSERT INTO pending_delete VALUES ('Finishing','Old','old',NULL)");
+    db.dispose();
+    await manager.init();
+    expect(manager.getImage('Ht201', 0, 0).readAsBytesSync(), png);
+  });
+
+  test('a restored task directory must be a single library folder', () async {
+    final map = addComic().toMap();
+    for (final name in ['.', '..', 'Book/chapter', 'Book\\chapter', '']) {
+      map['directory'] = name;
+      expect(() => downloadingItemFromMap(map, () {}, () {}, () async {}),
+          throwsFormatException);
+    }
+  });
+
+  test('a locked queue can be read again after unlocking', () async {
+    addComic();
+    await settle();
+    manager.dispose();
+    await settle();
+    final file = File('${manager.path}/newDownload.json');
+    final lock = file.openSync(mode: FileMode.append)
+      ..lockSync(FileLock.blockingExclusive);
+    try {
+      await manager.init();
+      expect(manager.queueNotice, isNotNull);
+    } finally {
+      lock.closeSync();
+    }
+    await manager.init();
+    expect(manager.isQueued('Ht201'), isTrue);
+    expect(savedIds(), ['Ht201']);
+  }, skip: !Platform.isWindows);
 
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
@@ -341,7 +593,9 @@ void main() {
     expect(manager.downloading, [same(next)], reason: 'shown as finished');
     expect(manager.isQueued('Ht201'), isTrue);
     manager.moveToFirst(task); // A page that was not updated yet.
-    addComic();
+    // A duplicate must not mutate the next task's directory in the fixture.
+    manager.addHtDownload(const HtComicInfo(
+        '201', '', 'Finishing', 'cat', 1, {}, '', 'u', '', 0, []));
     expect(manager.downloading, [same(next)]);
     // The next one waits, only one is written to the library at a time.
     manager.pause();

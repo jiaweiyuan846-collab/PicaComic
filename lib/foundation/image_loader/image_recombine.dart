@@ -84,6 +84,7 @@ Future<Uint8List> _segmentationPicture(_RecombinationTask data) async {
 
 Future<Uint8List> _recombineImageAndWriteFile(_RecombinationTask data) async {
   var bytes = await _segmentationPicture(data);
+  if (data.savePath == null) return bytes;
   var file = File(data.savePath!);
   if (file.existsSync()) {
     file.deleteSync();
@@ -123,7 +124,7 @@ class JmRecombine{
   static _RecombinationTask? _current;
 
   static Future<Uint8List> recombineImage(Uint8List imgData, String epsId,
-      String scrambleId, String bookId, String savePath) async{
+      String scrambleId, String bookId, [String? savePath]) async{
     Completer<Uint8List> completer = Completer();
     _RecombinationTask task =
       _RecombinationTask(imgData, epsId, scrambleId, bookId, completer, savePath);

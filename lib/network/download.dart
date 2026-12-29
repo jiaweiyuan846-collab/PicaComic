@@ -11,6 +11,7 @@ import 'dart:math';
 import 'package:flutter/widgets.dart' hide Row;
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -37,6 +38,7 @@ import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/page_files.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:pica_comic/tools/zip_check.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'nhentai_network/models.dart';
@@ -68,6 +70,8 @@ class IncompleteLibrary extends UnusableLibrary {
       ].join(separator);
 }
 
+enum LibraryContents { empty, queue, books }
+
 class DownloadManager with _DownloadDb implements Listenable {
   static DownloadManager? cache;
 
@@ -81,7 +85,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         _ => comic.eps.length,
       };
 
-  static ExpectedLayout _expectedLayout(DownloadedItem comic) {
+  static ExpectedLayout expectedLayout(DownloadedItem comic) {
     final chapters = switch (comic) {
       DownloadedComic() || DownloadedJmComic() => comic.downloadedEps,
       CustomDownloadedItem(chapters: != null) => comic.downloadedEps,
@@ -114,7 +118,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           isDownloading,
       (id, json) {
         final comic = _getComicFromJson(id, json, DateTime(0));
-        return comic == null ? null : _expectedLayout(comic);
+        return comic == null ? null : expectedLayout(comic);
       },
     );
   }
@@ -136,7 +140,7 @@ class DownloadManager with _DownloadDb implements Listenable {
             DateTime.fromMillisecondsSinceEpoch(row['time']), row['directory']);
         if (comic == null) continue;
         final id = row['id'] as String;
-        registerExpectedLayout(root, id, _expectedLayout(comic));
+        registerExpectedLayout(root, id, expectedLayout(comic));
         yield (
           id: id,
           title: comic.name,
@@ -231,6 +235,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///更换下载目录
   Future<String> updatePath(String newPath, {bool transform = true}) async {
+    if (!_retryQueue()) return queueNotice ?? '下载队列暂时无法读取';
     if (_changingPath ||
         _finishing.isNotEmpty ||
         downloading.isNotEmpty ||
@@ -259,8 +264,11 @@ class DownloadManager with _DownloadDb implements Listenable {
           transform && containsAppData(oldPath)) {
         return "下载目录不能与应用数据目录重叠".tl;
       }
-      if (_saveTimer != null) await _saveInfo(flush: true);
       await idle;
+      if ((_saveTimer != null || _writeFailed) &&
+          !await _saveInfo(flush: true)) {
+        throw const FileSystemException('Failed to save download queue');
+      }
       // Every change to the library is recorded in the database.
       int changes() =>
           oldDb.select("SELECT total_changes()").first.columnAt(0) as int;
@@ -288,7 +296,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           _db = sqlite3.open("$path/download.db");
           _db!.select("SELECT id FROM download LIMIT 1");
         } else {
-          await _getInfo();
+          _getInfo();
           await _initDb();
         }
         if (App.isAndroid) File("$path/.nomedia").createSync();
@@ -334,13 +342,75 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  static String _folderKey(String name) =>
+      name.replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase();
+
+  // A queue entry is not proof of ownership. Other tasks, including ones
+  // finishing now, and every recorded book have priority over cleanup.
+  bool folderInUse(DownloadingItem task, {bool cleaning = false}) {
+    final folder = task.directory;
+    if (folder == null || _db == null) return true;
+    final key = _folderKey(folder);
+    for (final row in _db!.select("SELECT id, directory FROM download")) {
+      if (_folderKey(row['directory']) == key && row['id'] != task.id) {
+        return true;
+      }
+    }
+    return _finishing.followedBy(downloading).any((other) =>
+        !identical(other, task) &&
+        (cleaning || other.id != task.id) &&
+        other.directory != null &&
+        _folderKey(other.directory!) == key);
+  }
+
+  static List<DownloadingItem> _backupQueue(Directory staged) {
+    final file = File("${staged.path}/newDownload.json");
+    if (!file.existsSync()) return const [];
+    try {
+      final tasks = jsonDecode(file.readAsStringSync())["downloading"] as List;
+      final queue = [
+        for (final task in tasks)
+          downloadingItemFromMap(task, () {}, () {}, () async {})
+      ];
+      final owners = <String, String>{};
+      for (final item in queue) {
+        final folder = item.directory;
+        if (folder == null) continue;
+        if (owners.putIfAbsent(_folderKey(folder), () => item.id) != item.id) {
+          throw const FormatException('Shared download folder');
+        }
+      }
+      return queue;
+    } on FileSystemException {
+      rethrow;
+    } catch (_) {
+      throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+    }
+  }
+
   /// Open the unpacked library in [staged] like [init] does, and check that
   /// every finished comic can be read. Throws an [UnusableLibrary] if not, or
   /// an [IncompleteLibrary] if that is only because some have missing pages.
   ///
   /// Libraries of old versions without a database get one here.
-  /// Returns false if there are no finished comics.
-  static Future<bool> checkLibrary(Directory staged) async {
+  /// Returns false if neither finished comics nor queued downloads exist.
+  static Future<bool> checkLibrary(Directory staged) async =>
+      await inspectLibrary(staged) != LibraryContents.empty;
+
+  static Future<LibraryContents> inspectLibrary(Directory staged,
+      {LibraryZip? archive,
+      void Function()? onUnknownLength,
+      void Function(String)? onNotice}) async {
+    for (final name in ['download.db', 'newDownload.json']) {
+      final matches = staged.listSync(followLinks: false).where(
+          (entry) => entry.name.toLowerCase() == name.toLowerCase()).toList();
+      if (matches.isEmpty) continue;
+      if (matches.length != 1 || matches.single is! File) {
+        throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+      }
+      final target = File('${staged.path}/$name');
+      if (!target.existsSync()) matches.single.renameSync(target.path);
+    }
     final hadIndex = File("${staged.path}/download.db").existsSync();
     final manager = DownloadManager._create()..path = staged.path;
     try {
@@ -364,6 +434,14 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (isDeviceError(e)) rethrow;
         throw UnusableLibrary("备份的下载索引无法打开".tl);
       }
+      // A full backup can carry pending tasks as well. Never replace the
+      // current library if only part of that queue can be reconstructed.
+      final queue = _backupQueue(staged);
+      final queued = queue.isNotEmpty;
+      final owners = <String, String>{};
+      for (final item in queue) {
+        if (item.directory != null) owners[_folderKey(item.directory!)] = item.id;
+      }
       if (!hadIndex) {
         // Left there because it could not be read.
         for (final item in staged.listSync().whereType<Directory>()) {
@@ -371,7 +449,7 @@ class DownloadManager with _DownloadDb implements Listenable {
             throw UnusableLibrary("${"备份中有无法识别的下载记录".tl}: ${item.name}");
           }
         }
-        if (rows.isEmpty) {
+        if (rows.isEmpty && !queued) {
           throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
         }
       }
@@ -389,7 +467,8 @@ class DownloadManager with _DownloadDb implements Listenable {
         } catch (_) {
           // reported below
         }
-        if (comic == null) {
+        if (comic == null ||
+            owners.putIfAbsent(_folderKey(folder), () => row["id"]) != row["id"]) {
           throw UnusableLibrary(
               "${"备份中有无法识别的下载记录".tl}: ${row["title"] ?? row["id"]}");
         }
@@ -411,21 +490,32 @@ class DownloadManager with _DownloadDb implements Listenable {
             List<int>.from(comic.downloadedEps),
           _ => null,
         };
+        if (chapters != null || (comic.pageCount ?? 0) <= 0) {
+          onUnknownLength?.call();
+        }
         specs.add((
           comic.name,
-          "${staged.path}/$folder",
+          archive == null ? "${staged.path}/$folder" : "download/$folder",
           chapters,
           _rawEpCount(comic),
           chapters == null ? comic.pageCount : null,
         ));
       }
-      final (missing, unclear) =
-          await Isolate.run(() => _findMissingInLibrary(specs));
+      final files = archive?.files.toList();
+      final (missing, images) =
+          await Isolate.run(() => _findMissingInLibrary(specs, files));
+      var unsupported = 0;
       final watch = Stopwatch()..start();
-      for (final (comic, label, filePath) in unclear) {
+      for (final (comic, label, filePath) in images) {
         if (missing.containsKey(comic)) continue;
-        if (!await canDecode(await File(filePath).readAsBytes())) {
-          missing[comic] = label;
+        final data = await (archive?.read(filePath) ?? File(filePath).readAsBytes());
+        switch (await inspectBackupImage(data)) {
+          case BackupImage.valid:
+            break;
+          case BackupImage.unsupported:
+            unsupported++;
+          case BackupImage.damaged:
+            missing[comic] = label;
         }
         if (watch.elapsedMilliseconds > 6) {
           await Future.delayed(Duration.zero);
@@ -440,45 +530,61 @@ class DownloadManager with _DownloadDb implements Listenable {
             ], ", ")}",
             {for (final i in comics) rows[i]["id"]: specs[i].$1});
       }
-      return rows.isNotEmpty;
+      if (unsupported > 0) {
+        onNotice?.call('$unsupported 张图片无法在本机解码，已按原样保留');
+      }
+      if (rows.isNotEmpty) return LibraryContents.books;
+      return queued ? LibraryContents.queue : LibraryContents.empty;
     } finally {
       manager._db?.dispose();
     }
   }
 
-  /// Checks every comic's folders and page images in one isolate pass.
-  /// Returns the first missing or truncated page of each comic, by its index
-  /// in [specs], and all images whose completeness can only be confirmed by
-  /// [canDecode] on the main isolate.
+  /// List the files in an isolate, then read and decode one page at a time.
   static (Map<int, String>, List<(int, String, String)>)
       _findMissingInLibrary(
-          List<(String, String, List<int>?, int, int?)> specs) {
+          List<(String, String, List<int>?, int, int?)> specs,
+          List<(String, int)>? files) {
+    final archived = <String, Map<int, String>>{};
+    if (files != null) {
+      for (final (path, size) in files) {
+        if (!path.startsWith('download/')) continue;
+        final slash = path.lastIndexOf('/');
+        final dir = path.substring(0, slash);
+        final pages = archived.putIfAbsent(dir, () => {});
+        final page = pageNumber(path.substring(slash + 1));
+        if (page != null && (size > 0 || !pages.containsKey(page))) {
+          pages[page] = path;
+        }
+      }
+    }
     final missing = <int, String>{};
-    final unclear = <(int, String, String)>[];
+    final images = <(int, String, String)>[];
     String? check(int comic) {
       final (_, comicPath, chapters, epCount, pageCount) = specs[comic];
-      if (!Directory(comicPath).existsSync()) return comicPath.split("/").last;
+      if (files == null && !Directory(comicPath).existsSync()) {
+        return comicPath.split("/").last;
+      }
       var checked = 0;
       for (final chapter in chapters ?? const [-1]) {
         final name = chapters == null ? "" : "${chapter + 1}/";
-        final directory = Directory("$comicPath/$name");
-        if (!directory.existsSync()) {
+        final path = chapters == null ? comicPath : '$comicPath/${chapter + 1}';
+        final directory = Directory(path);
+        if (files == null ? !directory.existsSync() : !archived.containsKey(path)) {
           // Old records can contain chapter indices outside the raw chapter list.
           if (chapter < 0 || chapter >= epCount) continue;
           return name;
         }
         // Numbered without gaps, starting with 0. That the last ones are
         // missing can only be seen when their number is known.
-        final pages = pageFiles(directory);
+        final pages = files == null
+            ? pageFiles(directory).map((i, file) => MapEntry(i, file.path))
+            : archived[path]!;
         final count = max(pages.length, pageCount ?? 1);
         for (int i = 0; i == 0 || i < count; i++) {
           final file = pages[i];
-          if (file == null || file.lengthSync() == 0) return "$name${i + 1}";
-          final whole = isWholeImage(file.readAsBytesSync());
-          if (whole == false) return "$name${i + 1}";
-          if (whole == null) {
-            unclear.add((comic, "$name${i + 1}", file.path));
-          }
+          if (file == null) return "$name${i + 1}";
+          images.add((comic, "$name${i + 1}", file));
         }
         checked++;
       }
@@ -488,7 +594,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     for (int i = 0; i < specs.length; i++) {
       if (check(i) case final label?) missing[i] = label;
     }
-    return (missing, unclear);
+    return (missing, images);
   }
 
   /// Remove [ids] from the unpacked library in [staged]. Returns whether other
@@ -516,7 +622,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           directory.deleteSync(recursive: true);
         }
       }
-      return left.isNotEmpty;
+      return left.isNotEmpty || _backupQueue(staged).isNotEmpty;
     } finally {
       db.dispose();
     }
@@ -528,7 +634,8 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Nothing is deleted before the returned function is called with true.
   /// Calling it with false puts everything back.
   Future<Future<void> Function(bool success)> replaceLibrary(Directory staged,
-      {Iterable<String> keep = const []}) async {
+      {Iterable<String> keep = const [], LibraryContents? checked}) async {
+    if (!_retryQueue()) throw FileSystemException(queueNotice ?? '下载队列暂时无法读取');
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final root = path!;
     if (overlapsAppData(root)) {
@@ -577,12 +684,14 @@ class DownloadManager with _DownloadDb implements Listenable {
         incoming.createSync();
         await copyDirectory(staged, incoming);
       }
-      await _saveInfo(flush: true);
+      if (!await _saveInfo(flush: true)) {
+        throw const FileSystemException('Failed to save download queue');
+      }
       for (final row in _db!.select("SELECT directory FROM download")) {
         owned.add(sanitizeFileName(row["directory"]));
       }
       for (final item in _finishing.followedBy(downloading)) {
-        if (item.directory != null) owned.add(item.directory!);
+        if (!item.restored && item.directory != null) owned.add(item.directory!);
       }
       if (recycleBin.exists) {
         for (final row in recycleBin.entries) {
@@ -591,11 +700,54 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
       // Only these, the user can have a folder with such a name as well.
       for (final row in _db!.select("SELECT staged FROM pending_delete")) {
-        owned.add(row["staged"]);
+        final staged = row["staged"];
+        if (staged is String && _isStagedName(staged)) owned.add(staged);
       }
-      final names = [for (final item in incoming.listSync()) item.name];
+      final names = {for (final item in incoming.listSync()) item.name};
+      // Only a checked, nonempty index can authorize moving existing books.
+      // The spelling returned by a case-insensitive filesystem is irrelevant.
+      final contents = checked ?? await inspectLibrary(incoming);
+      if (contents == LibraryContents.empty) {
+        throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
+      }
+      final queueOnly = contents == LibraryContents.queue;
+      if (!queueOnly) {
+        final db = sqlite3.open("${incoming.path}/download.db",
+            mode: OpenMode.readOnly);
+        try {
+          if (db.select("SELECT id FROM download LIMIT 1").isEmpty) {
+            throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+          }
+        } finally {
+          db.dispose();
+        }
+      }
+      if (queueOnly) {
+        final queue = _backupQueue(incoming);
+        if (queue.isEmpty || downloading.isNotEmpty || _finishing.isNotEmpty ||
+            queue.any((item) => isExists(item.id))) {
+          throw StateError("请在下载任务完成后进行操作".tl);
+        }
+        owned.retainAll({"newDownload.json"});
+        names
+          ..clear()
+          ..add("newDownload.json");
+        for (final task in queue) {
+          final folder = task.directory;
+          if (folder == null) continue;
+          if (!isLibraryFolderName(folder) ||
+              sanitizeFileName(folder) != folder ||
+              FileSystemEntity.typeSync("$root/$folder", followLinks: false) !=
+                  FileSystemEntityType.notFound) {
+            throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+          }
+          if (Directory("${incoming.path}/$folder").existsSync()) {
+            names.add(folder);
+          }
+        }
+      }
       final comics = [
-        for (final id in keep)
+        for (final id in queueOnly ? const <String>[] : keep)
           ..._db!.select("SELECT * FROM download WHERE id = ?", [id])
       ];
       final series = seriesNames;
@@ -606,7 +758,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       closed = true;
       dispose();
       await idle;
-      for (final name in {...owned, ...names}) {
+      for (final name in queueOnly ? owned : {...owned, ...names}) {
         if (moveItem("$root/$name", "${previous.path}/$name")) moved.add(name);
       }
       // The backup can use the folder of a comic that is kept for another one.
@@ -679,31 +831,85 @@ class DownloadManager with _DownloadDb implements Listenable {
     };
   }
 
-  ///读取数据, 获取未完成的下载和已下载的漫画ID
-  Future<void> _getInfo() async {
-    //读取数据
-    var file = File("$path${pathSep}newDownload.json");
-    if (!file.existsSync()) {
-      await _saveInfo();
-    } else {
-      try {
-        var json = const JsonDecoder().convert(file.readAsStringSync());
-        for (var item in json["downloading"]) {
-          try {
-            downloading.add(
-                downloadingItemFromMap(item, _onFinish, _onError, _saveInfo));
-          } catch (e, s) {
-            // 单个任务损坏或其漫画源已移除时, 保留其它任务
-            LogManager.addLog(LogLevel.error, "IO",
-                "Failed to restore a download task\n$e\n$s");
+  Timer? _retryRead;
+  String? queueNotice;
+
+  @override
+  Future<List<DownloadedItem>> loadAll(
+      [String order = 'time', String direction = 'desc']) async {
+    final items = await super.loadAll(order, direction);
+    final notice = queueNotice;
+    if (notice != null && App.globalContext != null) {
+      queueNotice = null;
+      showToast(message: notice);
+    }
+    return items;
+  }
+
+  // Decode separately from the file read. Invalid UTF-8 is damaged content,
+  // but a sharing violation is temporary and must block all queue writes.
+  void _getInfo() {
+    _retryRead?.cancel();
+    _retryRead = null;
+    final file = File("$path/newDownload.json");
+    final recovery = File("${file.path}.recovery");
+    try {
+      for (final input in [recovery, file]) {
+        if (!input.existsSync()) continue;
+        final bytes = input.readAsBytesSync();
+        final loaded = <DownloadingItem>[];
+        var damaged = false;
+        try {
+          final tasks = jsonDecode(utf8.decode(bytes))["downloading"] as List;
+          for (final task in tasks) {
+            try {
+              loaded.add(downloadingItemFromMap(
+                  task, _onFinish, _onError, _saveInfo)..restored = true);
+            } catch (_) {
+              damaged = true;
+            }
           }
+        } catch (_) {
+          damaged = true;
         }
-      } catch (e, s) {
-        LogManager.addLog(LogLevel.error, "IO",
-            "Failed to read downloaded information\n$e\n$s");
-        file.deleteSync();
-        await _saveInfo();
+        if (damaged) {
+          final saved = File('${input.path}.${DateTime.now().microsecondsSinceEpoch}.bad');
+          saved.createSync(exclusive: true);
+          saved.writeAsBytesSync(bytes, flush: true);
+          queueNotice = '部分下载任务无法读取，原队列已保留';
+          if (input == recovery && loaded.isEmpty) {
+            recovery.deleteSync();
+            continue;
+          }
+        } else if (input == recovery) {
+          queueNotice = '已恢复上次未能保存的下载队列';
+        }
+        downloading.addAll(loaded);
+        if (damaged || input == recovery) _saveInfo();
+        return;
       }
+      _saveInfo();
+    } on FileSystemException {
+      if (_changingPath) rethrow;
+      queueNotice = '下载队列暂时无法读取，稍后自动重试';
+      _retryRead = Timer(const Duration(seconds: 2), _retryQueue);
+    }
+  }
+
+  bool _retryQueue() {
+    if (_retryRead == null) return true;
+    queueNotice = null;
+    _getInfo();
+    if (_retryRead != null) return false;
+    _reconcileQueue();
+    notifyListeners();
+    return true;
+  }
+
+  void _reconcileQueue() {
+    downloading.removeWhere(_isRecorded);
+    for (final item in downloading) {
+      item.finishingAt = null;
     }
   }
 
@@ -761,6 +967,20 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   void dispose() {
     _runInit = false;
+    _DownloadDb._cache.clear();
+    _downloadedFileName.clear();
+    _retryRead?.cancel();
+    _retryRead = null;
+    queueNotice = null;
+    // A new empty library also schedules a timer, but has no changes to save.
+    final pendingProgress = _saveTimer != null &&
+        (_finishing.isNotEmpty || downloading.isNotEmpty);
+    if (_db != null && (pendingProgress || _writing != null || _writeFailed)) {
+      // Keep the old queue alive until this last write, even if the pending
+      // write fails after dispose. Do not reuse a blocked .tmp file.
+      unawaited(_writeInfo(closing: true));
+    }
+    _writeFailed = false;
     _saveTimer?.cancel();
     _saveTimer = null;
     if (path != null) clearExpectedLayouts(path);
@@ -776,16 +996,22 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///初始化下载管理器
   Future<void> init() async {
-    if (_runInit) return;
+    if (_runInit) {
+      _retryQueue();
+      return;
+    }
     _runInit = true;
-    await _getPath();
-    await _getInfo();
-    await _initDb();
-    // Only drop tasks marked as finishing whose library record was written at
-    // or after that mark; unmarked or uncertain tasks stay in the queue.
-    downloading.removeWhere(_isRecorded);
-    for (final item in downloading) {
-      item.finishingAt = null;
+    try {
+      await _writing;
+      await _getPath();
+      _getInfo();
+      await _initDb();
+      _reconcileQueue();
+    } catch (_) {
+      _db?.dispose();
+      _db = null;
+      dispose();
+      rethrow;
     }
   }
 
@@ -809,6 +1035,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Returns the folders of the finished comics that no download is changing,
   /// and those of their chapters.
   Set<String> copyIndex(Directory target) {
+    if (!_retryQueue()) throw FileSystemException(queueNotice ?? '下载队列暂时无法读取');
     final index = File("$path/download.db");
     if (index.existsSync()) index.copySync("${target.path}/download.db");
     final queue = File("${target.path}/newDownload.json");
@@ -845,6 +1072,15 @@ class DownloadManager with _DownloadDb implements Listenable {
   List<DownloadingItem>? _writeFinishing;
 
   bool _writeQueued = false;
+  bool _writeFailed = false;
+
+  /// Persist the resolved folder and ownership list before writing into it.
+  Future<void> saveDownloadStart(DownloadingItem item) async {
+    if (!downloading.any((e) => identical(item, e))) return;
+    if (!await _writeInfo()) {
+      throw const FileSystemException('Could not save the download queue');
+    }
+  }
 
   ///储存当前的下载队列信息, 每完成一张图片的下载调用一次
   ///
@@ -866,13 +1102,14 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   /// 依次写入, 并且先写入临时文件, 避免中断后留下损坏的队列
-  Future<bool> _writeInfo() {
+  Future<bool> _writeInfo({bool closing = false}) {
+    if (_retryRead != null) return Future.value(false);
     // [dispose] can replace all of them before it is written.
     final finishing = _finishing;
     final queue = downloading;
     final file = "$path${pathSep}newDownload.json";
     // 批量添加任务时, 尚未开始的写入会包含之后的变化
-    if (_writeQueued && identical(_writeFinishing, finishing)) {
+    if (!closing && _writeQueued && identical(_writeFinishing, finishing)) {
       return _writing!;
     }
     _writeQueued = true;
@@ -884,17 +1121,33 @@ class DownloadManager with _DownloadDb implements Listenable {
         _writeFinishing = null;
       }
       var saved = false;
+      File? reserved;
       try {
-        var temp = File("$file.tmp");
+        if (closing) {
+          reserved = await File('$file.${DateTime.now().microsecondsSinceEpoch}.tmp')
+              .create(exclusive: true);
+        }
+        final temp = reserved ?? File("$file.tmp");
         await temp.writeAsString(_encodeQueue(finishing.followedBy(queue)),
             flush: true);
-        await temp.rename(file);
+        try {
+          await temp.rename(file);
+          await File('$file.recovery').deleteIgnoreError();
+        } on FileSystemException {
+          if (!closing) rethrow;
+          // The fully flushed snapshot can survive a locked destination.
+          await temp.rename('$file.recovery');
+        }
         saved = true;
       } catch (e, s) {
         LogManager.addLog(
             LogLevel.error, "IO", "Failed to save download queue\n$e\n$s");
       }
-      if (identical(_writing, current)) _writing = null;
+      if (!saved) await reserved?.deleteIgnoreError();
+      if (identical(_writing, current)) {
+        if (identical(_finishing, finishing)) _writeFailed = !saved;
+        _writing = null;
+      }
       return saved;
     });
     return _writing = current;
@@ -933,6 +1186,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     void remove() => finishing.removeWhere((e) => identical(e, task));
     try {
       final dir = task.directory!;
+      if (folderInUse(task)) throw StateError('Download directory in use');
       final existingTime = _dbTime(task.id);
       final now = DateTime.now().millisecondsSinceEpoch;
       final startedAt =
@@ -969,6 +1223,7 @@ class DownloadManager with _DownloadDb implements Listenable {
                   Directory("$path/$dir/${ep + 1}").existsSync()));
         }
       }
+      if (folderInUse(task)) throw StateError('Download directory in use');
       final recordedAt = max(DateTime.now().millisecondsSinceEpoch, startedAt);
       _addToDb(item, dir, DateTime.fromMillisecondsSinceEpoch(recordedAt));
       task.finishingAt = null;
@@ -1012,6 +1267,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     // The queue of another library must not be written.
     if (!identical(queue, downloading)) return;
     await _saveInfo(flush: true);
+    if (!identical(queue, downloading)) return;
     StateController.findOrNull<DownloadPageLogic>()?.onDownloadFinished();
     if (downloading.isNotEmpty) {
       //清除已完成的任务, 开始下一个任务. 保存时可能已被暂停, 或已重新开始
@@ -1028,6 +1284,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     isDownloading = false;
     // Empty while the last one is added to the library.
     downloading.firstOrNull?.pause();
+    if (downloading.isNotEmpty) unawaited(_writeInfo());
   }
 
   ///出现错误时调用此函数
@@ -1056,6 +1313,9 @@ class DownloadManager with _DownloadDb implements Listenable {
       downloading.first.stop();
       downloading.removeFirst();
     } else {
+      for (final item in downloading.where((e) => e.id == id)) {
+        item.cleanCanceledFiles();
+      }
       downloading.removeWhere((element) => element.id == id);
     }
 
@@ -1075,25 +1335,69 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool isQueued(String id) =>
       _finishing.followedBy(downloading).any((e) => e.id == id);
 
-  /// 高清版本已覆盖原图, 重新统计大小并丢弃旧图片的缓存
-  Future<void> pagesReplaced(Iterable<String> ids) async {
-    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
-    for (var id in ids) {
-      var comic = _getComicWithDb(id);
-      if (comic == null) continue;
-      comic.comicSize = await getFolderSize(
-          Directory("$path/${getDirectory(id)}"));
-      _addToDb(comic, comic.directory!, comic.time);
+  /// Pin the database instance and each selected record for a long-running
+  /// operation. A library restore may reuse a directory and even a book id.
+  bool Function(String id) captureBooks(String root, Map<String, String> books) {
+    final db = _db;
+    if (db == null || root != path || _changingPath) return (_) => false;
+    (String, int, String)? read(String id) {
+      final row = db.select(
+          'SELECT directory, time, json FROM download WHERE id = ?', [id]).firstOrNull;
+      if (row == null || sanitizeFileName(row['directory']) != books[id]) return null;
+      return (row['directory'] as String, row['time'] as int, row['json'] as String);
     }
-    PaintingBinding.instance.imageCache.clear();
-    libraryChanged();
+
+    final before = {for (final id in books.keys) id: read(id)};
+    return (id) => identical(db, _db) && path == root && !_changingPath &&
+        before[id] != null && read(id) == before[id] && !isQueued(id);
   }
+
+  /// Capture the books before the first asynchronous step of a batch.
+  Future<void> Function() preparePagesReplaced(Iterable<String> ids) {
+    if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
+    final db = _db!;
+    final root = path!;
+    final rows = [
+      for (final id in ids)
+        ...db.select('SELECT * FROM download WHERE id = ?', [id])
+    ];
+    bool current() => !_changingPath && identical(db, _db) && root == path;
+    return () async {
+      for (final row in rows) {
+        if (!current()) return;
+        final comic = _DownloadDb._fromRow(row);
+        if (comic == null) continue;
+        final folder = sanitizeFileName(row['directory']);
+        comic.comicSize = await getFolderSize(Directory('$root/$folder'));
+        if (!current()) return;
+        // A removal or a replacement can race the size calculation. Never
+        // insert a missing row or change the current book's directory.
+        db.execute(
+            'UPDATE download SET size = ?, json = ? '
+            'WHERE id = ? AND directory = ? AND time = ? AND json = ?', [
+          comic.comicSize, jsonEncode(comic.toJson()), row['id'],
+          row['directory'], row['time'], row['json']
+        ]);
+      }
+      if (!current()) return;
+      PaintingBinding.instance.imageCache.clear();
+      libraryChanged();
+    };
+  }
+
+  Future<void> pagesReplaced(Iterable<String> ids) =>
+      preparePagesReplaced(ids)();
 
   Future<DownloadedItem?> getComicOrNull(String id) async {
     return _getComicWithDb(id);
   }
 
   static const _pendingDeletePrefix = '.pica-del-';
+
+  static bool _isStagedName(String name) =>
+      name.startsWith(_pendingDeletePrefix) &&
+      name.length > _pendingDeletePrefix.length &&
+      isLibraryFolderName(name);
 
   /// Atomically rename [source] into a `.pica-del-*` directory at the library
   /// root after recording the intent in `pending_delete`. If renaming fails
@@ -1165,6 +1469,14 @@ class DownloadManager with _DownloadDb implements Listenable {
       final target = row['target'] as String;
       final id = row['id'] as String;
       final ep = row['ep'] as int?;
+      final parts = target.split('/');
+      if (!_isStagedName(staged) ||
+          !isLibraryFolderName(parts.first) ||
+          (ep == null
+              ? parts.length != 1
+              : ep < 0 || parts.length != 2 || parts.last != '${ep + 1}')) {
+        continue;
+      }
       final stagedDir = Directory('$path/$staged');
       final origDir = Directory('$path/$target');
 
@@ -1213,6 +1525,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       downloading.removeWhere((e) {
         if (identical(e, first) || !targets.contains(e.id)) return false;
         e.pause();
+        e.cleanCanceledFiles();
         return true;
       });
       if (downloading.length != before) {
@@ -1415,6 +1728,10 @@ DownloadingItem downloadingItemFromMap(
 extension AddDownloadExt on DownloadManager {
   void _enqueue(DownloadingItem item) {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
+    if (!_retryQueue()) {
+      _onError();
+      return;
+    }
     // Already complete, only more chapters can be added.
     if (!item.haveEps && _finishing.contains(item)) return;
     downloading.addLast(item);

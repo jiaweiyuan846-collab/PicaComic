@@ -19,6 +19,7 @@ import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,7 +32,7 @@ class _Item extends DownloadingItem {
   _Item(String id, {this.cover = '', this.image})
       : super.fromMap({
           'id': id,
-          'type': DownloadType.hitomi.index,
+          'type': DownloadType.htmanga.index,
           'directory': id,
           '_downloadedNum': 0,
           '_downloadingEp': 0,
@@ -64,7 +65,10 @@ class _Item extends DownloadingItem {
   String get title => id;
 
   @override
-  Map<String, dynamic> toMap() => toBaseMap();
+  Map<String, dynamic> toMap() => toBaseMap()
+    ..['comic'] = HtComicInfo(id, '', id, 'cat', 2, const {}, '', 'u', '', 0,
+            const [])
+        .toJson();
 
   @override
   Future<Map<int, List<String>>> getLinks() => throw UnimplementedError();
@@ -219,6 +223,12 @@ void main() {
       for (int i = 0; i < 200; i++) {
         write('running/$i.png', [...png, ...List.filled(20000, i)]);
       }
+      final saved = <String>{};
+      addTearDown(() {
+        for (final name in saved) {
+          if (File(name).existsSync()) File(name).deleteSync();
+        }
+      });
       for (int round = 0; round < 3; round++) {
         var done = false;
         final export = exportDataToFile(true, out)
@@ -237,9 +247,12 @@ void main() {
             page.path;
           }
         }
-        expect(await export, out);
+        final path = await export;
+        if (round == 0) expect(path, out);
+        expect(saved.add(path), isTrue);
+        expect(saved.every((name) => File(name).existsSync()), isTrue);
       }
-      final (names, _) = await unpack(out);
+      final (names, _) = await unpack(saved.last);
       expect(names, containsAll(['download/book/0.png', 'appdata']));
     });
 
@@ -259,8 +272,10 @@ void main() {
       // The previous backup is only replaced by a complete one.
       expect(File(out).readAsStringSync(), 'the previous backup');
       expect(File('$out.part').existsSync(), isFalse);
-      expect(await exportDataToFile(true, out), out);
-      expect((await unpack(out)).$1, contains('download/book/0.png'));
+      final saved = await exportDataToFile(true, out);
+      expect(saved, isNot(out));
+      expect(File(out).readAsStringSync(), 'the previous backup');
+      expect((await unpack(saved)).$1, contains('download/book/0.png'));
     }, skip: !Platform.isWindows);
 
     test('nothing stays behind after an export', () async {
@@ -409,6 +424,35 @@ void main() {
         await manager.idle;
         expect(folder.existsSync(), isFalse);
       }
+    });
+
+    test('R13 a slow but progressing cover still reaches disk', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final response = request.response;
+        response.contentLength = png.length;
+        response.add(png.take(10).toList());
+        await response.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 11300));
+        response.add(png.skip(10).toList());
+        await response.close();
+      });
+      final item = _Item('slow', cover: 'http://127.0.0.1:${server.port}/cover');
+      await item.downloadCover();
+      expect(File('${item.path}/cover.jpg').readAsBytesSync(), png);
+    });
+
+    test('a disconnected cover server does not abort the download', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+      });
+      final item = _Item('book', cover: 'http://127.0.0.1:${server.port}/cover');
+      await item.downloadCover();
+      expect(File('${item.path}/cover.jpg').existsSync(), isFalse);
     });
 
     test('a late cover does not bring a canceled download back', () async {

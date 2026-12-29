@@ -12,7 +12,10 @@ import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
+import 'package:pica_comic/tools/io_tools.dart' show directoriesOverlap, isUnfinishedDownload, sameContent;
+import 'package:pica_comic/tools/page_files.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 const String kIosFilesBackupFolderName = 'PicaComic_Backup';
@@ -34,6 +37,7 @@ class IosBackupProgress {
   final int copiedFiles;
   final int skippedFiles;
   final String currentComicName;
+  final int verifiedPages;
   final bool isDone;
   final bool isCancelled;
   final String? errorMessage;
@@ -47,6 +51,7 @@ class IosBackupProgress {
     required this.copiedFiles,
     required this.skippedFiles,
     required this.currentComicName,
+    this.verifiedPages = 0,
     this.isDone = false,
     this.isCancelled = false,
     this.errorMessage,
@@ -143,7 +148,7 @@ Future<bool> clearIosFilesBackup() async {
   }
   final downloadPath = downloadManager.path;
   if (downloadPath != null &&
-      Directory(downloadPath).absolute.path == backupRoot.absolute.path) {
+      directoriesOverlap(downloadPath, backupRoot.path)) {
     throw StateError('Refusing to delete active download directory.');
   }
   if (!await backupRoot.exists()) {
@@ -160,11 +165,20 @@ Future<IosBackupProgress> runIosFilesBackup({
   required IosBackupCancelToken cancelToken,
   required void Function(IosBackupProgress progress) onProgress,
 }) async {
-  if (downloadManager.path == null) {
-    await downloadManager.init();
-  }
-  final downloadBasePath = downloadManager.path;
-  if (downloadBasePath == null || downloadBasePath.isEmpty) {
+  final Directory backupRoot;
+  final String downloadBasePath;
+  try {
+    if (downloadManager.path == null) await downloadManager.init();
+    downloadBasePath = downloadManager.path ?? '';
+    if (downloadBasePath.isEmpty) {
+      throw StateError('Download directory is not initialized.');
+    }
+    backupRoot = await getIosFilesBackupRoot();
+    if (directoriesOverlap(downloadBasePath, backupRoot.path)) {
+      throw StateError('Backup and download directories overlap.');
+    }
+    await backupRoot.create(recursive: true);
+  } catch (e) {
     final err = IosBackupProgress(
       totalComics: comics.length,
       completedComics: 0,
@@ -175,14 +189,11 @@ Future<IosBackupProgress> runIosFilesBackup({
       skippedFiles: 0,
       currentComicName: '',
       isDone: true,
-      errorMessage: 'Download directory is not initialized.',
+      errorMessage: e.toString(),
     );
     onProgress(err);
     return err;
   }
-
-  final backupRoot = await getIosFilesBackupRoot();
-  await backupRoot.create(recursive: true);
 
   final usedLowerFolderNames = <String>{};
   int completedComics = 0;
@@ -191,7 +202,9 @@ Future<IosBackupProgress> runIosFilesBackup({
   int failedComics = 0;
   int copiedFiles = 0;
   int skippedFiles = 0;
+  int ignoredAttachments = 0, unsupportedImages = 0;
   String currentComicName = '';
+  int verifiedPages = 0;
   DateTime lastUiEmit = DateTime.fromMillisecondsSinceEpoch(0);
 
   void emit({bool force = false, bool isDone = false, bool isCancelled = false}) {
@@ -210,6 +223,7 @@ Future<IosBackupProgress> runIosFilesBackup({
         copiedFiles: copiedFiles,
         skippedFiles: skippedFiles,
         currentComicName: currentComicName,
+        verifiedPages: verifiedPages,
         isDone: isDone,
         isCancelled: isCancelled,
       ),
@@ -221,8 +235,10 @@ Future<IosBackupProgress> runIosFilesBackup({
       break;
     }
     currentComicName = comic.name;
+    verifiedPages = 0;
     emit(force: true);
 
+    _BookUpdate? pending;
     try {
       final srcDir = await _resolveSourceComicDir(downloadBasePath, comic);
       if (srcDir == null || !await srcDir.exists()) {
@@ -237,6 +253,24 @@ Future<IosBackupProgress> runIosFilesBackup({
         continue;
       }
 
+      final update = pending = _BookUpdate(await backupRoot.createTemp('.pica-'));
+      final requiredPages = <String>{};
+      final layout = DownloadManager.expectedLayout(comic);
+      final chapters = layout.chapters ?? const [0];
+      if (chapters.isEmpty) throw const FormatException('No chapters');
+      for (final chapter in chapters) {
+        final dir = chapter == 0 ? srcDir : Directory('${srcDir.path}/$chapter');
+        final pages = pageFiles(dir);
+        if (pages.isEmpty || pages.length < (layout.pageCount ?? 1)) {
+          throw const FormatException('Missing comic pages');
+        }
+        for (var i = 0; i < pages.length; i++) {
+          final page = pages[i];
+          if (page == null) throw const FormatException('Missing comic page');
+          requiredPages.add(page.absolute.uri.toString());
+        }
+      }
+
       final folderName = await _resolveComicDestFolderName(
         backupRoot: backupRoot,
         comic: comic,
@@ -245,7 +279,7 @@ Future<IosBackupProgress> runIosFilesBackup({
       final destComicDir = Directory(
         '${backupRoot.path}${Platform.pathSeparator}$folderName',
       );
-      await destComicDir.create(recursive: true);
+      update.checkFolder(destComicDir);
 
       final entries = await srcDir.list(followLinks: false).toList();
       final coverFiles = <File>[];
@@ -255,7 +289,7 @@ Future<IosBackupProgress> runIosFilesBackup({
 
       for (final entity in entries) {
         final name = entity.name;
-        if (name.startsWith('.')) {
+        if (_skipBackupEntry(entity)) {
           continue;
         }
         if (entity is File) {
@@ -311,18 +345,13 @@ Future<IosBackupProgress> runIosFilesBackup({
         }
       }
 
-      // Write metadata early so interrupted backups still claim this folder ID for incremental resume.
       final metadataFile = File(
         '${destComicDir.path}${Platform.pathSeparator}$kIosFilesMetadataFileName',
       );
-      final hadMetadataBefore = await metadataFile.exists();
-      if (!hadMetadataBefore) {
-        await _writeComicMetadata(
-          metadataFile: metadataFile,
-          comic: comic,
-          chapters: chapterEntries,
-          complete: false,
-        );
+      update.watch(metadataFile);
+      final hadMetadataBefore = metadataFile.existsSync();
+      if (hadMetadataBefore && await _readMetadataComicId(metadataFile) != comic.id) {
+        throw StateError('Backup owner changed');
       }
 
       int copiedInComic = 0;
@@ -330,26 +359,29 @@ Future<IosBackupProgress> runIosFilesBackup({
       bool cancelledMidComic = false;
 
       Future<bool> copyOne(File src, File dst) async {
+        final key = src.absolute.uri.toString();
         final outcome = await _copyFileStreaming(
           src,
           dst,
+          update,
+          requiredPage: requiredPages.contains(key),
+          onUnsupported: () => unsupportedImages++,
+          onBadAttachment: () => ignoredAttachments++,
           isCancelled: () => cancelToken.isCancelled,
         );
         switch (outcome) {
           case _FileCopyOutcome.copied:
             copiedInComic++;
-            copiedFiles++;
-            emit();
-            return true;
           case _FileCopyOutcome.skipped:
             skippedInComic++;
-            skippedFiles++;
-            emit();
-            return true;
           case _FileCopyOutcome.cancelled:
             cancelledMidComic = true;
             return false;
         }
+        final isPage = requiredPages.remove(key);
+        if (isPage) verifiedPages++;
+        emit(force: isPage && (verifiedPages == 1 || requiredPages.isEmpty));
+        return true;
       }
 
       // 1. Copy cover file(s)
@@ -371,11 +403,11 @@ Future<IosBackupProgress> runIosFilesBackup({
           final destEpDir = Directory(
             '${destComicDir.path}${Platform.pathSeparator}$epFolderName',
           );
-          await destEpDir.create(recursive: true);
+          update.checkFolder(destEpDir);
 
           final epFiles = (await epDir.list(followLinks: false).toList())
               .whereType<File>()
-              .where((f) => !f.name.startsWith('.') && !f.name.endsWith('.pica_part'))
+              .where((f) => !_skipBackupEntry(f))
               .toList()
             ..sort((a, b) => _compareFileNames(a.name, b.name));
 
@@ -402,6 +434,7 @@ Future<IosBackupProgress> runIosFilesBackup({
           final destSubDir = Directory(
             '${destComicDir.path}${Platform.pathSeparator}$safeSubName',
           );
+          update.checkFolder(destSubDir);
           final ok = await _copyDirectoryRecursive(
             subDir,
             destSubDir,
@@ -429,16 +462,29 @@ Future<IosBackupProgress> runIosFilesBackup({
         break;
       }
 
-      // Write or refresh final metadata (skip rewrite if already complete and nothing changed)
-      if (!hadMetadataBefore || copiedInComic > 0 || !await _isMetadataComplete(metadataFile, comic.id)) {
+      if (requiredPages.isNotEmpty) throw const FormatException('Missing pages');
+      if (!hadMetadataBefore || copiedInComic > 0 ||
+          !await _isMetadataComplete(metadataFile, comic.id)) {
+        final marker = update.stage(metadataFile);
         await _writeComicMetadata(
-          metadataFile: metadataFile,
+          metadataFile: marker,
           comic: comic,
           chapters: chapterEntries,
           complete: true,
         );
+        if (!await _isMetadataComplete(marker, comic.id)) {
+          throw const FormatException('Incomplete backup metadata');
+        }
+        if (cancelToken.isCancelled) break;
+        if (downloadManager.path != downloadBasePath ||
+            downloadManager.getDirectory(comic.id) != srcDir.name) {
+          throw StateError('Download directory changed');
+        }
+        update.publish(metadataFile);
       }
 
+      copiedFiles += copiedInComic;
+      skippedFiles += skippedInComic;
       if (copiedInComic > 0) {
         copiedComics++;
       } else {
@@ -455,10 +501,17 @@ Future<IosBackupProgress> runIosFilesBackup({
         "Failed to back up comic id=${comic.id} name=${comic.name}\n$e\n$s",
       );
       emit(force: true);
+    } finally {
+      await pending?.clean();
     }
   }
 
+  final warnings = [
+    if (ignoredAttachments > 0) '已跳过 $ignoredAttachments 张损坏的封面或重复图片，保留原有副本',
+    if (unsupportedImages > 0) '$unsupportedImages 张图片无法在本机解码，已按原样备份',
+  ];
   final finalProgress = IosBackupProgress(
+    errorMessage: warnings.isEmpty ? null : warnings.join('\n'),
     totalComics: comics.length,
     completedComics: completedComics,
     copiedComics: copiedComics,
@@ -480,14 +533,16 @@ Future<bool> _copyDirectoryRecursive(
   required Future<bool> Function(File src, File dst) copyOne,
   required bool Function() isCancelled,
 }) async {
-  await dstDir.create(recursive: true);
+  final type = FileSystemEntity.typeSync(dstDir.path, followLinks: false);
+  if (type != FileSystemEntityType.notFound && type != FileSystemEntityType.directory) {
+    throw const FileSystemException('Unsafe backup folder');
+  }
   final entries = await srcDir.list(followLinks: false).toList()
     ..sort((a, b) => _compareFileNames(a.name, b.name));
   for (final entity in entries) {
     if (isCancelled()) return false;
-    if (entity.name.startsWith('.')) continue;
+    if (_skipBackupEntry(entity)) continue;
     if (entity is File) {
-      if (entity.name.endsWith('.pica_part')) continue;
       final dst = File('${dstDir.path}${Platform.pathSeparator}${entity.name}');
       if (!await copyOne(entity, dst)) {
         return false;
@@ -626,63 +681,132 @@ Future<void> _writeComicMetadata({
     'backupUpdatedAt': DateTime.now().toUtc().toIso8601String(),
   };
   final encoded = const JsonEncoder.withIndent('  ').convert(data);
-  await metadataFile.writeAsString(encoded, flush: true);
+  metadataFile.replaceWithStringSync(encoded);
+}
+
+bool _skipBackupEntry(FileSystemEntity entry) =>
+    entry.name.startsWith('.') ||
+    entry.name.endsWith('.pica_part') ||
+    isUnfinishedDownload(entry);
+
+/// Stage only changed files. Move the old completion marker out first, and
+/// restore it last on rollback, so it never describes a half-published book.
+class _BookUpdate {
+  _BookUpdate(this.work);
+
+  final Directory work;
+  final _watched = <String, FileStat>{};
+  final _files = <String, File>{};
+  bool _keepOld = false;
+
+  void checkFolder(Directory directory) {
+    final type = FileSystemEntity.typeSync(directory.path, followLinks: false);
+    if (type != FileSystemEntityType.directory &&
+        type != FileSystemEntityType.notFound) {
+      throw const FileSystemException('Unsafe backup folder');
+    }
+  }
+
+  void watch(File file) {
+    if (FileSystemEntity.isLinkSync(file.path)) {
+      throw const FileSystemException('Unexpected link');
+    }
+    _watched.putIfAbsent(file.path, file.statSync);
+  }
+
+  File stage(File dst) {
+    if (_files.containsKey(dst.path)) throw StateError('Duplicate backup file');
+    return _files[dst.path] = File('${work.path}/new-${_files.length}');
+  }
+
+  void publish(File marker) {
+    for (final entry in _watched.entries) {
+      final current = FileStat.statSync(entry.key);
+      final old = entry.value;
+      if (current.type != old.type || current.size != old.size ||
+          current.modified != old.modified || FileSystemEntity.isLinkSync(entry.key)) {
+        throw const FileSystemException('Files changed during backup');
+      }
+    }
+    final saved = <String, File>{};
+    final written = <File>[];
+    void save(File file) {
+      if (file.existsSync()) {
+        final backup = file.renameSync('${work.path}/old-${saved.length}');
+        saved[file.path] = backup;
+      }
+    }
+
+    try {
+      save(marker);
+      for (final entry in _files.entries) {
+        final dst = File(entry.key);
+        dst.parent.createSync(recursive: true);
+        if (dst.path != marker.path) save(dst);
+        written.add(entry.value.renameSync(dst.path));
+      }
+    } catch (_) {
+      _keepOld = true;
+      for (final file in written.reversed) {
+        file.deleteSync();
+      }
+      for (final path in saved.keys.toList().reversed) {
+        saved[path]!.renameSync(path);
+      }
+      _keepOld = false;
+      rethrow;
+    }
+  }
+
+  Future<void> clean() async {
+    if (!_keepOld) await work.deleteIgnoreError(recursive: true);
+  }
 }
 
 Future<_FileCopyOutcome> _copyFileStreaming(
   File src,
-  File dst, {
+  File dst,
+  _BookUpdate update, {
+  required bool requiredPage,
+  required void Function() onUnsupported,
+  required void Function() onBadAttachment,
   required bool Function() isCancelled,
 }) async {
-  if (isCancelled()) {
-    return _FileCopyOutcome.cancelled;
-  }
-
-  final srcLength = await src.length();
-  if (await dst.exists()) {
-    final dstLength = await dst.length();
-    if (dstLength == srcLength) {
-      return _FileCopyOutcome.skipped;
-    }
-  }
-
-  await dst.parent.create(recursive: true);
-  final tempFile = File('${dst.path}.pica_part');
-  if (await tempFile.exists()) {
-    await tempFile.delete();
-  }
-
-  final sink = tempFile.openWrite();
-  try {
-    await for (final chunk in src.openRead()) {
-      if (isCancelled()) {
-        await sink.close();
-        if (await tempFile.exists()) {
-          await tempFile.delete();
-        }
-        return _FileCopyOutcome.cancelled;
-      }
-      sink.add(chunk);
-    }
-    await sink.flush();
-    await sink.close();
-  } catch (e) {
+  if (isCancelled()) return _FileCopyOutcome.cancelled;
+  update.watch(src);
+  update.watch(dst);
+  final same = await dst.exists() && await sameContent(src, dst);
+  final candidate = same ? dst : update.stage(dst);
+  if (!same) {
+    final output = await candidate.open(mode: FileMode.writeOnly);
     try {
-      await sink.close();
-    } catch (_) {}
-    if (await tempFile.exists()) {
-      try {
-        await tempFile.delete();
-      } catch (_) {}
+      await for (final chunk in src.openRead()) {
+        if (isCancelled()) return _FileCopyOutcome.cancelled;
+        await output.writeFrom(chunk);
+      }
+      await output.flush();
+    } finally {
+      await output.close();
     }
-    rethrow;
+    if (!await sameContent(src, candidate)) {
+      throw const FileSystemException('Incomplete backup file');
+    }
   }
-
-  if (await dst.exists()) {
-    await dst.delete();
+  if (isCancelled()) return _FileCopyOutcome.cancelled;
+  if (isImageName(src.name) || pageNumber(src.name) != null) {
+    switch (await inspectBackupImage(await candidate.readAsBytes())) {
+      case BackupImage.valid:
+        break;
+      case BackupImage.unsupported:
+        onUnsupported();
+      case BackupImage.damaged:
+        if (requiredPage) throw const FormatException('Damaged backup image');
+        if (!same) update._files.remove(dst.path);
+        onBadAttachment();
+        return _FileCopyOutcome.skipped;
+    }
   }
-  await tempFile.rename(dst.path);
-  return _FileCopyOutcome.copied;
+  return same ? _FileCopyOutcome.skipped : _FileCopyOutcome.copied;
 }
 
 String _shortId(String id) {
@@ -789,7 +913,8 @@ class _IosFilesBackupDialogState extends State<_IosFilesBackupDialog> {
               if (!_progress.isDone && _progress.currentComicName.isNotEmpty)
                 Text(
                   "当前漫画: @name".tlParams({
-                    'name': _progress.currentComicName,
+                    'name': '已核对 ${_progress.verifiedPages} 页 · '
+                        '${_progress.currentComicName}',
                   }),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,

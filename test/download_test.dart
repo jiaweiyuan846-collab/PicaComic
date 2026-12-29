@@ -98,6 +98,23 @@ void main() {
           s.items.map((e) => e.id.substring(4)).join('+')
       ];
 
+  testWidgets('disposing an older page keeps the live controller registered',
+      (tester) async {
+    final first = SimpleController();
+    final next = SimpleController();
+    Widget page(SimpleController controller) => StateBuilder<SimpleController>(
+        key: ObjectKey(controller),
+        init: controller,
+        tag: 'common',
+        builder: (_) => const SizedBox());
+    await tester.pumpWidget(Column(children: [page(first), page(next)]));
+    await tester.pumpWidget(Column(children: [page(next)]));
+    expect(StateController.find<SimpleController>(tag: 'common'), same(next));
+    expect(first.stateUpdaters, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    expect(StateController.findAll<SimpleController>(tag: 'common'), isEmpty);
+  });
+
   test('volumes of one work become one card, by number instead of time',
       () async {
     final logic = await loaded();

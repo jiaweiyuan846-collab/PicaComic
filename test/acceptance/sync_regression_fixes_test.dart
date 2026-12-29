@@ -56,6 +56,40 @@ void main() {
     }
   });
 
+  test('R18 deleting a favorite does not retrieve a missing local cover', () async {
+    final favorites = LocalFavoritesManager();
+    final item = makeFavorite('gone')..coverPath = 'file://gone';
+    favorites.createFolder('Gone');
+    addTearDown(() => favorites.deleteFolder('Gone'));
+    favorites.addComic('Gone', item);
+    expect(favorites.comicExists('Gone', item.target, item.type.key), isTrue);
+    favorites.deleteComic('Gone', item);
+    await Future<void>.delayed(Duration.zero);
+    expect(favorites.comicExists('Gone', item.target, item.type.key), isFalse);
+  });
+
+  test('R18 a cover I/O error does not undo a favorite deletion', () async {
+    final favorites = LocalFavoritesManager();
+    final item = makeFavorite('blocked')..coverPath = 'file://blocked';
+    favorites.createFolder('Blocked');
+    addTearDown(() => favorites.deleteFolder('Blocked'));
+    favorites.addComic('Blocked', item);
+    final outer = IOOverrides.current;
+    var blocked = false;
+    await IOOverrides.runZoned(() async {
+      favorites.deleteComic('Blocked', item);
+      await Future<void>.delayed(Duration.zero);
+    }, createFile: (path) {
+      if (path.contains('favoritesCover')) {
+        blocked = true;
+        throw const FileSystemException('blocked');
+      }
+      return outer!.createFile(path);
+    });
+    expect(blocked, isTrue);
+    expect(favorites.comicExists('Blocked', item.target, item.type.key), isFalse);
+  });
+
   void insertComic(
     String libPath,
     String id,
