@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:dio_http2_adapter/dio_http2_adapter.dart';
 import 'package:pica_comic/network/http_client.dart';
+import 'package:pica_comic/network/jm_network/headers.dart' show getImgHeaders;
 import '../base.dart';
 import '../foundation/app.dart';
 
@@ -100,51 +101,94 @@ class AppHttpAdapter implements HttpClientAdapter{
     ),) : IOHttpClientAdapter();
   }
 
-  // Never reuse a connection accepted for public images for a private request.
-  IOHttpClientAdapter? _images;
+  // Pools are separated by destination IP and by the public-image exception.
+  final _routes = <(String?, bool), IOHttpClientAdapter>{};
 
   static bool _cdn(String host) =>
       host.split('.').any((part) => RegExp(r'^cdn([0-9]+|-.+)?$').hasMatch(part));
 
-  HttpClientAdapter _transport(RequestOptions options) {
+  static bool _publicImage(RequestOptions options) {
     final uri = options.uri;
-    if (adapter is IOHttpClientAdapter &&
-        options.method == 'GET' &&
-        options.responseType == ResponseType.stream &&
-        options.data == null &&
-        uri.scheme == 'https' && _cdn(uri.host) &&
-        !uri.hasQuery && uri.userInfo.isEmpty &&
-        options.headers.keys.every((key) => const {
-          'accept', 'accept-language', 'accept-encoding', 'user-agent',
-          'connection', 'range'
-        }.contains(key.toLowerCase()))) {
-      return _images ??= IOHttpClientAdapter(createHttpClient: () {
-        return HttpClient()
-          ..badCertificateCallback = (_, host, port) => _cdn(host);
-      });
+    if (options.method != 'GET' || options.data != null ||
+        uri.scheme != 'https' || !_cdn(uri.host) ||
+        uri.hasQuery || uri.userInfo.isNotEmpty ||
+        options.responseType != ResponseType.stream &&
+            !(options.responseType == ResponseType.bytes &&
+              RegExp(r'\.(jpe?g|png|webp|gif|avif)$', caseSensitive: false)
+                  .hasMatch(uri.path))) {
+      return false;
     }
-    return adapter!;
+    // JM supplies fixed browser headers. Never allow an arbitrary Referer,
+    // application header, or session just because the URL looks like an image.
+    final defaults = getImgHeaders().map((k, v) => MapEntry(k.toLowerCase(), v));
+    return options.headers.entries.every((entry) {
+      final key = entry.key.toLowerCase();
+      return const {
+        'accept', 'accept-language', 'accept-encoding', 'user-agent',
+        'connection', 'range'
+      }.contains(key) ||
+          (key == 'referer' || key == 'x-requested-with' ||
+              key.startsWith('sec-fetch-')) &&
+              defaults.containsKey(key) && defaults[key] == entry.value;
+    });
+  }
+
+  HttpClientAdapter _transport(RequestOptions options, bool hasBody) {
+    if (options.uri.scheme == 'http') {
+      changeHost(options);
+      return adapter!;
+    }
+    if (adapter is! IOHttpClientAdapter && adapter is! Http2Adapter) return adapter!;
+    final address = _mappedAddress(options.uri);
+    final image = adapter is IOHttpClientAdapter && !hasBody && _publicImage(options);
+    if (address == null && !image) return adapter!;
+    return _routes.putIfAbsent((address, image), () =>
+        IOHttpClientAdapter(createHttpClient: () {
+          final client = HttpClient();
+          if (image) client.badCertificateCallback = (_, host, port) => _cdn(host);
+          if (address != null) {
+            client.connectionFactory = (uri, proxy, port) async {
+              // The built-in CONNECT proxy applies the same IP rules itself.
+              // HttpClient negotiates TLS inside that tunnel using the URL.
+              if (proxy != null) return Socket.startConnect(proxy, port!);
+              final tcp = await Socket.startConnect(address, uri.port);
+              return ConnectionTask.fromSocket(
+                  tcp.socket.then((socket) => SecureSocket.secure(socket,
+                      host: uri.host, onBadCertificate: (_) => image)),
+                  tcp.cancel);
+            };
+          }
+          return client;
+        }));
   }
 
   @override
   void close({bool force = false}) {
-    _images?.close(force: force);
+    for (final route in _routes.values) {
+      route.close(force: force);
+    }
     adapter?.close(force: force);
   }
 
+  static String? _mappedAddress(Uri uri) {
+    if (appdata.settings[58] == '0') return null;
+    final config = jsonDecode(File("${App.dataPath}/rule.json").readAsStringSync());
+    final address = config['rule']?[uri.host];
+    return address is String && (config['sni'] ?? []).contains(uri.host)
+        ? address : null;
+  }
 
-  /// 直接使用ip访问绕过sni
-  bool changeHost(RequestOptions options){
-    var config = const JsonDecoder().convert(File("${App.dataPath}/rule.json").readAsStringSync());
+  /// Only plain HTTP may replace the host in the URL. TLS verifies its name.
+  bool changeHost(RequestOptions options) {
     final uri = options.uri;
-    final address = config["rule"]?[uri.host];
-    if ((config["sni"] ?? []).contains(uri.host) && address is String) {
-      options.headers.putIfAbsent('host', () => uri.hasPort ? '${uri.host}:${uri.port}' : uri.host);
-      options.path = uri.replace(host: address).toString();
-      options.queryParameters = {};
-      return true;
-    }
-    return false;
+    if (uri.scheme != 'http') return false;
+    final address = _mappedAddress(uri);
+    if (address == null) return false;
+    options.headers.putIfAbsent('host', () =>
+        uri.hasPort ? '${uri.host}:${uri.port}' : uri.host);
+    options.path = uri.replace(host: address).toString();
+    options.queryParameters = {};
+    return true;
   }
 
   @override
@@ -184,13 +228,11 @@ class AppHttpAdapter implements HttpClientAdapter{
     LogManager.addLog(LogLevel.info, "Network", "Sending request");
     // Native redirect following forwards arbitrary application headers.
     // Keep one policy regardless of whether address mapping is enabled.
-    final mapping = appdata.settings[58] != "0";
-    if (mapping) changeHost(options);
     options.followRedirects = false;
     final redirects = <RedirectRecord>[];
     var current = o.uri;
     while (true) {
-      final transport = requestStream == null ? _transport(options) : adapter!;
+      final transport = _transport(options, requestStream != null);
       final res = await transport.fetch(options, requestStream, cancelFuture);
       final location = res.headers['location']?.firstOrNull;
       if (!o.followRedirects ||
@@ -216,7 +258,6 @@ class AppHttpAdapter implements HttpClientAdapter{
       current = target;
       options.path = target.toString();
       options.queryParameters = {};
-      if (mapping) changeHost(options);
     }
   }
 

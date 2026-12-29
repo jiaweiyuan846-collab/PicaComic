@@ -100,7 +100,7 @@ void main() {
     setUp(() => appdata.settings[58] = '1');
 
     RequestOptions request({bool follow = true}) => RequestOptions(
-        path: 'https://example.invalid/books/start?q=1',
+        path: 'http://example.invalid/books/start?q=1',
         followRedirects: follow,
         maxRedirects: 2,
         headers: {'x-private': 'marker'});
@@ -121,7 +121,7 @@ void main() {
       await adapter.fetch(request(), null, null);
       expect(transport.requests.first.headers['host'], 'example.invalid');
       expect(transport.requests.last.uri.toString(),
-          'https://192.0.2.1/books/next?p=2');
+          'http://192.0.2.1/books/next?p=2');
     });
 
     test('honor redirect opt-out and do not forward private headers', () async {
