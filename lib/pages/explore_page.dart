@@ -182,6 +182,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
         if (d.title == widget.title) {
           data = d;
           comicSourceKey = source.key;
+          if (data.loadMultiPart != null) load();
           return;
         }
       }
@@ -219,22 +220,18 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
       _ComicList(data.loadPage!, tag.toString(), comicSourceKey);
 
   void load() async {
-    var res = await data.loadMultiPart!();
-    loading = false;
-    if (mounted) {
-      setState(() {
-        if (res.error) {
-          message = res.errorMessageWithoutNull;
-        } else {
-          parts = res.data;
-        }
-      });
-    }
+    final request = ++key;
+    final res = await data.loadMultiPart!();
+    if (!mounted || key != request) return;
+    setState(() {
+      loading = false;
+      message = res.errorMessage;
+      parts = res.dataOrNull;
+    });
   }
 
   Widget buildMultiPart() {
     if (loading) {
-      load();
       return const Center(
         child: CircularProgressIndicator(),
       );
@@ -271,6 +268,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
       setState(() {
         loading = true;
       });
+      load();
     } else if (data.loadPage != null) {
       StateController.findOrNull<ComicsPageLogic>(tag: tag.toString())
           ?.refresh();

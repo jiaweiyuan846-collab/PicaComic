@@ -1,0 +1,56 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/explore_page.dart';
+
+import 'sync_harness.dart';
+
+void main() {
+  setUpAll(() async {
+    await initTestApp();
+  });
+
+  Future<void> open(WidgetTester tester, ExplorePageData page) async {
+    final sources = ComicSource.sources;
+    final pages = appdata.appSettings.explorePages;
+    addTearDown(() {
+      ComicSource.sources = sources;
+      appdata.appSettings.explorePages = pages;
+    });
+    ComicSource.sources = [
+      ComicSource.named(
+          name: 'Example', key: 'example', filePath: '', explorePages: [page]),
+    ];
+    appdata.appSettings.explorePages = [page.title];
+    await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: ExplorePage())));
+    await tester.pump();
+  }
+
+  testWidgets('late sections cannot replace a refreshed explore page',
+      (tester) async {
+    final old = Completer<Res<List<ExplorePagePart>>>();
+    var calls = 0;
+    await open(tester, ExplorePageData.named(
+      title: 'sections',
+      type: ExplorePageType.singlePageWithMultiPart,
+      loadMultiPart: () async {
+        if (++calls == 1) return old.future;
+        return Res([ExplorePagePart('new', [], null)]);
+      },
+    ));
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('new'), findsOneWidget);
+    old.complete(const Res.error('stale'));
+    await tester.pumpAndSettle();
+    expect(find.text('new'), findsOneWidget);
+    expect(find.text('stale'), findsNothing);
+    expect(calls, 2);
+  });
+}
