@@ -386,4 +386,32 @@ class _FavoriteFolder extends ComicsPage<BaseComic> {
 
   @override
   String get sourceKey => data.key;
+
+  @override
+  List<ComicTileMenuOption>? get addonMenuOptions {
+    final change = data.addOrDelFavorite;
+    if (data.key != 'jm' || change == null) return null;
+    return [
+      ComicTileMenuOption("取消收藏".tl, Icons.playlist_remove_outlined,
+          (id) async {
+        if (id == null) return;
+        final page = StateController.findOrNull<ComicsPageLogic<BaseComic>>(
+            tag: tag);
+        final dialog = showLoadingDialog(App.globalContext!);
+        try {
+          final result = await change(id, folderID, false);
+          // JM returns the resulting favorite state. Removal must yield false.
+          if (result.error || result.dataOrNull != false) {
+            showToast(message: result.errorMessage ?? "取消收藏失败".tl);
+            return;
+          }
+          page?.refresh();
+        } catch (_) {
+          showToast(message: "取消收藏失败".tl);
+        } finally {
+          dialog.close();
+        }
+      }),
+    ];
+  }
 }
