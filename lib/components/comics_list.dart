@@ -584,13 +584,12 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
             ],
           );
         });
-    if (res.isNum) {
-      int i = int.parse(res);
-      if (logic.maxPage == null || (i > 0 && i <= logic.maxPage!)) {
-        logic.current = i;
-        logic.update();
-        return;
-      }
+    final page = int.tryParse(res, radix: 10);
+    if (page != null && page > 0 &&
+        (logic.maxPage == null || page <= logic.maxPage!)) {
+      logic.current = page;
+      logic.update();
+      return;
     }
     if (res != "") {
       showToast(message: "输入的数字不正确".tl);
