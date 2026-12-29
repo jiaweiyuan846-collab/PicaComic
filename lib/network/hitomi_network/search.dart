@@ -41,19 +41,18 @@ class HitomiSearch{
       }
     }
 
-    if(languageTerms.length == 1 && positiveTerms.length == 1 && positiveTerms[0].contains(':')) {
-      results = await getGalleryIdsForTermAndLanguage(positiveTerms[0], languageTerms[0].split(":")[1]);
-      return Res(results);
+    if (languageTerms.length == 1 &&
+        positiveTerms.length == 1 &&
+        positiveTerms.first.contains(':')) {
+      results = await getGalleryIdsForTermAndLanguage(
+          positiveTerms.removeAt(0), languageTerms.first.split(':')[1]);
+    } else {
+      positiveTerms.addAll(languageTerms);
+      results = positiveTerms.isEmpty
+          ? await getGalleryIdsFromNozomi(null, 'index', 'all')
+          : await getGalleryIdsForQuery(positiveTerms.removeAt(0));
     }
-    positiveTerms += languageTerms;
 
-    //first results
-    if(positiveTerms.isEmpty){
-      results = await getGalleryIdsFromNozomi(null, 'index', 'all');
-    }else{
-      final term = positiveTerms.removeAt(0);
-      results = await getGalleryIdsForQuery(term);
-    }
     //positive results
     for(var term in positiveTerms){
       var res = await getGalleryIdsForQuery(term);
@@ -75,26 +74,18 @@ class HitomiSearch{
 
       results = newRes;
     }
-    //negative results
-    for(var term in negativeTerms){
-      var res = await getGalleryIdsForQuery(term);
-      var newRes = <int>[];
-
-      int p1 = 0;
-      int p2 = 0;
-      while(p1 < res.length && p2 < results.length){
-        if(res[p1] > results[p2]){
-          p1++;
-          newRes.add(res[p1]);
-        } else if(res[p1] < results[p2]){
-          p2++;
-          newRes.add(res[p2]);
-        } else {
-          p1++;
-          p2++;
+    for (final term in negativeTerms) {
+      final excluded = await getGalleryIdsForQuery(term);
+      final kept = <int>[];
+      var index = 0;
+      // Both indexes are in descending order.
+      for (final id in results) {
+        while (index < excluded.length && excluded[index] > id) {
+          index++;
         }
+        if (index == excluded.length || excluded[index] != id) kept.add(id);
       }
-      results = newRes;
+      results = kept;
     }
     return Res(results);
   }
@@ -172,7 +163,7 @@ class HitomiSearch{
 
     if(ns == 'female' || ns == 'male'){
       area = 'tag';
-      tag = term[0];
+      tag = term;
     }
 
     return getGalleryIdsFromNozomi(area, tag, language);
