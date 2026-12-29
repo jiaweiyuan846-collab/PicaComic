@@ -57,4 +57,21 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('a search exception leaves a working retry button', (tester) async {
+    var attempts = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: _Search(() async {
+          if (++attempts == 1) throw StateError('offline');
+          return const Res(42);
+        }),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('42'), findsOneWidget);
+  });
 }

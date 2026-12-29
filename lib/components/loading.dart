@@ -79,6 +79,15 @@ class ListLoadingIndicator extends StatelessWidget {
   }
 }
 
+Future<Res<S>> _requestData<S extends Object>(
+    Future<Res<S>> Function() request) async {
+  try {
+    return await request();
+  } catch (_) {
+    return Res.error("加载失败".tl);
+  }
+}
+
 abstract class LoadingState<T extends StatefulWidget, S extends Object>
     extends State<T> {
   bool isLoading = false;
@@ -111,7 +120,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   Future<void> _load() async {
     if (!mounted) return;
-    final result = await loadData();
+    final result = await _requestData(loadData);
     if (!mounted) return;
     setState(() {
       isLoading = false;
