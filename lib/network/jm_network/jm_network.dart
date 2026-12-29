@@ -783,7 +783,7 @@ class JmNetwork {
   ///创建收藏夹
   Future<Res<bool>> createFolder(String name) async {
     var res = await post(
-        "$baseUrl/favorite_folder", "type=add&folder_name=$name&$baseData");
+        "$baseUrl/favorite_folder", "type=add&folder_name=${Uri.encodeQueryComponent(name)}&$baseData");
     if (res.error) {
       return Res(null, errorMessage: res.errorMessage);
     } else {

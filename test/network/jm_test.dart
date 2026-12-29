@@ -46,4 +46,11 @@ void main() {
     expect((await _Jm([removed, added]).favorite('1', '0')).data, isTrue);
     expect((await _Jm([added, removed]).favorite('1', null)).data, isFalse);
   });
+
+  test('folder names are sent as a single form value', () async {
+    final client = _Jm([const Res(true)]);
+    await client.createFolder('A+B & test');
+    final fields = Uri.splitQueryString(client.calls.single);
+    expect(fields['folder_name'], 'A+B & test');
+  });
 }
