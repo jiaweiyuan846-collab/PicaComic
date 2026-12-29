@@ -117,29 +117,30 @@ class AppHttpAdapter implements HttpClientAdapter{
   @override
   Future<ResponseBody> fetch(RequestOptions o, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async{
     adapter ??= await createAdapter(http2);
-    int retry = 0;
-    while(true){
-      try{
-        var res = await fetchOnce(o, requestStream, cancelFuture);
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final res = await fetchOnce(o, requestStream, cancelFuture);
         responses++;
         return res;
-      }
-      catch(e){
-        if(e is DioException) {
-          if(e.response?.statusCode != null) {
-            var code = e.response!.statusCode!;
-            if(code >= 400 && code < 500) {
-              rethrow;
-            }
-          }
+      } catch (e) {
+        // The server may have applied a write before the connection failed.
+        final transient = e is SocketException ||
+            e is DioException &&
+                const {
+                  DioExceptionType.connectionTimeout,
+                  DioExceptionType.receiveTimeout,
+                  DioExceptionType.connectionError,
+                }.contains(e.type);
+        if (!transient || attempt > 0 ||
+            requestStream != null ||
+            (o.method != 'GET' && o.method != 'HEAD')) {
+          rethrow;
         }
         LogManager.addLog(LogLevel.error, "Network",
             "Request failed (${e.runtimeType}), retrying");
-        retry++;
-        if(retry == 2){
-          rethrow;
-        }
         await Future.delayed(const Duration(seconds: 1));
+        final cancelled = o.cancelToken?.cancelError;
+        if (cancelled != null) throw cancelled;
       }
     }
   }

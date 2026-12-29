@@ -50,4 +50,37 @@ void main() {
     expect(LogManager.logs.any((entry) => entry.content.contains(marker)), false);
     expect(LogManager.logs.any((entry) => entry.content.contains('400')), true);
   });
+
+  for (final method in ['POST', 'GET']) {
+    test('do not retry ${method == "POST" ? "writes" : "cancellations"}', () async {
+      final transport = _Transport((options) {
+        throw DioException(
+            requestOptions: options,
+            type: method == 'POST'
+                ? DioExceptionType.receiveTimeout
+                : DioExceptionType.cancel);
+      });
+      final adapter = AppHttpAdapter(false)..adapter = transport;
+      await expectLater(
+          adapter.fetch(RequestOptions(method: method, path: '/'), null, null),
+          throwsA(isA<DioException>()));
+      expect(transport.requests, hasLength(1));
+    });
+  }
+
+  test('transient safe read can still be retried', () async {
+    var first = true;
+    final transport = _Transport((options) {
+      if (first) {
+        first = false;
+        throw DioException.connectionTimeout(
+            timeout: const Duration(seconds: 1), requestOptions: options);
+      }
+      return ResponseBody.fromString('ok', 200);
+    });
+    final adapter = AppHttpAdapter(false)..adapter = transport;
+    expect((await adapter.fetch(RequestOptions(path: '/'), null, null)).statusCode,
+        200);
+    expect(transport.requests, hasLength(2));
+  });
 }
