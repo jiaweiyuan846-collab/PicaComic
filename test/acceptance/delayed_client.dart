@@ -1,15 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// No sockets. The test completes the pending GET with a chosen status code.
+/// No sockets. The test supplies the status and optional response body.
 class DelayedClient extends Fake implements HttpClient {
   final _result = Completer<HttpClientResponse>();
   bool started = false;
 
-  void respond(int status) => _result.complete(_Response(status));
+  void respond(int status, {String? body}) =>
+      _result.complete(_Response(status, body));
 
   @override
   set idleTimeout(Duration timeout) {}
@@ -52,11 +54,16 @@ class _Request extends Fake implements HttpClientRequest {
   set persistentConnection(bool value) {}
 
   @override
+  Future<void> addStream(Stream<List<int>> stream) => stream.drain<void>();
+
+  @override
   Future<HttpClientResponse> close() => result;
 }
 
 class _Response extends Fake implements HttpClientResponse {
-  _Response(this.statusCode);
+  _Response(this.statusCode, this.body);
+
+  final String? body;
 
   @override
   final int statusCode;
@@ -74,5 +81,6 @@ class _Response extends Fake implements HttpClientResponse {
   List<RedirectInfo> get redirects => const [];
 
   @override
-  Stream<R> cast<R>() => Stream.value(Uint8List.fromList([1])).cast<R>();
+  Stream<R> cast<R>() => Stream.value(
+      body == null ? Uint8List.fromList([1]) : utf8.encode(body!)).cast<R>();
 }
