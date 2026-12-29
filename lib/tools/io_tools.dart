@@ -882,13 +882,22 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
     }
   }
   Directory? staging;
-  final part = File('$outPath.part');
-  var inPlace = false;
+  var part = File('$outPath.part');
+  var inPlace = true;
   try {
     parent.createSync(recursive: true);
     staging = parent.createTempSync();
     try {
-      part.createSync();
+      if (part.existsSync()) {
+        final other = _createExportPart(outPath);
+        if (other != null) {
+          part = other;
+          inPlace = false;
+        }
+      } else {
+        part.createSync(exclusive: true);
+        inPlace = false;
+      }
     } on FileSystemException {
       // The user only gave access to the chosen file, not to its folder.
       inPlace = true;

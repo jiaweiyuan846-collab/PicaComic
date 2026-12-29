@@ -260,6 +260,14 @@ void main() {
     expect(Directory('${manager.path}/Series/2').existsSync(), isFalse);
   });
 
+  test('full export never takes over an existing part file', () async {
+    final out = '${root.path}/keep.picadata';
+    final other = File('$out.part')..writeAsStringSync('keep');
+    await exportDataToFile(true, out);
+    expect(other.readAsStringSync(), 'keep');
+    expect(File(out).lengthSync(), greaterThan(0));
+  }, skip: zipMissing);
+
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
     await settle();
