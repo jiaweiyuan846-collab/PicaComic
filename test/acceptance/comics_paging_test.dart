@@ -14,17 +14,17 @@ void main() {
   testWidgets('a refresh invalidates pending pages and resets pagination',
       (tester) async {
     final logic = ComicsPageLogic<int>();
-    logic.get((_) async => Res([1], subData: 10));
+    logic.get((_) async => const Res([1], subData: 10));
     await tester.pump();
-    logic.loadNextPage((_) async => Res([2]));
+    logic.loadNextPage((_) async => const Res([2]));
     await tester.pump();
     expect(logic.current, 2);
     final latePage = Completer<Res<List<int>>>();
     logic.loadNextPage((_) => latePage.future);
     logic.refresh();
-    logic.get((_) async => Res([4]));
+    logic.get((_) async => const Res([4]));
     await tester.pump();
-    latePage.complete(Res([3]));
+    latePage.complete(const Res([3]));
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(logic.comics, [4]);
@@ -38,9 +38,9 @@ void main() {
     final previous = Completer<Res<List<int>>>();
     logic.get((_) => previous.future);
     logic.refresh();
-    logic.get((_) async => Res([2]));
+    logic.get((_) async => const Res([2]));
     await tester.pump();
-    previous.complete(Res([1]));
+    previous.complete(const Res([1]));
     await tester.pump();
     expect(logic.comics, [2]);
   });
@@ -68,7 +68,7 @@ void main() {
 
   testWidgets('a failed next page must not skip its contents', (tester) async {
     final logic = ComicsPageLogic<int>();
-    logic.get((_) async => Res([1]));
+    logic.get((_) async => const Res([1]));
     await tester.pump();
     logic.loadNextPage((_) async => const Res.error('offline'));
     await tester.pump();
