@@ -866,31 +866,25 @@ class JmNetwork {
 
   ///收藏漫画, 如果folder为null, 则为取消收藏
   Future<Res<bool>> favorite(String id, String? folder) async {
-    try {
-      if (folder != null) {
-        var res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        if (res.data["type"] != "add") {
-          res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        }
-        Res res2 = const Res(true);
-        if (folder != "0") {
-          res2 = await moveToFolder(id, folder);
-        }
-        if (res.error || res2.error) {
-          return Res(null, errorMessage: res.errorMessage);
-        } else {
-          return const Res(true);
-        }
-      } else {
-        var res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        if (res.data["type"] == "add") {
-          res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        }
-        return const Res(false);
+    final adding = folder != null;
+    // The endpoint toggles the flag. Only a confirmed opposite state
+    // warrants another toggle.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final res = await post("$baseUrl/favorite", "aid=$id&$baseData");
+      if (res.error) return Res.fromErrorRes(res);
+      final data = res.dataOrNull;
+      final type = data is Map ? data['type'] : null;
+      if (type is! String || type.isEmpty) {
+        return const Res.error("Invalid favorite response");
       }
-    } catch (e) {
-      return Res(null, errorMessage: e.toString());
+      if ((type == 'add') != adding) continue;
+      if (folder != null && folder != '0') {
+        final moved = await moveToFolder(id, folder);
+        if (moved.error) return Res.fromErrorRes(moved);
+      }
+      return Res(adding);
     }
+    return const Res.error("Failed to update favorite");
   }
 
   ///获取漫画图片

@@ -1,0 +1,49 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/network/jm_network/jm_network.dart';
+import 'package:pica_comic/network/res.dart';
+
+class _Jm extends JmNetwork {
+  _Jm(this.replies) : super.create();
+
+  final List<Res<dynamic>> replies;
+  final calls = <String>[];
+
+  @override
+  String get baseUrl => 'https://example.invalid';
+
+  @override
+  Future<Res<dynamic>> post(String url, String data) async {
+    calls.add(data);
+    return replies.removeAt(0);
+  }
+}
+
+void main() {
+  const added = Res({'type': 'add'});
+  const removed = Res({'type': 'del'});
+  const failed = Res.error('offline');
+
+  test('failed move must not report a successful add', () async {
+    final client = _Jm([added, failed]);
+    final result = await client.favorite('1', '2');
+    expect(result.errorMessage, 'offline');
+  });
+
+  test('failed second toggle does not report a successful removal', () async {
+    final client = _Jm([added, failed]);
+    final result = await client.favorite('1', null);
+    expect(result.errorMessage, 'offline');
+  });
+
+  test('failed second add stops before moving to a folder', () async {
+    final client = _Jm([removed, failed, added]);
+    final result = await client.favorite('1', '2');
+    expect(result.errorMessage, 'offline');
+    expect(client.calls, hasLength(2));
+  });
+
+  test('a completed add or removal returns the final state', () async {
+    expect((await _Jm([removed, added]).favorite('1', '0')).data, isTrue);
+    expect((await _Jm([added, removed]).favorite('1', null)).data, isFalse);
+  });
+}
