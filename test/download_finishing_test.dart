@@ -28,6 +28,7 @@ import 'package:pica_comic/pages/hitomi/hitomi_comic_page.dart';
 import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/save_image.dart';
+import 'package:pica_comic/tools/pdf.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'fake_webdav.dart';
@@ -276,6 +277,17 @@ void main() {
     source.writeAsBytesSync(png);
     final saved = await persistentCurrentImage(source, 'owner');
     expect(File(saved).readAsBytesSync(), png);
+  });
+
+  test('PDF export supports books without covers and skips partial files', () async {
+    final page = write('NoCover/0.PNG');
+    write('NoCover/.1-2.part');
+    final out = File('${root.path}/no-cover.pdf');
+    final font = File('fonts/NotoSansSC-Regular.ttf').readAsBytesSync();
+    await createPdfFromComic(
+        font: font.buffer.asByteData(),
+        title: 'No cover', comicPath: page.parent.path, savePath: out.path);
+    expect(out.readAsBytesSync().take(4), '%PDF'.codeUnits);
   });
 
   test('a backup that is made meanwhile contains the comic', () async {
