@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/app_build_in_favorites.dart';
+import 'package:pica_comic/comic_source/built_in/jm.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/res.dart';
@@ -82,5 +84,18 @@ void main() {
         .selectDomain()
         .timeout(const Duration(seconds: 2));
     expect(picked, isNull);
+  });
+
+  test('both source callbacks remove a JM favorite with one toggle', () async {
+    final previous = JmNetwork.cache;
+    addTearDown(() => JmNetwork.cache = previous);
+    for (final data in [jm.favoriteData!, jmFavorites]) {
+      final client = _Jm([removed, added]);
+      JmNetwork.cache = client;
+      final result = await data.addOrDelFavorite!('1', '0', false);
+      expect(result.error, isFalse);
+      expect(result.data, isFalse);
+      expect(client.calls, hasLength(1));
+    }
   });
 }

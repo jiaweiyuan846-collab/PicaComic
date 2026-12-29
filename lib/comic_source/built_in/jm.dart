@@ -34,7 +34,7 @@ final jm = ComicSource.named(
     allFavoritesId: "0",
     addOrDelFavorite: (id, folder, isAdding) async {
       if (isAdding) return const Res.error("invalid");
-      var res = await JmNetwork().favorite(id, folder);
+      var res = await JmNetwork().favorite(id, null);
       return res;
     },
   ),
