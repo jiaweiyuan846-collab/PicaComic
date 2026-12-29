@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
+import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/res.dart';
 
 import '../fake_webdav.dart';
@@ -59,5 +60,18 @@ void main() {
     }
     expect(source.loadingReaderLinks, isEmpty);
     expect((await source.getReaderLink('book', 1)).errorMessage, 'offline');
+  });
+
+  test('offline gallery preserves category names and thumbnail geometry', () {
+    final original = Gallery(
+        'book', 'type', '', '', 3.5, null, '', {
+          'artist': ['one'],
+          'language': ['two']
+        }, [], null, false, 'book', '47', 40, [], 'webp', 200, null);
+    final restored = Gallery.fromJson(original.toJson());
+    expect(restored.tags, original.tags);
+    expect(restored.pageSize, 40);
+    expect(restored.ext, 'webp');
+    expect(restored.width, 200);
   });
 }
