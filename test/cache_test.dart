@@ -95,6 +95,25 @@ void main() {
     });
   }
 
+  test('JM stores the processed image exactly once', () async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      request.response
+        ..add(png)
+        ..close();
+    });
+    final page = await ImageManager()
+        .getJmImage('http://127.0.0.1:${server.port}/0.png', {},
+            epsId: '1', scrambleId: '2', bookId: '0')
+        .last;
+    expect(page.data, png);
+    expect(page.getFile().readAsBytesSync(), png);
+  });
+
   test('waiting for an image neither delays the first nor lets two in',
       () async {
     final images = ImageManager();

@@ -564,8 +564,8 @@ class ImageManager {
       yield progress;
       loadingItems[urlWithoutParam] = progress;
       if (url.split('.').last != "gif") {
-        bytes = await startRecombineAndWriteImage(
-            bytes, epsId, scrambleId, bookId, savePath);
+        bytes = await JmRecombine.recombineImage(
+            bytes, epsId, scrambleId, bookId);
       }
       await cachingFile.writeBytes(bytes);
       await cachingFile.close();
