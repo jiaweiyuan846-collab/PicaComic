@@ -2032,7 +2032,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
             return;
           }
           App.globalBack();
-          if (addedFolders.length == 1 &&
+          if (addedFolders.every(selected.contains) &&
               widget.favoriteOnPlatform == false &&
               favoritedFolders.isEmpty) {
             widget.setFavorite(false);

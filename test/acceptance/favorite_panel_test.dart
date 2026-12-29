@@ -161,4 +161,53 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('next'), findsOneWidget);
   });
+
+  testWidgets('removing the last two local folders clears the favorite state',
+      (tester) async {
+    final local = LocalFavoritesManager();
+    final item = makeFavorite('two-local');
+    local.createFolderWith('LastA', [item]);
+    local.createFolderWith('LastB', [item]);
+    bool? favoriteState;
+
+    await open(tester, FavoriteComicWidget(
+      havePlatformFavorite: false,
+      needLoadFolderData: false,
+      localFavoriteItem: item,
+      setFavorite: (v) => favoriteState = v,
+    ));
+    await tester.tap(find.text('LastA'));
+    await tester.tap(find.text('LastB'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消收藏'));
+    await tester.pumpAndSettle();
+
+    expect(local.foldersOf(item.target, item.type), isEmpty);
+    expect(favoriteState, isFalse);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('removing one of two local folders keeps the favorite state',
+      (tester) async {
+    final local = LocalFavoritesManager();
+    final item = makeFavorite('keep-local');
+    local.createFolderWith('KeepA', [item]);
+    local.createFolderWith('KeepB', [item]);
+    bool? favoriteState;
+
+    await open(tester, FavoriteComicWidget(
+      havePlatformFavorite: false,
+      needLoadFolderData: false,
+      localFavoriteItem: item,
+      setFavorite: (v) => favoriteState = v,
+    ));
+    await tester.tap(find.text('KeepA'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消收藏'));
+    await tester.pumpAndSettle();
+
+    expect(local.foldersOf(item.target, item.type), ['KeepB']);
+    expect(favoriteState, isNull);
+    await tester.pump(const Duration(seconds: 3));
+  });
 }
