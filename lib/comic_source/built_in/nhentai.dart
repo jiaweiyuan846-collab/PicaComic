@@ -84,17 +84,11 @@ final nhentai = ComicSource.named(
       await future.future;
       if (NhentaiNetwork().logged) {
         var source = ComicSource.find('nhentai')!;
-        source.data["account"] = 'ok';
-        source.saveData();
+        final saved = await source.saveLogin({'account': 'ok'});
+        if (saved.error) throw StateError(saved.errorMessageWithoutNull);
       }
     },
-    logout: () {
-      NhentaiNetwork().logged = false;
-      NhentaiNetwork().logout();
-      var source = ComicSource.find('nhentai')!;
-      source.data["account"] = null;
-      source.saveData();
-    },
+    logout: () => NhentaiNetwork().logout(),
     allowReLogin: false,
   ),
   comicTileBuilderOverride: (context, comic, options) {

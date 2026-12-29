@@ -60,9 +60,28 @@ class EhNetwork {
   String hash = "";
   String igneous = "";
 
+  static const _sessionHosts = {
+    'e-hentai.org', 'exhentai.org', 'api.e-hentai.org', 'forums.e-hentai.org'
+  };
+  int _session = 0;
+
+  void logout() {
+    _session++;
+    cookiesStr = id = hash = igneous = '';
+    ehentai.data['account'] = null;
+    // Legacy migration could have created host-only records on any of these.
+    for (final host in _sessionHosts) {
+      cookieJar.deleteUri(Uri.https(host));
+    }
+  }
+
   ///设置请求cookie
   Future<String> getCookies(bool setNW, [String? url]) async {
-    url ??= ehBaseUrl;
+    final uri = Uri.parse(url ?? ehBaseUrl);
+    if (uri.scheme != 'https' || !_sessionHosts.contains(uri.host)) {
+      return '';
+    }
+    final session = _session;
 
     var shouldAdd = [
       if (setNW) Cookie("nw", "1")
@@ -71,12 +90,13 @@ class EhNetwork {
         Cookie("sp", appdata.settings[75]),
     ];
 
-    var cookies = cookieJar.loadForRequest(Uri.parse(url));
+    final cookies = cookieJar.loadForRequest(uri);
     
     if(ehentai.isLogin
         && cookies.every((element) => element.name != "ipb_member_id")){
       // 迁移旧版本数据
       SharedPreferences prefs = await SharedPreferences.getInstance();
+      if (session != _session || !ehentai.isLogin) return '';
       id = prefs.getString("ehId") ?? "";
       hash = prefs.getString("ehPassHash") ?? "";
       igneous = prefs.getString("ehIgneous") ?? "";
@@ -88,23 +108,14 @@ class EhNetwork {
       }
     }
 
-    cookieJar.saveFromResponse(Uri.parse(url), shouldAdd);
-
-    var res = "";
-    for (var cookie in cookies) {
-      res += "${cookie.name}=${cookie.value}; ";
-      if(cookie.name == "ipb_member_id"){
-        id = cookie.value;
-      } else if(cookie.name == "ipb_pass_hash"){
-        hash = cookie.value;
-      } else if(cookie.name == "igneous"){
-        igneous = cookie.value;
-      }
+    cookieJar.saveFromResponse(uri, shouldAdd);
+    id = hash = igneous = '';
+    for (final cookie in cookieJar.loadForRequest(uri)) {
+      if (cookie.name == 'ipb_member_id') id = cookie.value;
+      if (cookie.name == 'ipb_pass_hash') hash = cookie.value;
+      if (cookie.name == 'igneous') igneous = cookie.value;
     }
-    if (res.length < 2) {
-      return "";
-    }
-    cookiesStr = res.substring(0, res.length - 2);
+    cookiesStr = cookieJar.loadForRequestCookieHeader(uri);
     return cookiesStr;
   }
 
@@ -217,7 +228,7 @@ class EhNetwork {
         validateStatus: (status) => status == 200 || status == 302,
         headers: {"user-agent": webUA, ...?headers});
 
-    var dio = logDio(options)..interceptors.add(LogInterceptor());
+    var dio = logDio(options);
     dio.interceptors.add(CookieManagerSql(cookieJar));
     try {
       var res = await dio.post<String>(url, data: data);
@@ -300,14 +311,7 @@ class EhNetwork {
 
   ///解析星星的html元素的位置属性, 返回评分
   double getStarsFromPosition(String position) {
-    int i = 0;
-    while (position[i] != ";") {
-      i++;
-      if (i == position.length) {
-        break;
-      }
-    }
-    switch (position.substring(0, i)) {
+    switch (position.split(';').first) {
       case "background-position:0px -1px":
         return 5;
       case "background-position:0px -21px":
@@ -740,18 +744,18 @@ class EhNetwork {
   Set<String> loadingReaderLinks = {};
 
   Future<Res<String>> getReaderLink(String gLink, int page) async {
-    var res = await _getReaderLinks(gLink, 1);
-    if (page <= res.data.length) {
-      return Res(res.data[page - 1]);
-    }
-    var urlsOnePage = res.data.length;
-
-    final shouldLoadPage = (page - 1) ~/ urlsOnePage + 1;
-    final urlsRes = (await _getReaderLinks(gLink, shouldLoadPage));
-    if (urlsRes.error) {
-      return Res.fromErrorRes(urlsRes);
-    }
-    return Res(urlsRes.data[(page - 1) % urlsOnePage]);
+    if (page < 1) return const Res.error('Invalid page');
+    final first = await _getReaderLinks(gLink, 1);
+    if (first.error) return Res.fromErrorRes(first);
+    final size = first.data.length;
+    if (size == 0) return const Res.error('No reader links');
+    final urls = page <= size
+        ? first
+        : await _getReaderLinks(gLink, (page - 1) ~/ size + 1);
+    if (urls.error) return Res.fromErrorRes(urls);
+    final link = urls.data.elementAtOrNull((page - 1) % size);
+    if (link == null || link.isEmpty) return const Res.error('No reader link');
+    return Res(link);
   }
 
   /// page starts from 1
@@ -764,12 +768,9 @@ class EhNetwork {
       await Future.delayed(const Duration(milliseconds: 200));
     }
     loadingReaderLinks.add(url);
-    var res = await request(url);
-    loadingReaderLinks.remove(url);
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
     try {
+      final res = await request(url);
+      if (res.error) return Res.fromErrorRes(res);
       var urls_ = <String>[];
       var temp = parse(res.data);
       var links = temp.querySelectorAll("div#gdt > a");
@@ -780,6 +781,8 @@ class EhNetwork {
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
       return Res(null, errorMessage: e.toString());
+    } finally {
+      loadingReaderLinks.remove(url);
     }
   }
 
@@ -981,20 +984,25 @@ class EhNetwork {
     return !res.error;
   }
 
+  bool _favoriteAccepted(Res<String> response, {bool html = true}) {
+    final body = response.dataOrNull;
+    if (response.error || body == null || body.isEmpty ||
+        (html && !body.startsWith('<'))) {
+      return false;
+    }
+    // A login page also arrives as HTTP 200. Leave the existing success
+    // formats alone unless the response explicitly asks for authentication.
+    return parse(body).querySelector(
+        'form[action*="bounce_login.php"], form input[type="password"]') == null;
+  }
+
   ///收藏
   Future<bool> favorite(String gid, String token, {String id = "0"}) async {
     var res = await post(
         "https://e-hentai.org/gallerypopups.php?gid=$gid&t=$token&act=addfav",
         "favcat=$id&favnote=&apply=Add+to+Favorites&update=1",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    if (res.error) {
-      return false;
-    }
-    if (res.error || res.data.isEmpty || res.data[0] != "<") {
-      return false;
-    } else {
-      return true;
-    }
+    return _favoriteAccepted(res);
   }
 
   ///取消收藏
@@ -1003,22 +1011,14 @@ class EhNetwork {
         "https://e-hentai.org/gallerypopups.php?gid=$gid&t=$token&act=addfav",
         "favcat=favdel&favnote=&apply=Apply+Changes&update=1",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    if (res.error || res.data[0] != "<") {
-      return false;
-    } else {
-      return true;
-    }
+    return _favoriteAccepted(res);
   }
 
   Future<bool> unfavorite2(String gid) async {
     var res = await post("https://e-hentai.org/favorites.php",
         "ddact=delete&modifygids%5B%5D=$gid",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    if (res.error) {
-      return false;
-    } else {
-      return true;
-    }
+    return _favoriteAccepted(res, html: false);
   }
 
   ///发送评论
@@ -1115,7 +1115,7 @@ class EhNetwork {
       ));
     }
     catch(e, s){
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s\n${res.data}");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return Res.error(e.toString());
     }
   }
@@ -1144,7 +1144,7 @@ class EhNetwork {
       ));
     }
     catch(e, s){
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s\n${res.data}");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return Res.error(e.toString());
     }
   }

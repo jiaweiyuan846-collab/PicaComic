@@ -53,28 +53,29 @@ final picacg = ComicSource.named(
   ),
   account: AccountConfig.named(
     login: (account, pwd) async {
-      var picacg = ComicSource.find('picacg')!;
-      var res = await network.login(account, pwd);
-      if (res.error) {
-        return Res.fromErrorRes(res);
-      }
-      picacg.data['token'] = res.data;
-      var profile = await network.getProfile();
-      if (profile.error) {
-        picacg.data['token'] = null;
-        return Res.fromErrorRes(res);
-      }
+      final source = ComicSource.find('picacg')!;
+      final attempt = source.beginLogin();
+
+      final res = await network.login(account, pwd);
+      if (res.error) return Res.fromErrorRes(res);
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      final profile = await network.getProfile(true, res.data);
+      if (profile.error) return Res.fromErrorRes(profile);
+      final saved = await attempt.save(account, pwd, {
+        'token': res.data,
+        'user': profile.data.toJson(),
+      });
+      if (saved.error) return saved;
+      if (!attempt.isCurrent) return LoginAttempt.changed;
       network.user = profile.data;
-      picacg.data['user'] = profile.data.toJson();
-      var a = <String>[account, pwd];
-      picacg.data['account'] = a;
-      return const Res(true);
+      return saved;
     },
     logout: () {
-      var picacg = ComicSource.find('picacg')!;
-      picacg.data['user'] = null;
-      picacg.data['token'] = null;
-      picacg.saveData();
+      final source = ComicSource.find('picacg')!;
+      source.invalidateLogin();
+      source.data['user'] = null;
+      source.data['token'] = null;
+      PicacgNetwork.cache?.user = null;
     },
     infoItems: [
       AccountInfoItem(title: "账号", data: () => network.user?.email ?? ''),

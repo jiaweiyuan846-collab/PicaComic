@@ -4,7 +4,6 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/foundation/def.dart';
 import '../res.dart';
@@ -41,19 +40,18 @@ class HitomiSearch{
       }
     }
 
-    if(languageTerms.length == 1 && positiveTerms.length == 1 && positiveTerms[0].contains(':')) {
-      results = await getGalleryIdsForTermAndLanguage(positiveTerms[0], languageTerms[0].split(":")[1]);
-      return Res(results);
+    if (languageTerms.length == 1 &&
+        positiveTerms.length == 1 &&
+        positiveTerms.first.contains(':')) {
+      results = await getGalleryIdsForTermAndLanguage(
+          positiveTerms.removeAt(0), languageTerms.first.split(':')[1]);
+    } else {
+      positiveTerms.addAll(languageTerms);
+      results = positiveTerms.isEmpty
+          ? await getGalleryIdsFromNozomi(null, 'index', 'all')
+          : await getGalleryIdsForQuery(positiveTerms.removeAt(0));
     }
-    positiveTerms += languageTerms;
 
-    //first results
-    if(positiveTerms.isEmpty){
-      results = await getGalleryIdsFromNozomi(null, 'index', 'all');
-    }else{
-      final term = positiveTerms.removeAt(0);
-      results = await getGalleryIdsForQuery(term);
-    }
     //positive results
     for(var term in positiveTerms){
       var res = await getGalleryIdsForQuery(term);
@@ -75,26 +73,18 @@ class HitomiSearch{
 
       results = newRes;
     }
-    //negative results
-    for(var term in negativeTerms){
-      var res = await getGalleryIdsForQuery(term);
-      var newRes = <int>[];
-
-      int p1 = 0;
-      int p2 = 0;
-      while(p1 < res.length && p2 < results.length){
-        if(res[p1] > results[p2]){
-          p1++;
-          newRes.add(res[p1]);
-        } else if(res[p1] < results[p2]){
-          p2++;
-          newRes.add(res[p2]);
-        } else {
-          p1++;
-          p2++;
+    for (final term in negativeTerms) {
+      final excluded = await getGalleryIdsForQuery(term);
+      final kept = <int>[];
+      var index = 0;
+      // Both indexes are in descending order.
+      for (final id in results) {
+        while (index < excluded.length && excluded[index] > id) {
+          index++;
         }
+        if (index == excluded.length || excluded[index] != id) kept.add(id);
       }
-      results = newRes;
+      results = kept;
     }
     return Res(results);
   }
@@ -172,7 +162,7 @@ class HitomiSearch{
 
     if(ns == 'female' || ns == 'male'){
       area = 'tag';
-      tag = term[0];
+      tag = term;
     }
 
     return getGalleryIdsFromNozomi(area, tag, language);
@@ -217,7 +207,7 @@ class HitomiSearch{
   }
 
   Future<Node?> decodeNodeData(Uint8List data) async{
-    ByteData view = ByteData.view(data.buffer);
+    ByteData view = ByteData.sublistView(data);
     int pos = 0;
     int numberOfKeys = view.getInt32(pos, Endian.big);
     pos += 4;
@@ -251,9 +241,6 @@ class HitomiSearch{
     List<int> subnodeAddresses = [];
     for (int i = 0; i < numberOfSubnodeAddresses; i++) {
       int subnodeAddress = view.getUint64(pos, Endian.big);
-      if(i != 0 && subnodeAddress < subnodeAddresses.last){
-        continue;
-      }
       pos += 8;
       subnodeAddresses.add(subnodeAddress);
     }
@@ -261,7 +248,11 @@ class HitomiSearch{
     return Node(keys, datas, subnodeAddresses);
   }
 
-  Future<List<int>?> bSearch(String field, Uint8List key, Node? node) async{
+  Future<List<int>?> bSearch(String field, Uint8List key, Node? node) =>
+      _searchNode(field, key, node, {});
+
+  Future<List<int>?> _searchNode(
+      String field, Uint8List key, Node? node, Set<int> visited) async {
     if(node == null){
       return null;
     }
@@ -315,8 +306,12 @@ class HitomiSearch{
       return null;
     }
 
-    var next = await getNodeAtAddress(field, node.subNodeAddresses[where]);
-    return bSearch(field, key, next);
+    final address = node.subNodeAddresses[where];
+    if (address < 0 || !visited.add(address)) {
+      throw const FormatException('Invalid index child');
+    }
+    final next = await getNodeAtAddress(field, address);
+    return _searchNode(field, key, next, visited);
   }
 
   Future<List<int>> getGalleryIdsFromData(List<int>? data) async{
@@ -325,10 +320,9 @@ class HitomiSearch{
     }
     assert(data.length==2);
     var [offset, length] = data;
-    if(length > 100000000 || length <= 0){
-      if(kDebugMode){
-        print("length $length is too long");
-      }
+    if (offset < 0 || length > 100000000 || length <= 0 ||
+        offset + length - 1 < offset) {
+      throw const FormatException('Invalid gallery range');
     }
     var url = 'https://ltn.$baseDomain/$galleriesIndexDir/galleries.${tagIndexVersion!}.data';
     var inbuf = await getUrlAtRange(url, [offset, offset+length-1]);
@@ -337,7 +331,7 @@ class HitomiSearch{
     }
     var galleryIds = <int>[];
     var pos = 0;
-    ByteData view = ByteData.view(inbuf.buffer);
+    ByteData view = ByteData.sublistView(inbuf);
     var numberOfGalleryIds = view.getInt32(pos);
     pos += 4;
     var expectedLength = numberOfGalleryIds * 4 + 4;

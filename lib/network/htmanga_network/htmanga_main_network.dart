@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:pica_comic/comic_source/built_in/ht_manga.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show LoginAttempt;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cache_network.dart';
@@ -26,17 +27,18 @@ class HtmangaNetwork {
   static String get baseUrl => appdata.settings[31];
 
   void logout() {
+    htManga.invalidateLogin();
     SingleInstanceCookieJar.instance?.deleteUri(Uri.parse(baseUrl));
   }
 
   ///基本的Get请求
   Future<Res<String>> get(String url,
-      {bool cache = true, Map<String, String>? headers}) async {
+      {bool cache = true, bool retry = true, Map<String, String>? headers}) async {
     var dio = CachedNetwork();
     try {
       var res = await dio.get(
           url,
-          BaseOptions(headers: {
+          BaseOptions(extra: {if (!retry) AppHttpAdapter.noRetry: true}, headers: {
             "User-Agent": webUA,
             if (headers != null) ...headers
           }),
@@ -60,15 +62,25 @@ class HtmangaNetwork {
   }
 
   ///基本的Post请求
-  Future<Res<String>> post(String url, String data) async {
+  Future<Res<String>> post(String url, String data,
+      {bool signingIn = false}) async {
     var dio = logDio(BaseOptions(headers: {
       "User-Agent": webUA,
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
     }));
-    dio.interceptors.add(CookieManagerSql(SingleInstanceCookieJar.instance!));
+    final jar = SingleInstanceCookieJar.instance!;
+    if (signingIn) {
+      // A rejected login can still send replacements for the working session.
+      dio.options.followRedirects = false;
+      final current = jar.loadForRequestCookieHeader(Uri.parse(url));
+      if (current.isNotEmpty) dio.options.headers['cookie'] = current;
+    } else {
+      dio.interceptors.add(CookieManagerSql(jar));
+    }
     try {
-      var res = await dio.post(url, data: data);
-      return Res(res.data);
+      final res = await dio.post<String>(url, data: data,
+          options: Options(responseType: ResponseType.plain));
+      return Res(res.data, subData: res.headers['set-cookie']);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.sendTimeout ||
@@ -84,19 +96,37 @@ class HtmangaNetwork {
 
   ///登录
   Future<Res<bool>> login(String account, String pwd, [bool saveData = true]) async {
-    var res = await post("$baseUrl/users-check_login.html",
-        "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}");
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
+    final attempt = htManga.beginLogin();
+    final url = "$baseUrl/users-check_login.html";
+    final res = await post(url,
+        "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}",
+        signingIn: true);
+    if (res.error) return Res.fromErrorRes(res);
     try {
-      var json = const JsonDecoder().convert(res.data);
-      if (json["html"].contains("登錄成功")) {
-        return const Res(true);
+      final data = jsonDecode(res.data);
+      final html = data is Map ? data['html'] : null;
+      if (html is! String || !html.contains("登錄成功")) {
+        return const Res.error("Login failed");
       }
-      return Res(null, errorMessage: json["html"]);
-    } catch (e) {
-      return Res(null, errorMessage: e.toString());
+      final previous = htManga.data;
+      if (saveData) {
+        final saved = await attempt.save(account, pwd, {'name': account});
+        if (saved.error) return saved;
+      }
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      try {
+        SingleInstanceCookieJar.instance!.saveFromResponseCookieHeader(
+            Uri.parse(url), res.subData ?? const <String>[]);
+      } catch (_) {
+        if (saveData) {
+          htManga.data = previous;
+          await htManga.saveData();
+        }
+        return const Res.error("Failed to save session");
+      }
+      return const Res(true);
+    } catch (_) {
+      return const Res.error("Login failed");
     }
   }
 
@@ -359,36 +389,58 @@ class HtmangaNetwork {
     }
   }
 
-  Future<bool> createFolder(String name) async => !(await post(
-          "$baseUrl/users-favc_save-id.html",
-          "favc_name=${Uri.encodeComponent(name)}"))
-      .error;
+  Future<bool> createFolder(String name) async {
+    final res = await post("$baseUrl/users-favc_save-id.html",
+        "favc_name=${Uri.encodeComponent(name)}");
+    return _favoriteAccepted(res);
+  }
 
-  Future<bool> deleteFolder(String id) async => !(await get(
-          "$baseUrl/users-favclass_del-id-$id.html"
-          "?ajax=true&_t=${Random.secure().nextDouble()}",
-          cache: false))
-      .error;
+  // The four operations can return plain text, JSON or a login form with 200.
+  bool _favoriteAccepted(Res<String> response) {
+    final body = response.dataOrNull;
+    if (response.error || body == null) return false;
+
+    bool rejected(Object? value) {
+      if (value is! String) return false;
+      if (value.trim().toLowerCase() == 'denied') return true;
+      return value.contains('<') && parse(value).querySelector(
+          'form[action*="users-check_login"], form[action*="users-login"], '
+          'form input[type="password"]') != null;
+    }
+
+    try {
+      final value = jsonDecode(body);
+      if (value is! Map) return !rejected(value);
+      return value['success'] != false && value['error'] != true &&
+          !rejected(value['error']) && !rejected(value['html']);
+    } on FormatException {
+      return !rejected(body);
+    }
+  }
+
+  Future<bool> deleteFolder(String id) async {
+    final res = await get(
+        "$baseUrl/users-favclass_del-id-$id.html"
+        "?ajax=true&_t=${Random.secure().nextDouble()}",
+        cache: false, retry: false);
+    return _favoriteAccepted(res);
+  }
 
   Future<Res<bool>> addFavorite(String comicId, String folderId) async {
     var res = await post(
         "$baseUrl/users-save_fav-id-$comicId.html", "favc_id=$folderId");
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
-    return const Res(true);
+    if (res.error) return Res.fromErrorRes(res);
+    return _favoriteAccepted(res) ? const Res(true) : const Res.error('Add failed');
   }
 
   Future<Res<bool>> delFavorite(String favoriteId) async {
     var res = await get(
       "$baseUrl/users-fav_del-id-$favoriteId.html?"
       "ajax=true&_t=${Random.secure().nextDouble()}",
-      cache: false,
+      cache: false, retry: false,
     );
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
-    return const Res(true);
+    if (res.error) return Res.fromErrorRes(res);
+    return _favoriteAccepted(res) ? const Res(true) : const Res.error('Delete failed');
   }
 
   ///获取收藏夹中的漫画

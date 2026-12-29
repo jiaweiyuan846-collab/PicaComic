@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -20,10 +19,6 @@ class CachedNetwork {
       bool log = true,
       bool http2 = false}) async {
     await setNetworkProxy();
-    var fileName = md5.convert(const Utf8Encoder().convert(url)).toString();
-    if (fileName.length > 20) {
-      fileName = fileName.substring(0, 21);
-    }
     final key = url;
     if (expiredTime != CacheExpiredTime.no &&
         Zone.current[skipCache] != true) {
@@ -34,7 +29,9 @@ class CachedNetwork {
       }
     }
     options.responseType = ResponseType.bytes;
-    var dio = log ? logDio(options, http2) : Dio(options);
+    final dio = log
+        ? logDio(options, http2)
+        : (Dio(options)..httpClientAdapter = AppHttpAdapter(http2));
     if (cookieJar != null) {
       dio.interceptors.add(CookieManagerSql(cookieJar));
     }
@@ -43,7 +40,7 @@ class CachedNetwork {
     if (res.data == null && !url.contains("random")) {
       throw Exception("Empty data");
     }
-    if (expiredTime != CacheExpiredTime.no) {
+    if (expiredTime != CacheExpiredTime.no && res.statusCode == 200) {
       await CacheManager().writeCache(key, res.data!, expiredTime.time);
     }
     return CachedNetworkRes(utf8.decode(res.data!, allowMalformed: true),

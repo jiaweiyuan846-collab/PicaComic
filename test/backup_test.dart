@@ -535,6 +535,36 @@ void main() {
       remove('locked');
     });
 
+    test('first manual restore keeps 120-day-old history out of automatic sync',
+        () async {
+      const target = 'removed-from-newer';
+      final previous = now - 120 * 86400;
+      final old = '/$previous.picadata';
+      final current = '/$now.picadata';
+      final snapshot = await backup(target, previous);
+      server.files[old] = await repack(snapshot, (folder) {
+        final db = sqlite3.open('${folder.path}/history.db');
+        db.execute('UPDATE history SET page = 5 WHERE target = ?', [target]);
+        db.dispose();
+      });
+      // The new device has neither the old row nor a recent deletion marker.
+      final local = sqlite3.open('${root.path}/history.db');
+      local.execute('DELETE FROM read_removed WHERE target = ?', [target]);
+      local.dispose();
+      server.files[current] = await backup('latest', now);
+      appdata.settings[45] = server.config;
+      expect(await Webdav.downloadData(server.config), isTrue);
+      expect(hasHistory('latest'), isTrue);
+      expect(hasHistory(target), isFalse);
+      expect(await Webdav.downloadData(), isTrue);
+      expect(HistoryManager().findSync(target)?.page, isNull);
+      expect(Webdav.state.deferred.keys, [old.substring(1)]);
+      expect(await Webdav.mergeOlder(), isTrue);
+      expect(HistoryManager().findSync(target)?.page, 5);
+      remove(target);
+      remove('latest');
+    });
+
     test('an older backup that the user asks for is restored', () async {
       final older = '/${now - 10}.picadata';
       server.files[older] = await backup('older', now - 10, theme: '4');

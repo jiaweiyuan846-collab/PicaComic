@@ -8,71 +8,65 @@ import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 
-void nhLogin(void Function() onFinished) async{
+void nhLogin(void Function() onFinished) async {
+  var finished = false;
+  void finish() {
+    if (finished) return;
+    finished = true;
+    onFinished();
+  }
 
-  if(App.isDesktop && (await DesktopWebview.isAvailable())){
-    var webview = DesktopWebview(
-      initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
-      onTitleChange: (title, controller) async{
-        print(title);
-        if(title == "nhentai.net")  return;
-        if (!title.contains("Login") && !title.contains("Register") && title.contains("nhentai")) {
-          var ua = controller.userAgent;
-          if(ua != null){
-            appdata.implicitData[3] = ua;
-            appdata.writeImplicitData();
-          }
-          var cookies = await controller.getCookies("${NhentaiNetwork().baseUrl}/");
-          List<io.Cookie> cookiesList = [];
-          cookies.forEach((key, value) {
-            var cookie = io.Cookie(key, value);
-            if(key == "sessionid" || key == "XSRF-TOKEN"){
-              NhentaiNetwork().logged = true;
-            }
-            cookie.domain = ".nhentai.net";
-            if (key != "cf_clearance") {
-              cookiesList.add(cookie);
-            }
-          });
-          NhentaiNetwork().cookieJar!.saveFromResponse(
-              Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
-          onFinished();
-          controller.close();
-        }
+  final client = NhentaiNetwork();
+  final origin = Uri.parse(client.baseUrl);
+  final home = "${client.baseUrl}/";
+  final login = "${home}login/?next=/";
+
+  bool saveSession(Map<String, String> fields, String? userAgent) {
+    if (finished || fields['sessionid']?.trim().isNotEmpty != true) return false;
+    client.cookieJar!.saveFromResponse(origin, [
+      for (final entry in fields.entries)
+        if (entry.key != 'cf_clearance')
+          io.Cookie(entry.key, entry.value)..domain = '.${origin.host}',
+    ]);
+    if (userAgent != null) {
+      appdata.implicitData[3] = userAgent;
+      appdata.writeImplicitData();
+    }
+    client.logged = true;
+    finish();
+    return true;
+  }
+
+  bool isCandidate(String title) =>
+      !finished && !title.contains("Login") &&
+      !title.contains("Register") && title.contains("nhentai");
+
+  if (App.isDesktop && await DesktopWebview.isAvailable()) {
+    final webview = DesktopWebview(
+      initialUrl: login,
+      onClose: finish,
+      onTitleChange: (title, controller) async {
+        if (title == "nhentai.net" || !isCandidate(title)) return;
+        final fields = await controller.getCookies(home);
+        if (saveSession(fields, controller.userAgent)) controller.close();
       },
     );
     webview.open();
-  } else if(App.isMobile) {
-    App.globalTo(() => AppWebview(
-      initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
+  } else if (App.isMobile) {
+    await App.globalTo(() => AppWebview(
+      initialUrl: login,
       singlePage: true,
-      onTitleChange: (title, controller) async{
-        if (!title.contains("Login") && !title.contains("Register") && title.contains("nhentai")) {
-          var ua = await controller.getUA();
-          if(ua != null){
-            appdata.implicitData[3] = ua;
-            appdata.writeImplicitData();
-          }
-          var cookies = await controller.getCookies("${NhentaiNetwork().baseUrl}/") ?? {};
-          List<io.Cookie> cookiesList = [];
-          cookies.forEach((key, value) {
-            var cookie = io.Cookie(key, value);
-            if(key == "sessionid" || key == "XSRF-TOKEN"){
-              NhentaiNetwork().logged = true;
-            }
-            cookie.domain = ".nhentai.net";
-            if (key != "cf_clearance") {
-              cookiesList.add(cookie);
-            }
-          });
-          NhentaiNetwork().cookieJar!.saveFromResponse(
-              Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
-          onFinished();
-          App.globalBack();
-        }
+      onTitleChange: (title, controller) async {
+        if (!isCandidate(title)) return;
+        final ua = await controller.getUA();
+        if (finished) return;
+        final fields = await controller.getCookies(home) ?? {};
+        if (saveSession(fields, ua)) App.globalBack();
       },
     ));
+    finish();
   } else {
+    finish();
     showToast(message: "当前设备不支持".tl);
   }
 }

@@ -193,6 +193,54 @@ void main() {
   });
 
   group('download', () {
+    test('interrupted first sync preserves the same cutoff after restarting',
+        () async {
+      const ancient = '/1500000000.picadata';
+      server.files[next] = zip;
+      server.files[ancient] = zip;
+      final expected = SyncState(File('${root.path}/reference.json'))
+        ..select('test');
+      final reference = WebdavBackups(dav.newClient(server.url), '/', expected);
+      final once = <String>[];
+      expect(await reference.pull((_) async {
+        once.add(server.requests.last);
+        return {};
+      }, local: '${root.path}/reference'), PullResult.ok);
+
+      final actual = <String>[];
+      expect(await backups.pull((_) async {
+        if (server.requests.last == 'GET $old') throw StateError('storage busy');
+        actual.add(server.requests.last);
+        return {};
+      }, local: '${root.path}/download'), PullResult.failed);
+      state = SyncState(state.file)..select('test');
+      backups = WebdavBackups(dav.newClient(server.url), '/', state);
+      actual.addAll(await download());
+      expect(result, PullResult.ok);
+      expect(once, ['GET $next', 'GET $old']);
+      expect(actual, once);
+      expect(state.seen, expected.seen);
+      expect(state.deferred, expected.deferred);
+      expect(await download(), isEmpty);
+      expect(await download(older: true), ['GET $ancient']);
+    });
+
+    test('automatic merge stops at a local failure and retries newest first',
+        () async {
+      server.files[next] = zip;
+      final attempts = <String>[];
+      final outcome = await backups.pull((path) async {
+        attempts.add(server.requests.last);
+        if (attempts.length == 1) throw StateError('storage busy');
+        return {};
+      }, local: '${root.path}/download');
+      expect(outcome, PullResult.failed);
+      expect(attempts, ['GET $next']);
+      expect(state.seen, isEmpty);
+      expect(await download(), ['GET $next', 'GET $old']);
+      expect(result, PullResult.ok);
+    });
+
     test('a damaged backup is skipped for the previous complete one', () async {
       server.files[next] = zip.sublist(0, zip.length - 1);
       server.files['/1700000002.picadata'] = [];
@@ -200,6 +248,7 @@ void main() {
       expect(result, PullResult.ok);
       expect(backups.usedOlder, isTrue);
       expect(await download(restore: true), ['GET $old']);
+      expect(result, PullResult.ok);
       // The next upload is newer than the damaged ones, which are kept.
       expect((await backups.publish(now, export)).$1, 1700000003);
       expect(server.files, hasLength(4));
@@ -242,6 +291,21 @@ void main() {
       expect(await download(), ['GET $next', 'GET /1600000000.picadata']);
       expect(await download(), isEmpty);
       expect(await download(restore: true), ['GET $next']);
+    });
+
+    test('first manual restore defers old history across automatic sync and restart',
+        () async {
+      const ancient = '/${now - 120 * 86400}.picadata';
+      server.files[next] = zip;
+      server.files[ancient] = zip;
+      expect(await download(restore: true), ['GET $next']);
+      state = SyncState(state.file)..select('test');
+      backups = WebdavBackups(dav.newClient(server.url), '/', state);
+      expect(await download(), ['GET $old']);
+      expect(state.deferred.keys, [ancient.substring(1)]);
+      expect(await download(), isEmpty);
+      expect(await download(older: true), ['GET $ancient']);
+      expect(state.deferred, isEmpty);
     });
 
     test('the first sync does not bring back years of history', () async {

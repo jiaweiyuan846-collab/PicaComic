@@ -22,30 +22,61 @@ class PicacgNetwork {
 
   static PicacgNetwork? cache;
 
-  PicacgNetwork._create() {
-    if (picacg.data['user'] != null) {
-      try {
-        user = Profile.fromJson(picacg.data['user']);
-      } finally {}
-    }
-  }
+  PicacgNetwork._create();
 
   final String apiUrl = "https://picaapi.picacomic.com";
 
   String get token => picacg.data['token'] ?? '';
 
-  Profile? user;
+  // A restore replaces the source data but can keep the network singleton.
+  Object? _profileData;
+  Profile? _user;
+
+  Profile? get user {
+    final data = picacg.data['user'];
+    if (!identical(data, _profileData)) {
+      _profileData = data;
+      _user = null;
+      if (data is Map<String, dynamic>) {
+        try {
+          _user = Profile.fromJson(data);
+        } catch (_) {
+          // Never show another account's cached profile.
+        }
+      }
+    }
+    return _user;
+  }
+
+  set user(Profile? value) {
+    _profileData = picacg.data['user'];
+    _user = value;
+  }
+
+  // A late 401 may belong to a request sent before another request renewed
+  // the same account. Reuse that login, never replay under another account.
+  Future<bool> _refresh(Object? account, String sent) async {
+    if (account == null || !identical(account, picacg.data['account'])) {
+      return false;
+    }
+    if (token == sent && !await picacg.reLogin()) return false;
+    return token.isNotEmpty && identical(account, picacg.data['account']);
+  }
 
   Future<Res<Map<String, dynamic>>> get(String url,
       {CacheExpiredTime expiredTime = CacheExpiredTime.short,
-      bool log = true}) async {
-    if (token == "") {
+      bool log = true,
+      String? candidate,
+      bool retry = true}) async {
+    final account = picacg.data['account'];
+    final current = candidate ?? token;
+    if (current.isEmpty) {
       await Future.delayed(const Duration(milliseconds: 500));
       return const Res(null, errorMessage: "未登录");
     }
     await setNetworkProxy();
     var dio = CachedNetwork();
-    var options = getHeaders("get", token, url.replaceAll("$apiUrl/", ""));
+    var options = getHeaders("get", current, url.replaceAll("$apiUrl/", ""));
     options.validateStatus = (i) => i == 200 || i == 400 || i == 401;
 
     try {
@@ -55,13 +86,13 @@ class PicacgNetwork {
         return Res(jsonResponse);
       } else if (res.statusCode == 400) {
         var jsonResponse = convert.jsonDecode(res.data) as Map<String, dynamic>;
-        return Res(null, errorMessage: jsonResponse["message"]);
+        return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        var reLogin = await loginFromAppdata();
-        if (reLogin.error) {
+        if (!retry || candidate != null) return const Res.error("未登录");
+        if (!await _refresh(account, current)) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
         } else {
-          return get(url, expiredTime: expiredTime);
+          return await get(url, expiredTime: expiredTime, log: log, retry: false);
         }
       } else {
         return Res(null, errorMessage: "Invalid Status Code ${res.statusCode}");
@@ -71,19 +102,19 @@ class PicacgNetwork {
       if (e.type == DioExceptionType.connectionTimeout) {
         message = "连接超时";
       } else if (e.type != DioExceptionType.unknown) {
-        message = e.message!;
+        message = e.message ?? "Network Error";
       } else {
-        message = e.toString().split("\n")[1];
+        message = e.toString().split("\n").elementAtOrNull(1) ?? "Network Error";
       }
       return Res(null, errorMessage: message);
     } catch (e, stack) {
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$stack");
-      return Res(null, errorMessage: e.toString());
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$stack");
+      return const Res.error("Invalid server response");
     }
   }
 
   Future<Res<Map<String, dynamic>>> post(
-      String url, Map<String, String>? data) async {
+      String url, Map<String, String>? data, {bool retry = true}) async {
     var api = "https://picaapi.picacomic.com";
     if (token == "" &&
         url != '$api/auth/sign-in' &&
@@ -91,8 +122,10 @@ class PicacgNetwork {
       await Future.delayed(const Duration(milliseconds: 500));
       return const Res(null, errorMessage: "未登录");
     }
+    final account = picacg.data['account'];
+    final current = token;
     var dio = logDio();
-    dio.options = getHeaders("post", token, url.replaceAll("$apiUrl/", ""));
+    dio.options = getHeaders("post", current, url.replaceAll("$apiUrl/", ""));
     try {
       await setNetworkProxy();
       var res = await dio.post<String>(url,
@@ -114,13 +147,15 @@ class PicacgNetwork {
       } else if (res.statusCode == 400) {
         var jsonResponse =
             convert.jsonDecode(res.data!) as Map<String, dynamic>;
-        return Res(null, errorMessage: jsonResponse["message"]);
+        return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        var reLogin = await loginFromAppdata();
-        if (reLogin.error) {
+        if (!retry || url == '$api/auth/sign-in' || url == '$api/auth/register') {
+          return const Res.error("未登录");
+        }
+        if (!await _refresh(account, current)) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
         } else {
-          return post(url, data);
+          return await post(url, data, retry: false);
         }
       } else {
         return Res(null, errorMessage: "Invalid Status Code ${res.statusCode}");
@@ -130,14 +165,14 @@ class PicacgNetwork {
       if (e.type == DioExceptionType.connectionTimeout) {
         message = "连接超时";
       } else if (e.type != DioExceptionType.unknown) {
-        message = e.message!;
+        message = e.message ?? "Network Error";
       } else {
-        message = e.toString().split("\n")[1];
+        message = e.toString().split("\n").elementAtOrNull(1) ?? "Network Error";
       }
       return Res(null, errorMessage: message);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
-      return Res(null, errorMessage: e.toString());
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
+      return const Res.error("Invalid server response");
     }
   }
 
@@ -152,15 +187,15 @@ class PicacgNetwork {
       return Res(null, errorMessage: response.errorMessage);
     }
     var res = response.data;
-    if (res["message"] == "success") {
-      try {
-        return Res(res["data"]["token"]);
-      } catch (e) {
-        return const Res(null, errorMessage: "Failed to get token");
-      }
-    } else {
-      return Res(null, errorMessage: res["message"]);
+    if (res["message"] != "success") {
+      return Res.error(res["message"]?.toString() ?? "Failed to log in");
     }
+    final data = res["data"];
+    final value = data is Map ? data["token"] : null;
+    if (value is! String || value.trim().isEmpty) {
+      return const Res.error("Failed to get token");
+    }
+    return Res(value);
   }
 
   Future<Res<bool>> loginFromAppdata() async {
@@ -173,46 +208,61 @@ class PicacgNetwork {
   }
 
   ///获取用户信息
-  Future<Res<Profile>> getProfile([bool log = true]) async {
+  Future<Res<Profile>> getProfile([bool log = true, String? candidate]) async {
     var response = await get("$apiUrl/users/profile",
-        expiredTime: CacheExpiredTime.no, log: log);
+        expiredTime: CacheExpiredTime.no, log: log, candidate: candidate);
     if (response.error) {
       return Res(null, errorMessage: response.errorMessage);
     }
-    var res = response.data;
-    res = res["data"]["user"];
-    String url = "";
-    if (res["avatar"] == null) {
-      url = defaultAvatarUrl;
-    } else {
-      url = res["avatar"]["fileServer"] + "/static/" + res["avatar"]["path"];
+    try {
+      var res = response.data;
+      res = res["data"]["user"];
+      String url = "";
+      if (res["avatar"] == null) {
+        url = defaultAvatarUrl;
+      } else {
+        url = res["avatar"]["fileServer"] + "/static/" + res["avatar"]["path"];
+      }
+      var p = Profile(
+          res["_id"],
+          url,
+          res["email"],
+          res["exp"],
+          res["level"],
+          res["name"],
+          res["title"],
+          res["isPunched"],
+          res["slogan"],
+          res["character"]);
+      return Res(p);
+    } catch (_) {
+      return const Res.error("Invalid profile data");
     }
-    var p = Profile(
-        res["_id"],
-        url,
-        res["email"],
-        res["exp"],
-        res["level"],
-        res["name"],
-        res["title"],
-        res["isPunched"],
-        res["slogan"],
-        res["character"]);
-    return Res(p);
   }
 
   Future<Res<bool>> updateProfile() async {
     if (token == "") {
       return const Res(true);
     }
-    var res = await getProfile();
-    if (res.error) {
-      return Res.fromErrorRes(res);
+    final account = picacg.data['account'];
+    final current = token;
+    final res = await getProfile();
+    if (res.error) return Res.fromErrorRes(res);
+    if (!identical(account, picacg.data['account'])) {
+      return const Res.error('Login changed');
     }
-    user = res.data;
-    picacg.data['user'] = user!.toJson();
-    picacg.saveData();
-    return const Res(true);
+    // Renewing the same account already saved its verified profile. Do not
+    // overwrite it with a response from before the renewal.
+    if (current != token) {
+      return token.isNotEmpty && user != null
+          ? const Res(true) : const Res.error('Login changed');
+    }
+    final saved = await picacg.saveLogin({'user': res.data.toJson()});
+    if (saved.success && current == token &&
+        identical(account, picacg.data['account'])) {
+      user = res.data;
+    }
+    return saved;
   }
 
   Future<Res<List<String>>> getHotTags() async {
@@ -251,7 +301,7 @@ class PicacgNetwork {
       }
       return Res(c);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -269,7 +319,7 @@ class PicacgNetwork {
           convert.jsonDecode(res.toString()) as Map<String, dynamic>;
       return jsonResponse["addresses"][0];
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return null;
     }
   }
@@ -326,7 +376,7 @@ class PicacgNetwork {
       }
       return Res(comics, subData: pages);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -399,59 +449,56 @@ class PicacgNetwork {
           recommendationRes.data);
       return Res(ci);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analyse", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
 
   ///获取漫画的章节信息
   Future<Res<List<String>>> getEps(String id) async {
-    var eps = <String>[];
-    int i = 0;
-    bool flag = true;
-    try {
-      while (flag) {
-        i++;
-        var res = await get("$apiUrl/comics/$id/eps?page=$i",
-            expiredTime: CacheExpiredTime.no);
-        if (res.error) {
-          return Res(null, errorMessage: res.errorMessage);
-        } else if (res.data["data"]["eps"]["pages"] == i) {
-          flag = false;
-        }
-        for (int j = 0; j < res.data["data"]["eps"]["docs"].length; j++) {
-          eps.add(res.data["data"]["eps"]["docs"][j]["title"]);
-        }
-      }
-    } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analyse", "$s\n$s");
-      return Res(null, errorMessage: e.toString());
-    }
-    return Res(eps.reversed.toList());
+    return _loadPages("$apiUrl/comics/$id/eps", "eps",
+        (doc) => doc["title"] as String, reverse: true);
   }
 
   /// 获取漫画章节的图片链接
-  Future<Res<List<String>>> getComicContent(String id, int order) async {
-    var imageUrls = <String>[];
-    int i = 0;
-    bool flag = true;
-    while (flag) {
-      i++;
-      var res = await get("$apiUrl/comics/$id/order/$order/pages?page=$i",
-          expiredTime: CacheExpiredTime.no);
-      if (res.error) {
-        return Res(null, errorMessage: res.errorMessage);
-      } else if (res.data["data"]["pages"]["pages"] == i) {
-        flag = false;
+  Future<Res<List<String>>> getComicContent(String id, int order) {
+    return _loadPages("$apiUrl/comics/$id/order/$order/pages", "pages", (doc) {
+      final media = doc["media"];
+      final server = media["fileServer"] as String;
+      final path = media["path"] as String;
+      if (server.isEmpty || path.isEmpty) throw const FormatException();
+      return "$server/static/$path";
+    });
+  }
+
+  Future<Res<List<String>>> _loadPages(
+      String url, String key, String Function(Map) parse,
+      {bool reverse = false}) async {
+    final items = <String>[];
+    int? total;
+    try {
+      for (var page = 1; ; page++) {
+        final response = await get("$url?page=$page",
+            expiredTime: CacheExpiredTime.no);
+        if (response.error) return Res.fromErrorRes(response);
+        final batch = response.data["data"][key];
+        final count = int.tryParse('${batch["pages"]}');
+        final docs = batch["docs"];
+        final position = int.tryParse('${batch["page"]}');
+        if (batch.containsKey("page") && position != page ||
+            count == null || count < page || (total != null && total != count) ||
+            docs is! List || docs.isEmpty) {
+          return const Res.error("Invalid pagination");
+        }
+        total = count;
+        for (final doc in docs) {
+          items.add(parse(doc));
+        }
+        if (page == total) return Res(reverse ? items.reversed.toList() : items);
       }
-      for (int j = 0; j < res.data["data"]["pages"]["docs"].length; j++) {
-        imageUrls.add(res.data["data"]["pages"]["docs"][j]["media"]
-                ["fileServer"] +
-            "/static/" +
-            res.data["data"]["pages"]["docs"][j]["media"]["path"]);
-      }
+    } catch (_) {
+      return const Res.error("Invalid page data");
     }
-    return Res(imageUrls);
   }
 
   Future<Res<bool>> loadMoreCommends(Comments c,
@@ -552,7 +599,7 @@ class PicacgNetwork {
       }
       return Res(comics, subData: pages);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -952,7 +999,7 @@ class PicacgNetwork {
     } on DioException catch (e) {
       return Res(null, errorMessage: e.toString());
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }

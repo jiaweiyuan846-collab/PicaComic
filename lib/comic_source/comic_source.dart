@@ -52,6 +52,42 @@ typedef GetImageLoadingConfigFunc = Map<String, dynamic> Function(
 typedef GetThumbnailLoadingConfigFunc = Map<String, dynamic> Function(
     String imageKey)?;
 
+/// One sign-in may publish its result only while its account and source
+/// are still current. Replacing credentials, restoring or logging out
+/// invalidates any older request, including a sign-in for the same name.
+class LoginAttempt {
+  LoginAttempt._(this._source)
+      : _registered = ComicSource.find(_source.key),
+        _version = _source._loginVersion,
+        _account = _source.data['account'];
+
+  final ComicSource _source;
+  final ComicSource? _registered;
+  final int _version;
+  Object? _account;
+
+  bool get isCurrent =>
+      _version == _source._loginVersion &&
+      identical(_source.data['account'], _account) &&
+      identical(ComicSource.find(_source.key), _registered);
+
+  static const changed = Res<bool>.error('Login changed');
+
+  Future<Res<bool>> save(String name, String password,
+      [Map<String, dynamic> fields = const {}]) async {
+    if (!isCurrent) return changed;
+    // An automatic refresh rotates credentials without changing the identity
+    // observed by requests still waiting for their first response.
+    final saved = _account;
+    if (saved is! List || saved.length != 2 ||
+        saved[0] != name || saved[1] != password) {
+      _account = <String>[name, password];
+    }
+    final result = await _source.saveLogin({...fields, 'account': _account});
+    return result.error || isCurrent ? result : changed;
+  }
+}
+
 class ComicSource {
   static final builtIn = [picacg, ehentai, jm, hitomi, htManga, nhentai];
 
@@ -160,9 +196,13 @@ class ComicSource {
   final Widget Function(BuildContext context, String id, String? cover)? comicPageBuilder;
 
   Future<void> loadData() async {
+    invalidateLogin();
     var file = File("${App.dataPath}/comic_source/$key.data");
     if (await file.exists()) {
       data = Map.from(jsonDecode(await file.readAsString()));
+    } else {
+      // The same built-in instance is reused after a restore.
+      data = {};
     }
   }
 
@@ -174,16 +214,59 @@ class ComicSource {
     file.replaceWithStringSync(jsonEncode(data));
   }
 
+  /// Called after authentication. Keep the old object intact until the
+  /// replacement succeeds, including when a synchronous write fails.
+  Future<Res<bool>> saveLogin(Map<String, dynamic> fields) async {
+    final previous = data;
+    final candidate = {...previous, ...fields};
+    data = candidate;
+    try {
+      await saveData();
+      if (!identical(data, candidate)) {
+        return const Res.error("Login changed");
+      }
+      return const Res(true);
+    } catch (_) {
+      if (identical(data, candidate)) data = previous;
+      return const Res.error("Failed to save login");
+    }
+  }
+
+  int _loginVersion = 0;
+  (Object, Future<bool>)? _refresh;
+
+  void invalidateLogin() {
+    _loginVersion++;
+    _refresh = null;
+  }
+
+  LoginAttempt beginLogin() {
+    invalidateLogin();
+    return LoginAttempt._(this);
+  }
+
   Future<bool> reLogin() async {
-    if (data["account"] == null) {
+    final saved = data['account'];
+    final login = account?.login;
+    if (login == null || account?.allowReLogin != true ||
+        saved is! List || saved.length != 2 ||
+        saved[0] is! String || saved[1] is! String) {
       return false;
     }
-    final List accountData = data["account"];
-    var res = await account!.login!(accountData[0], accountData[1]);
-    if (res.error) {
-      Log.error("Failed to re-login", res.errorMessage ?? "Error");
+    final pending = _refresh;
+    if (pending != null && identical(pending.$1, saved)) return pending.$2;
+
+    final result = login(saved[0], saved[1]).then((res) {
+      if (res.error) Log.error("Failed to re-login", "Login rejected");
+      return res.success && res.dataOrNull == true &&
+          identical(data['account'], saved);
+    });
+    _refresh = (saved, result);
+    try {
+      return await result;
+    } finally {
+      if (identical(_refresh?.$2, result)) _refresh = null;
     }
-    return !res.error;
   }
 
   // only for built-in comic sources

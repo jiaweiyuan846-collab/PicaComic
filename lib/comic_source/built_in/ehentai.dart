@@ -151,14 +151,13 @@ final ehentai = ComicSource.named(
       }
       var ehentai = ComicSource.find('ehentai')!;
       if (ehentai.data['name'] != null) {
-        ehentai.data['account'] = 'ok';
+        final saved = await ehentai.saveLogin({'account': 'ok'});
+        if (saved.error) throw StateError(saved.errorMessageWithoutNull);
       }
-      ehentai.saveData();
     },
     logout: () {
-      var ehentai = ComicSource.find('ehentai')!;
-      EhNetwork().cookieJar.deleteUri(Uri.parse("https://e-hentai.org"));
-      EhNetwork().cookieJar.deleteUri(Uri.parse("https://exhentai.org"));
+      final ehentai = ComicSource.find('ehentai')!;
+      EhNetwork().logout();
       ehentai.data['name'] = '';
     },
     infoItems: [
@@ -300,13 +299,12 @@ class _EhGalleryTile extends ComicTile {
   @override
   String? get badge => () {
         String? lang;
-        if (gallery.tags.isNotEmpty &&
-            gallery.tags[0].substring(0, 4) == "lang") {
-          lang = gallery.tags[0].substring(9);
-        } else if (gallery.tags.length > 1 &&
-            gallery.tags.isNotEmpty &&
-            gallery.tags[1].substring(0, 4) == "lang") {
-          lang = gallery.tags[1].substring(9);
+        const prefix = 'language:';
+        for (final tag in gallery.tags.take(2)) {
+          if (tag.startsWith(prefix) && tag.length > prefix.length) {
+            lang = tag.substring(prefix.length);
+            break;
+          }
         }
         if (lang != null) {
           if (App.locale.languageCode == "zh") {
@@ -324,7 +322,6 @@ class _EhGalleryTile extends ComicTile {
         image: CachedImageProvider(
           gallery.coverPath,
           headers: {
-            "Cookie": EhNetwork().cookiesStr,
             "User-Agent": webUA,
             "Referer": EhNetwork().ehBaseUrl,
           },

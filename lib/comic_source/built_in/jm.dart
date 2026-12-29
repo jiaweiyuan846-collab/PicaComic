@@ -34,7 +34,7 @@ final jm = ComicSource.named(
     allFavoritesId: "0",
     addOrDelFavorite: (id, folder, isAdding) async {
       if (isAdding) return const Res.error("invalid");
-      var res = await JmNetwork().favorite(id, folder);
+      var res = await JmNetwork().favorite(id, null);
       return res;
     },
   ),
@@ -178,14 +178,7 @@ final jm = ComicSource.named(
   ),
   account: AccountConfig.named(
     registerWebsite: "https://18comic.vip/signup",
-    login: (account, pwd) async {
-      var res = await jmNetwork.login(account, pwd);
-      var a = <String>[account, pwd];
-      var source = ComicSource.find('jm')!;
-      source.data['account'] = a;
-      source.saveData();
-      return res;
-    },
+    login: (account, pwd) => jmNetwork.login(account, pwd),
     logout: () {
       jmNetwork.logout();
     },

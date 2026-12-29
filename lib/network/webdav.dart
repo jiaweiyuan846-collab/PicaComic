@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show DioException, InterceptorsWrapper;
+import 'package:dio/io.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -240,32 +241,16 @@ class WebdavBackups {
     // Other devices can replace every known backup while this one is offline.
     final firstSync =
         state.seen.isEmpty && state.own.isEmpty && state.deferred.isEmpty;
-    var damaged = false, failed = false;
-    dav.File? newest;
-    final covered = <String, String>{};
+    var found = false;
+    final remaining = {for (final file in backups) file.name: file};
     for (final file in backups) {
+      remaining.remove(file.name);
       if (!restore) {
         if (_isKnown(file)) {
-          newest ??= file;
+          found = true;
           continue;
         }
-        if (newest != null) {
-          // The data of this one is part of a newer backup.
-          if (covered[file.name] == _identity(file)) {
-            _setSeen(file);
-            continue;
-          }
-          if (!older && _isDeferred(file)) continue;
-          // The history of the last years would bring back everything that
-          // was deleted since.
-          if (!older &&
-              firstSync &&
-              (_version(file) ?? 0) < (_version(newest) ?? 0) - 86400) {
-            state.deferred[file.name!] = _identity(file);
-            newlyDeferred++;
-            continue;
-          }
-        }
+        if (found && !older && _isDeferred(file)) continue;
       }
       if (restore || older || !_damaged.contains(_key(file))) {
         await client.read2File('$directory${file.name}', path);
@@ -278,10 +263,25 @@ class WebdavBackups {
           final data = await import(path);
           _damaged.remove(_key(file));
           _setSeen(file);
+          // A manual restore can also be the first sync. Record its coverage
+          // and cutoff before stopping, or the next sync restores deleted history.
           if (data['merged'] case final Map merged) {
-            merged.forEach((name, id) => covered['$name'] = '$id');
+            merged.forEach((name, id) {
+              final previous = remaining[name];
+              if (previous != null && id == _identity(previous)) {
+                _setSeen(previous);
+              }
+            });
           }
-          newest ??= file;
+          if (firstSync && !older && !found) {
+            final cutoff = (_version(file) ?? 0) - 86400;
+            for (final previous in remaining.values) {
+              if ((_version(previous) ?? 0) < cutoff && !_isKnown(previous)) {
+                state.deferred[previous.name!] = _identity(previous);
+              }
+            }
+          }
+          found = true;
           if (restore) break;
           continue;
         } on FormatException catch (e) {
@@ -290,20 +290,20 @@ class WebdavBackups {
           _damaged.add(_key(file));
         } catch (e) {
           Log.error('Sync', 'Could not merge a backup (${e.runtimeType})');
-          failed = true;
-          if (restore) break;
-          if (newest == null) usedOlder = true;
-          continue;
+          // A local failure does not make this backup invalid. Applying an
+          // older one could overwrite settings before the next retry.
+          state.save();
+          return PullResult.failed;
         }
       }
       // It does not matter when there is a newer one.
-      if (newest == null) damaged = usedOlder = true;
+      if (!found) usedOlder = true;
     }
     state.seen.removeWhere((name, _) => !names.contains(name));
     state.deferred.removeWhere((name, _) => !names.contains(name));
+    if (firstSync) newlyDeferred = state.deferred.length;
     state.save();
-    if (failed) return PullResult.failed;
-    return damaged && newest == null ? PullResult.damaged : PullResult.ok;
+    return found ? PullResult.ok : PullResult.damaged;
   }
 
   Future<dav.File> _find(String name, int size) async {
@@ -554,6 +554,17 @@ class Webdav {
             ..setConnectTimeout(8000)
             ..setSendTimeout(300000)
             ..setReceiveTimeout(300000);
+      // Keep existing self-signed IP servers usable only for this configured
+      // endpoint. Never apply this exception to the app's other clients.
+      final endpoint = Uri.parse(configs[0]);
+      if (endpoint.scheme == 'https' &&
+          InternetAddress.tryParse(endpoint.host)?.type == InternetAddressType.IPv4) {
+        client.c.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () {
+          return HttpClient()
+            ..badCertificateCallback = (_, host, port) =>
+                host == endpoint.host && port == endpoint.port;
+        });
+      }
       client.c.interceptors.add(InterceptorsWrapper(onResponse: (response, next) {
         state.readClock(response.headers.value('date'));
         next.next(response);

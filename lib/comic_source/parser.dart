@@ -76,7 +76,8 @@ class ComicSourceParser {
     _checkKeyValidation();
 
     JsEngine().runCode("""
-      ComicSource.sources.$_key = this['temp'];
+      // Do not return the whole source and its function handles to Dart.
+      void (ComicSource.sources.$_key = this['temp']);
     """);
 
     final account = _loadAccountConfig();
@@ -146,22 +147,20 @@ class ComicSourceParser {
 
     Future<Res<bool>> login(account, pwd) async {
       try {
+        final attempt = ComicSource.find(_key!)!.beginLogin();
         await JsEngine().runCode("""
           ComicSource.sources.$_key.account.login(${jsonEncode(account)}, 
           ${jsonEncode(pwd)})
         """);
-        var source = ComicSource.sources
-            .firstWhere((element) => element.key == _key);
-        source.data["account"] = <String>[account, pwd];
-        source.saveData();
-        return const Res(true);
-      } catch (e, s) {
-        log("$e\n$s", "Network", LogLevel.error);
-        return Res.error(e.toString());
+        return await attempt.save(account, pwd);
+      } catch (e) {
+        log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
+        return const Res.error("Login failed");
       }
     }
 
     void logout(){
+      ComicSource.find(_key!)?.invalidateLogin();
       JsEngine().runCode("ComicSource.sources.$_key.account.logout()");
     }
 

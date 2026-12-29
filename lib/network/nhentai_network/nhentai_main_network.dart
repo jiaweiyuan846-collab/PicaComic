@@ -35,11 +35,8 @@ class NhentaiNetwork {
 
   Future<void> init() async {
     cookieJar = SingleInstanceCookieJar.instance;
-    for (var cookie in cookieJar!.loadForRequest(Uri.parse(baseUrl))) {
-      if (cookie.name == "sessionid") {
-        logged = true;
-      }
-    }
+    logged = cookieJar!.loadForRequest(Uri.parse(baseUrl))
+        .any((cookie) => cookie.name == 'sessionid' && cookie.value.trim().isNotEmpty);
     dio = logDio(BaseOptions(
       headers: {
         "Accept":
@@ -53,7 +50,7 @@ class NhentaiNetwork {
     dio.interceptors.add(CloudflareInterceptor());
   }
 
-  void logout() async {
+  void logout() {
     logged = false;
     cookieJar!.delete(Uri.parse(baseUrl), "sessionid");
   }
@@ -63,14 +60,25 @@ class NhentaiNetwork {
       await init();
     }
     try {
-      var res = await dio.get<String>(url, options: Options(followRedirects: false));
-      if (res.statusCode == 302) {
-        var path = res.headers["Location"]?.first ??
-            res.headers["location"]?.first ??
-            "";
-        return get(Uri.parse(url).replace(path: path).toString());
+      var target = Uri.parse(url);
+      final visited = <Uri>{};
+      while (visited.length <= dio.options.maxRedirects && visited.add(target)) {
+        final res = await dio.getUri<String>(target,
+            options: Options(followRedirects: false));
+        if (res.statusCode != 302) {
+          return res.data == null ? const Res.error('Empty data') : Res(res.data);
+        }
+        final location = res.headers.value('location');
+        if (location == null || location.trim().isEmpty) {
+          return const Res.error('Missing redirect location');
+        }
+        final next = target.resolve(location);
+        if (next.origin != target.origin || next.userInfo.isNotEmpty) {
+          return const Res.error('Invalid redirect');
+        }
+        target = next;
       }
-      return Res(res.data);
+      return const Res.error('Redirect loop');
     } catch (e) {
       return Res(null, errorMessage: e.toString());
     }
@@ -82,7 +90,11 @@ class NhentaiNetwork {
       await init();
     }
     try {
-      var res = await dio.post<String>(url, data: data, options: Options(headers: headers));
+      final res = await dio.post<String>(url, data: data,
+          options: Options(headers: headers, followRedirects: false));
+      if (res.statusCode != 200 || res.data == null || res.data!.isEmpty) {
+        return const Res.error('Favorite change was not confirmed');
+      }
       return Res(res.data);
     } catch (e) {
       return Res(null, errorMessage: e.toString());
@@ -94,7 +106,7 @@ class NhentaiNetwork {
     var name = comicDom.querySelector("div.caption")!.text;
     var id = comicDom.querySelector("a")!.attributes["href"]!.nums;
     var lang = "Unknown";
-    var tags = comicDom.attributes["data-tags"] ?? "";
+    final tags = (comicDom.attributes["data-tags"] ?? "").split(' ');
     if (tags.contains("12227")) {
       lang = "English";
     } else if (tags.contains("6346")) {
@@ -103,7 +115,7 @@ class NhentaiNetwork {
       lang = "中文";
     }
     var tagsRes = <String>[];
-    for (var tag in tags.split(" ")) {
+    for (var tag in tags) {
       if (nhentaiTags[tag] != null) {
         tagsRes.add(nhentaiTags[tag]!);
       }
@@ -171,6 +183,15 @@ class NhentaiNetwork {
     }
   }
 
+  int _lastPage(Document document, int page) {
+    final href = document
+        .querySelector('section.pagination > a.last')
+        ?.attributes['href'];
+    final value = Uri.tryParse(href ?? '')?.queryParameters['page'];
+    final last = int.tryParse(value ?? '');
+    return last == null || last < page ? page : last;
+  }
+
   Future<Res<List<NhentaiComicBrief>>> search(String keyword, int page,
       [NhentaiSort sort = NhentaiSort.recent]) async {
     if (appdata.searchHistory.contains(keyword)) {
@@ -188,11 +209,6 @@ class NhentaiNetwork {
 
       var comicDoms = document.querySelectorAll("div.gallery");
 
-      var lastPagination = document
-          .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
-
       Future.microtask(() {
         try {
           StateController.find<PreSearchController>().update();
@@ -208,7 +224,7 @@ class NhentaiNetwork {
       return Res(
           removeNullValue(List.generate(
               comicDoms.length, (index) => parseComic(comicDoms[index]))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: _lastPage(document, page));
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
       return Res(null, errorMessage: "Failed to Parse Data: $e");
@@ -367,44 +383,38 @@ class NhentaiNetwork {
     try {
       var document = parse(res.data);
       var comics = document.querySelectorAll("div.gallery");
-      var lastPagination = document
-          .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
+
       return Res(
           removeNullValue(List.generate(
               comics.length, (index) => parseComic(comics[index]))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: _lastPage(document, page));
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
       return Res(null, errorMessage: "Failed to Parse Data: $e");
     }
   }
 
-  Future<Res<bool>> favoriteComic(String id, String token) async {
-    var res = await post("$baseUrl/api/gallery/$id/favorite", null, {
-      "Referer": "$baseUrl/g/$id",
-      "X-Csrftoken": token,
-      "X-Requested-With": "XMLHttpRequest"
-    });
-    if (res.error) {
-      return Res.fromErrorRes(res);
-    } else {
-      return const Res(true);
-    }
-  }
+  Future<Res<bool>> favoriteComic(String id, String token) =>
+      _changeFavorite(id, token, true);
 
-  Future<Res<bool>> unfavoriteComic(String id, String token) async {
-    var res = await post("$baseUrl/api/gallery/$id/unfavorite", null, {
+  Future<Res<bool>> unfavoriteComic(String id, String token) =>
+      _changeFavorite(id, token, false);
+
+  Future<Res<bool>> _changeFavorite(String id, String token, bool add) async {
+    final action = add ? 'favorite' : 'unfavorite';
+    final res = await post("$baseUrl/api/gallery/$id/$action", null, {
       "Referer": "$baseUrl/g/$id",
       "X-Csrftoken": token,
       "X-Requested-With": "XMLHttpRequest"
     });
-    if (res.error) {
-      return Res.fromErrorRes(res);
-    } else {
-      return const Res(true);
+    if (res.error) return Res.fromErrorRes(res);
+    try {
+      final data = jsonDecode(res.data);
+      if (data is Map && data['favorite'] == add) return const Res(true);
+    } on FormatException {
+      // A login page can also arrive as a successful HTTP response.
     }
+    return const Res.error('Favorite change was not confirmed');
   }
 
   Future<Res<List<NhentaiComicBrief>>> getCategoryComics(
@@ -425,11 +435,6 @@ class NhentaiNetwork {
 
       var comicDoms = document.querySelectorAll("div.gallery");
 
-      var lastPagination = document
-          .querySelector("section.pagination > a.last")
-          ?.attributes["href"]
-          ?.nums;
-
       Future.microtask(() {
         try {
           StateController.find<PreSearchController>().update();
@@ -445,7 +450,7 @@ class NhentaiNetwork {
       return Res(
           removeNullValue(List.generate(
               comicDoms.length, (index) => parseComic(comicDoms[index]))),
-          subData: lastPagination == null ? 1 : int.parse(lastPagination));
+          subData: _lastPage(document, page));
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analyse", "$e\n$s");
       return Res(null, errorMessage: "Failed to Parse Data: $e");

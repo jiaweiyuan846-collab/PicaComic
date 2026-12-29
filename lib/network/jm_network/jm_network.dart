@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show ComicSource, LoginAttempt;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -21,6 +22,7 @@ import 'package:pointycastle/block/modes/ecb.dart';
 import '../../foundation/cache_manager.dart';
 import '../../foundation/log.dart';
 import '../app_dio.dart';
+import '../cookie_jar.dart' show AppCookieManager;
 import '../http_client.dart';
 import '../res.dart';
 import 'headers.dart';
@@ -34,7 +36,10 @@ extension _CachedNetwork on CachedNetwork {
       CookieJar? cookieJar}) async {
     await setNetworkProxy();
     final key = url;
-    var cache = await CacheManager().findCache(key);
+    final cache = expiredTime == CacheExpiredTime.no ||
+            Zone.current[CachedNetwork.skipCache] == true
+        ? null
+        : await CacheManager().findCache(key);
     if (cache != null) {
       var file = File(cache);
       return CachedNetworkRes(await file.readAsString(), 200, url);
@@ -42,7 +47,7 @@ extension _CachedNetwork on CachedNetwork {
     options.responseType = ResponseType.bytes;
     var dio = logDio(options);
     if (cookieJar != null) {
-      dio.interceptors.add(CookieManager(cookieJar));
+      dio.interceptors.add(AppCookieManager(cookieJar));
     }
     var res = await dio.get<Uint8List>(url);
     if (res.data == null) {
@@ -71,11 +76,24 @@ extension _CachedNetwork on CachedNetwork {
   }
 }
 
+// Keep the selected route, session and image host private until the login
+// is confirmed. A discarded request has nothing to roll back.
+class _PendingLogin {
+  final cookies = CookieJar(ignoreExpires: true);
+  int? route;
+  String? image;
+}
+
 class JmNetwork {
   static const baseData = "";
 
   // 禁漫的cookie无需持久化储存, 因为有效期非常短
-  final cookieJar = CookieJar(ignoreExpires: true);
+  CookieJar _active = CookieJar(ignoreExpires: true);
+  final _pendingLogin = Object();
+
+  _PendingLogin? get _pending => Zone.current[_pendingLogin] as _PendingLogin?;
+  CookieJar get cookieJar => _pending?.cookies ?? _active;
+  Future<Res<bool>>? _signingIn;
 
   var hotTags = <String>[];
 
@@ -87,7 +105,8 @@ class JmNetwork {
 
   static List<String> get domains => appdata.appSettings.jmApiDomains;
 
-  String get baseUrl => "https://${domains[int.parse(appdata.settings[17])]}";
+  String get baseUrl =>
+      "https://${domains[_pending?.route ?? int.parse(appdata.settings[17])]}";
 
   static const domainUrls = [
     "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
@@ -104,8 +123,6 @@ class JmNetwork {
     "https://cdn-msp2.jmapiproxy2.cc",
     "https://cdn-msp3.jmapiproxy3.cc"
   ];
-
-  bool _performingLogin = false;
 
   ///解密数据
   static String convertData(String input, String secret) {
@@ -161,7 +178,7 @@ class JmNetwork {
       }
     } catch (e) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
       return Res(null, errorMessage: e.toString());
     }
@@ -187,9 +204,9 @@ class JmNetwork {
       return domains;
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return [];
     }
   }
@@ -205,36 +222,36 @@ class JmNetwork {
   }
 
   Future<int?> selectDomain() async {
-    int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    var dio = Dio(getApiOptions(time, post: true));
-    dio.options.validateStatus = (status) {
-      return true;
-    };
-
-    Completer<int?> completer = Completer();
-    bool passed = false;
-
-    for (var domain in domains) {
-      () async {
-        try {
-          var res = await dio.post(
-            "https://$domain/login",
-            data: "&",
-          );
-
-          if (res.statusCode == 401 && !passed) {
-            passed = true;
-            completer.complete(domains.indexOf(domain));
-          }
-        } catch (e) {
-          if (kDebugMode) {
-            LogManager.addLog(LogLevel.error, "Network", "$e");
-          }
-        }
-      } ();
+    final endpoints = domains;
+    if (endpoints.isEmpty) return null;
+    final time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final dio = Dio(getApiOptions(time, post: true));
+    const timeout = Duration(seconds: 8);
+    dio.options
+      ..sendTimeout = timeout
+      ..receiveTimeout = timeout
+      ..validateStatus = (_) => true;
+    final first = Completer<int?>();
+    int remaining = endpoints.length;
+    Future<void> probe(int index) async {
+      try {
+        final res = await dio.post("https://${endpoints[index]}/login", data: "&");
+        if (res.statusCode == 401 && !first.isCompleted) first.complete(index);
+      } catch (_) {
+        // A failed probe is not a login failure. Try the remaining endpoints.
+      } finally {
+        if (--remaining == 0 && !first.isCompleted) first.complete(null);
+      }
     }
 
-    return completer.future;
+    try {
+      for (var i = 0; i < endpoints.length; i++) {
+        unawaited(probe(i));
+      }
+      return await first.future.timeout(timeout, onTimeout: () => null);
+    } finally {
+      dio.close(force: true);
+    }
   }
 
   ///get请求, 返回Json数据中的data
@@ -242,24 +259,28 @@ class JmNetwork {
       {Map<String, String>? header,
       CacheExpiredTime expiredTime = CacheExpiredTime.long,
       bool isRetry = false}) async {
-    while (_performingLogin) {
-      await Future.delayed(const Duration(milliseconds: 100));
+    final pending = _signingIn;
+    final account = jm.data['account'];
+    if (!isRetry && pending != null && _pending == null) {
+      await pending;
+      if (!identical(account, jm.data['account'])) return LoginAttempt.changed;
     }
-
+    final session = cookieJar;
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var dio = CachedNetwork();
     var options = getApiOptions(time);
     options.validateStatus = (i) => i == 200 || i == 401;
     try {
       var res = await dio.getJm(url, options, time,
-          cookieJar: cookieJar, expiredTime: CacheExpiredTime.no);
+          cookieJar: session, expiredTime: CacheExpiredTime.no);
       if (res.statusCode == 401) {
         var message =
             const JsonDecoder().convert(res.data)["errorMsg"] ?? "Error";
-        if (message == "請先登入會員" && jm.isLogin && !isRetry) {
-          var res = await jm.reLogin();
-          if (res) {
-            return get(
+        if (message == "請先登入會員" && jm.isLogin && !isRetry &&
+            identical(account, jm.data['account'])) {
+          final renewed = !identical(session, cookieJar) || await jm.reLogin();
+          if (renewed && identical(account, jm.data['account'])) {
+            return await get(
               url,
               header: header,
               expiredTime: expiredTime,
@@ -275,19 +296,19 @@ class JmNetwork {
       return Res<dynamic>(data);
     } on DioException catch (e) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
       if (e.type != DioExceptionType.unknown) {
         return Res<String>(null, errorMessage: e.message ?? "Network Error");
       } else {
-        return Res<String>(null, errorMessage: e.toString().split("\n")[1]);
+        return const Res.error("Network Error");
       }
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
-      return Res<String>(null, errorMessage: e.toString());
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
+      return const Res.error("Invalid server response");
     }
   }
 
@@ -297,7 +318,7 @@ class JmNetwork {
       await setNetworkProxy();
       int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       var dio = logDio(getApiOptions(time, post: true));
-      dio.interceptors.add(CookieManager(cookieJar));
+      dio.interceptors.add(AppCookieManager(cookieJar));
       var res = await dio.post(url,
           options: Options(validateStatus: (i) => i == 200 || i == 401),
           data: data);
@@ -314,40 +335,41 @@ class JmNetwork {
       return Res<dynamic>(const JsonDecoder().convert(resData));
     } on DioException catch (e) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      if (e.type != DioExceptionType.unknown) {
-        return const Res.error("Network Error");
-      } else {
-        return Res.error(e.toString());
-      }
+      return const Res.error("Network Error");
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       return const Res.error("Network Error");
     }
   }
 
   Future<void> updateImgUrl(int index) async {
+    final pending = _pending;
+    final previous = appdata.settings[86];
     try {
-      var res = await get(
-          "$baseUrl/setting?app_img_shunt=$index"
-      );
-      var url = res.data["img_host"];
-      appdata.settings[86] = url;
-      appdata.updateSettings();
-      LogManager.addLog(LogLevel.info, "Network", "Updated JM Image URL: $url");
-    } on DioException catch (e) {
-      if (kDebugMode) {
-        print(e);
+      // This request already follows a login. A second refusal is final.
+      final res = await get("$baseUrl/setting?app_img_shunt=$index",
+          isRetry: pending != null);
+      final data = res.dataOrNull;
+      final host = data is Map ? data['img_host'] : null;
+      if (res.error || host is! String || host.trim().isEmpty) {
+        throw StateError('Invalid image settings');
       }
-    } catch (e, s) {
-      if (kDebugMode) {
-        print(e);
+      if (pending != null) {
+        pending.image = host;
+        return;
       }
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      appdata.settings[86] = host;
+      await appdata.updateSettings();
+    } catch (e) {
+      if (pending != null) rethrow;
+      appdata.settings[86] = previous;
+      LogManager.addLog(LogLevel.error, "Network",
+          "Failed to update image settings (${e.runtimeType})");
     }
   }
 
@@ -392,9 +414,9 @@ class JmNetwork {
       return Res(data);
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -432,9 +454,9 @@ class JmNetwork {
       return Res(list);
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -474,9 +496,9 @@ class JmNetwork {
       return;
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return;
     }
   }
@@ -511,9 +533,9 @@ class JmNetwork {
       return Res(comics, subData: 99999);
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -591,7 +613,7 @@ class JmNetwork {
                 ? 0
                 : ((res.data["total"] as num) / res.data["content"].length).ceil());
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       Future.delayed(const Duration(microseconds: 500),
           () => StateController.find<PreSearchController>().update());
       return Res(null, errorMessage: e.toString());
@@ -615,7 +637,7 @@ class JmNetwork {
       }
       return Res(categories);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -660,7 +682,7 @@ class JmNetwork {
       }
       return Res(comics, subData: pagesCount);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -670,7 +692,7 @@ class JmNetwork {
         expiredTime: CacheExpiredTime.no);
     if (res.error) {
       if (res.errorMessage!.contains("Empty data")) {
-        throw Exception("漫畫不存在: id = $id");
+        return Res.error("漫畫不存在: id = $id");
       }
       return Res(null, errorMessage: res.errorMessage);
     }
@@ -725,45 +747,83 @@ class JmNetwork {
           int.parse(res.data["comment_total"] ?? "0"),
           epNames));
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
 
   Future<Res<bool>> login(String account, String pwd) async {
-
-    if (appdata.settings[15] == "1") {
-      var i = await selectDomain();
-      if (i != null) {
-        appdata.settings[17] = i.toString();
-        LogManager.addLog(LogLevel.info, "Network", "Selected JM API Stream ${i + 1}: ${domains[i]}");
-      }
-    }
-    _performingLogin = true;
+    final source = ComicSource.find('jm') ?? jm;
+    final attempt = source.beginLogin();
+    final pending = _PendingLogin();
+    final result = runZoned(
+        () => _login(account, pwd, source, attempt, pending),
+        zoneValues: {_pendingLogin: pending});
+    _signingIn = result;
     try {
+      return await result;
+    } finally {
+      if (identical(_signingIn, result)) _signingIn = null;
+    }
+  }
+
+  Future<Res<bool>> _login(String account, String pwd, ComicSource source,
+      LoginAttempt attempt, _PendingLogin pending) async {
+    try {
+      if (appdata.settings[15] == "1") {
+        pending.route = await selectDomain();
+        if (!attempt.isCurrent) return LoginAttempt.changed;
+      }
       var res = await post("$baseUrl/login",
           "username=${Uri.encodeComponent(account)}&password=${Uri.encodeComponent(pwd)}");
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
       }
-      jm.data['name'] = res.data['username'];
-      jm.data['id'] = res.data['uid'];
-      appdata.writeData();
-      return const Res(true);
-    } finally {
-      _performingLogin = false;
-      await updateImgUrl(int.parse(appdata.settings[37]) + 1);
-      if (appdata.settings[88] == "1") {
-        var res = await dailyChk();
-        LogManager.addLog(
-            res.error ? LogLevel.error : LogLevel.info,
-            "Network",
-            res.error
-                ? "JM auto check-in failed\n${res.errorMessage}"
-                : "JM auto check-in succeed\n${res.subData}"
-        );
+      final data = res.dataOrNull;
+      final name = data is Map ? data['username'] : null;
+      final uid = data is Map ? data['uid'] : null;
+      if (name is! String || name.trim().isEmpty ||
+          (uid is! int && uid is! String) ||
+          (int.tryParse('$uid') ?? 0) <= 0) {
+        return const Res.error("Invalid login response");
       }
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+      final before = source.data;
+      final saved = await attempt.save(account, pwd, {'name': name, 'id': uid});
+      if (saved.error) return saved;
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      final previous = appdata.settings[17];
+      final previousImage = appdata.settings[86];
+      try {
+        appdata.settings[17] = pending.route?.toString() ?? previous;
+        appdata.settings[86] = pending.image ?? previousImage;
+        await appdata.updateSettings();
+      } catch (_) {
+        if (attempt.isCurrent) {
+          appdata.settings[17] = previous;
+          appdata.settings[86] = previousImage;
+          source.data = before;
+          await source.saveData();
+        }
+        rethrow;
+      }
+      if (!attempt.isCurrent) return LoginAttempt.changed;
+      _active = pending.cookies;
+    } catch (_) {
+      return const Res.error("Failed to confirm login");
     }
+    if (appdata.settings[88] == "1") {
+      var res = await dailyChk(afterLogin: true);
+      LogManager.addLog(
+          res.error ? LogLevel.error : LogLevel.info,
+          "Network",
+          res.error
+              ? "JM auto check-in failed"
+              : "JM auto check-in succeed"
+      );
+    }
+    return const Res(true);
   }
 
   /// 使用储存的数据进行登录
@@ -773,7 +833,11 @@ class JmNetwork {
   }
 
   Future<void> logout() async {
-    await cookieJar.deleteAll();
+    (ComicSource.find('jm') ?? jm).invalidateLogin();
+    _signingIn = null;
+    final old = _active;
+    _active = CookieJar(ignoreExpires: true);
+    await old.deleteAll();
   }
 
   Future<void> likeComic(String id) async {
@@ -783,7 +847,7 @@ class JmNetwork {
   ///创建收藏夹
   Future<Res<bool>> createFolder(String name) async {
     var res = await post(
-        "$baseUrl/favorite_folder", "type=add&folder_name=$name&$baseData");
+        "$baseUrl/favorite_folder", "type=add&folder_name=${Uri.encodeQueryComponent(name)}&$baseData");
     if (res.error) {
       return Res(null, errorMessage: res.errorMessage);
     } else {
@@ -818,18 +882,21 @@ class JmNetwork {
         comics.add(JmComicBrief(comic["id"], comic["author"], comic["name"],
             comic["description"] ?? "", categories));
       }
-      int pages;
-      if (comics.isNotEmpty) {
-        pages = (int.parse(res.data["total"]) / comics.length).ceil();
-      } else {
-        pages = 0;
+      // Only the first page establishes capacity. Later responses may be
+      // shorter and must not replace the page count held by the caller.
+      if (page != 1) return Res(comics);
+      final total = int.tryParse('${res.data["total"]}');
+      if (total == null || total < comics.length ||
+          (total > 0 && comics.isEmpty)) {
+        return const Res.error('Invalid favorite count');
       }
+      final pages = total == 0 ? 0 : (total + comics.length - 1) ~/ comics.length;
       return Res(comics, subData: pages);
     } catch (e, s) {
       if (kDebugMode) {
-        print(e);
+        print(e.runtimeType);
       }
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -848,7 +915,7 @@ class JmNetwork {
       }
       return Res(folders);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -866,31 +933,25 @@ class JmNetwork {
 
   ///收藏漫画, 如果folder为null, 则为取消收藏
   Future<Res<bool>> favorite(String id, String? folder) async {
-    try {
-      if (folder != null) {
-        var res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        if (res.data["type"] != "add") {
-          res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        }
-        Res res2 = const Res(true);
-        if (folder != "0") {
-          res2 = await moveToFolder(id, folder);
-        }
-        if (res.error || res2.error) {
-          return Res(null, errorMessage: res.errorMessage);
-        } else {
-          return const Res(true);
-        }
-      } else {
-        var res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        if (res.data["type"] == "add") {
-          res = await post("$baseUrl/favorite", "aid=$id&$baseData");
-        }
-        return const Res(false);
+    final adding = folder != null;
+    // The endpoint toggles the flag. Only a confirmed opposite state
+    // warrants another toggle.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final res = await post("$baseUrl/favorite", "aid=$id&$baseData");
+      if (res.error) return Res.fromErrorRes(res);
+      final data = res.dataOrNull;
+      final type = data is Map ? data['type'] : null;
+      if (type != 'add' && type != 'del') {
+        return const Res.error("Invalid favorite response");
       }
-    } catch (e) {
-      return Res(null, errorMessage: e.toString());
+      if ((type == 'add') != adding) continue;
+      if (folder != null && folder != '0') {
+        final moved = await moveToFolder(id, folder);
+        if (moved.error) return Res.fromErrorRes(moved);
+      }
+      return Res(adding);
     }
+    return const Res.error("Failed to update favorite");
   }
 
   ///获取漫画图片
@@ -906,7 +967,7 @@ class JmNetwork {
       }
       return Res(images);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -916,8 +977,7 @@ class JmNetwork {
   /// 此函数未使用, 因为似乎所有漫画的scramble都一样
   Future<String?> getScramble(String id) async {
     var dio = Dio(
-        getApiOptions(DateTime.now().millisecondsSinceEpoch ~/ 1000, byte: false))
-      ..interceptors.add(LogInterceptor());
+        getApiOptions(DateTime.now().millisecondsSinceEpoch ~/ 1000, byte: false));
     dio.interceptors.add(CookieManager(cookieJar));
     var res = await dio.get(
         "$baseUrl/chapter_view_template?id=$id&mode=vertical&page=0&app_ima_shunt=NaN&express=off");
@@ -956,7 +1016,7 @@ class JmNetwork {
             : (int.tryParse(res.data["total"]) ?? 1),
       );
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -990,7 +1050,7 @@ class JmNetwork {
       }
       return Res(categories);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -1023,7 +1083,7 @@ class JmNetwork {
       }
       return Res(comics);
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Data Analysis", "${e.runtimeType}\n$s");
       return Res(null, errorMessage: e.toString());
     }
   }
@@ -1038,10 +1098,10 @@ class JmNetwork {
     }
   }
 
-  Future<Res<bool>> dailyChk() async {
+  Future<Res<bool>> dailyChk({bool afterLogin = false}) async {
     try {
       var res = await get(
-          "$baseUrl/daily?user_id=${jm.data['id']}");
+          "$baseUrl/daily?user_id=${jm.data['id']}", isRetry: afterLogin);
       var dailyId = res.data['daily_id'];
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
