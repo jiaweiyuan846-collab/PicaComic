@@ -18,7 +18,7 @@ Future<Res<bool>> _login(
     ComicSource source, String username, String password) async {
   // The provider owns the write and its rollback. A newer login or logout
   // may already have replaced the account while we waited for the response.
-  final result = await source.account!.login!(username, password);
+  final result = await source.login(username, password);
   if (result.error || result.dataOrNull == true) return result;
   return Res.error("登录失败".tl);
 }
@@ -163,7 +163,10 @@ class AccountsPage extends StatelessWidget {
                 !state._loggingOut.add(element.key)) {
               return;
             }
-            final previous = Map.of(element.data);
+            final revoke = element.beginLogout();
+            final previous = element.data;
+            // An old callback may still hold a reference to the original map.
+            final signedOut = element.data = Map.of(previous);
             bool saved = false;
             try {
               // Providers can erase a session irreversibly. Persist the
@@ -184,9 +187,11 @@ class AccountsPage extends StatelessWidget {
               }
               await element.saveData();
               saved = true;
-              element.account?.logout();
+              revoke();
             } catch (_) {
-              if (!saved) element.data = previous;
+              if (!saved && identical(element.data, signedOut)) {
+                element.data = previous;
+              }
               if (context.mounted) showToast(message: "更新失败".tl);
             } finally {
               state._loggingOut.remove(element.key);
