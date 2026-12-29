@@ -206,14 +206,15 @@ class FavoriteImageTile extends StatelessWidget {
         );
       default:
         var source = ComicSource.find(key);
-        if (source == null) throw "Unknown source $key";
+        final eps = otherInfo["eps"];
         App.globalTo(
           () => ComicReadingPage(
             CustomReadingData(
               target,
               title,
               source,
-              Map.from(otherInfo["eps"]),
+              eps == null ? null : Map<String, String>.from(eps),
+              key,
             ),
             page,
             ep,
