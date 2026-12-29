@@ -13,7 +13,6 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
-import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -1260,7 +1259,6 @@ Future<Map<String, dynamic>> importBackup(String file,
   void Function()? undoSources;
   void Function(bool rollback)? finishJmSession;
   var willTouchSessions = false;
-  var jsReset = false;
   final previousHtBaseUrl = HtmangaNetwork.baseUrl;
   var keepStaging = false;
   try {
@@ -1367,16 +1365,11 @@ Future<Map<String, dynamic>> importBackup(String file,
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
-    willTouchSessions =
-        useSettings || Directory('$staging/comic_source').existsSync();
+    willTouchSessions = useSettings;
     if (willTouchSessions) {
       ComicSource.cancelAllLogins();
       EhNetwork.cancelPending();
       finishJmSession = JmNetwork.suspendSessions();
-      if (JsEngine.isOpen) {
-        await JsEngine.reset();
-        jsReset = true;
-      }
     }
     if (contents != LibraryContents.empty) {
       finishLibrary = await DownloadManager()
@@ -1434,21 +1427,15 @@ Future<Map<String, dynamic>> importBackup(String file,
                 manual: manual, restore: restore));
     await finishLibrary?.call(true);
     finishLibrary = null;
-    if (sourcesChanged || useSettings) {
+    if (willTouchSessions) {
       finishJmSession?.call(false);
       finishJmSession = null;
       await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
-    } else {
-      if (finishJmSession != null) {
-        finishJmSession(true);
-        finishJmSession = null;
-      }
-      if (jsReset) {
-        try {
-          await ComicSource.reload();
-        } catch (e, s) {
-          Log.error("importData", "$e\n$s");
-        }
+    } else if (sourcesChanged) {
+      try {
+        await ComicSource.reload();
+      } catch (e, s) {
+        Log.error("importData", "$e\n$s");
       }
     }
     LocalFavoritesManager().updateUI();

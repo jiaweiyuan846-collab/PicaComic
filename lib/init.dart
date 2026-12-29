@@ -79,8 +79,10 @@ Future<void> init() async {
 
     await Future.wait([
       downloadManager.init(),
-      NhentaiNetwork().init(),
-      JmNetwork().init(),
+      if (appdata.appSettings.isComicSourceEnabled('nhentai'))
+        NhentaiNetwork().init(),
+      if (appdata.appSettings.isComicSourceEnabled('jm'))
+        JmNetwork().init(),
       LocalFavoritesManager().init(),
       HistoryManager().init(),
       AppTranslation.init(),

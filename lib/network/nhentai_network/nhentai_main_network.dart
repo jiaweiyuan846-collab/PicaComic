@@ -57,6 +57,11 @@ class NhentaiNetwork {
   }
 
   static Future<void> syncSession() async {
+    final enabled = appdata.appSettings.isComicSourceEnabled('nhentai');
+    if (!enabled) {
+      _cache?.logged = false;
+      return;
+    }
     final jar = SingleInstanceCookieJar.instance;
     final instance = _cache ?? (jar != null ? NhentaiNetwork() : null);
     if (instance == null) return;

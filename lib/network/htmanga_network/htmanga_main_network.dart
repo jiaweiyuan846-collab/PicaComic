@@ -32,8 +32,9 @@ class HtmangaNetwork {
   }
 
   static void syncSession({String? previousBaseUrl}) {
+    final enabled = appdata.appSettings.isComicSourceEnabled('htmanga');
     final jar = SingleInstanceCookieJar.instance;
-    if (!htManga.isLogin && jar != null) {
+    if (enabled && !htManga.isLogin && jar != null) {
       for (final url in {baseUrl, if (previousBaseUrl != null) previousBaseUrl}) {
         final uri = Uri.tryParse(url);
         if (uri != null && uri.host.isNotEmpty) {

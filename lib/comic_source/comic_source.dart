@@ -103,10 +103,13 @@ class ComicSource {
   static Future<void> init() async {
     for (var source in builtInSources) {
       var s = builtIn.firstWhere((e) => e.key == source);
-      await s.loadData();
       if (appdata.appSettings.isComicSourceEnabled(source)) {
         sources.add(s);
+        await s.loadData();
         s.initData?.call(s);
+      } else {
+        s.invalidateLogin();
+        s.data = {};
       }
     }
     final path = "${App.dataPath}/comic_source";
@@ -131,7 +134,7 @@ class ComicSource {
     cancelAllLogins();
     sources.clear();
     if (JsEngine.isOpen) {
-      await JsEngine.reset();
+      JsEngine().runCode("ComicSource.sources = {};");
     }
     await init();
   }

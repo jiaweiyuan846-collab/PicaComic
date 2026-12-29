@@ -54,7 +54,7 @@ class PicacgNetwork {
   }
 
   static void syncSession() {
-    if (!picacg.isLogin) {
+    if (appdata.appSettings.isComicSourceEnabled('picacg') && !picacg.isLogin) {
       picacg.data.remove('token');
       picacg.data.remove('user');
     }
@@ -258,7 +258,7 @@ class PicacgNetwork {
   }
 
   Future<Res<bool>> updateProfile() async {
-    if (token == "") {
+    if (!appdata.appSettings.isComicSourceEnabled('picacg') || token == "") {
       return const Res(true);
     }
     final version = picacg.loginVersion;

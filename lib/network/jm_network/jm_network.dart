@@ -187,6 +187,10 @@ class JmNetwork {
   }
 
   Future<void> init() async {
+    if (!appdata.appSettings.isComicSourceEnabled('jm') ||
+        ComicSource.find('jm') == null) {
+      return;
+    }
     loginFromAppdata();
   }
 

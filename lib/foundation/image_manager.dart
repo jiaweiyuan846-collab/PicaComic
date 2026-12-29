@@ -564,6 +564,7 @@ class ImageManager {
         : customImageKey(sourceKey, page.$1, page.$2, url);
     await wait(cacheKey);
     CachingFile? caching;
+    JSInvokable? transform;
     try {
       final cache = await CacheManager().findCache(cacheKey);
       if (cache != null) {
@@ -577,6 +578,7 @@ class ImageManager {
               ? source.getThumbnailLoadingConfig?.call(url)
               : source.getImageLoadingConfig?.call(url, page.$1, page.$2)) ??
           {};
+      transform = config['onResponse'] as JSInvokable?;
       final String target = config['url'] ?? url;
       final requestHeaders = _imageHeaders(target, config['headers'] ?? headers,
           original: config['headers'] == null ? null : url);
@@ -589,7 +591,6 @@ class ImageManager {
               responseType: ResponseType.stream));
 
       final imageData = BytesBuilder(copy: false);
-      final transform = config['onResponse'] as JSInvokable?;
       yield* _receive(res, caching, url, imageData, writeChunks: transform == null);
       var result = imageData.takeBytes();
       if (transform != null) {
@@ -615,6 +616,7 @@ class ImageManager {
       }
       rethrow;
     } finally {
+      transform?.free();
       await caching?.cancel();
       loadingItems.remove(cacheKey);
     }

@@ -87,8 +87,9 @@ class EhNetwork {
   }
 
   static void syncSession() {
+    final enabled = appdata.appSettings.isComicSourceEnabled('ehentai');
     final jar = SingleInstanceCookieJar.instance;
-    if (!ehentai.isLogin && jar != null) {
+    if (enabled && !ehentai.isLogin && jar != null) {
       for (final host in _sessionHosts) {
         jar.deleteUri(Uri.https(host));
       }
@@ -96,7 +97,11 @@ class EhNetwork {
     final cached = cache;
     if (cached != null) {
       cached._session++;
-      cached._refreshFromDisk();
+      if (enabled) {
+        cached._refreshFromDisk();
+      } else {
+        cached.cookiesStr = cached.id = cached.hash = cached.igneous = '';
+      }
     }
     cache = null;
   }
