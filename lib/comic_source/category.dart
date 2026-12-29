@@ -85,10 +85,12 @@ class RandomCategoryPart extends BaseCategoryPart {
   final String categoryType;
 
   List<String> _categories() {
+    if (randomNumber <= 0) return [];
     if (randomNumber >= tags.length) {
       return tags;
     }
-    return tags.sublist(math.Random().nextInt(tags.length - randomNumber));
+    final start = math.Random().nextInt(tags.length - randomNumber + 1);
+    return tags.sublist(start, start + randomNumber);
   }
 
   @override
@@ -117,10 +119,11 @@ class RandomCategoryPartWithRuntimeData extends BaseCategoryPart {
 
   List<String> _categories() {
     var tags = loadTags();
+    if (randomNumber <= 0) return [];
     if (randomNumber >= tags.length) {
       return tags.toList();
     }
-    final start = random.nextInt(tags.length - randomNumber);
+    final start = random.nextInt(tags.length - randomNumber + 1);
     var res = List.filled(randomNumber, '');
     int index = -1;
     for (var s in tags) {
