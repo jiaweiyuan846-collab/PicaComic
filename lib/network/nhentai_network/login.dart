@@ -16,69 +16,52 @@ void nhLogin(void Function() onFinished) async {
     onFinished();
   }
 
-  if(App.isDesktop && (await DesktopWebview.isAvailable())){
-    var webview = DesktopWebview(
-      initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
+  final client = NhentaiNetwork();
+  final origin = Uri.parse(client.baseUrl);
+  final home = "${client.baseUrl}/";
+  final login = "${home}login/?next=/";
+
+  bool saveSession(Map<String, String> fields, String? userAgent) {
+    if (finished || fields['sessionid']?.isNotEmpty != true) return false;
+    client.cookieJar!.saveFromResponse(origin, [
+      for (final entry in fields.entries)
+        if (entry.key != 'cf_clearance')
+          io.Cookie(entry.key, entry.value)..domain = '.${origin.host}',
+    ]);
+    if (userAgent != null) {
+      appdata.implicitData[3] = userAgent;
+      appdata.writeImplicitData();
+    }
+    client.logged = true;
+    finish();
+    return true;
+  }
+
+  bool isCandidate(String title) =>
+      !finished && !title.contains("Login") &&
+      !title.contains("Register") && title.contains("nhentai");
+
+  if (App.isDesktop && await DesktopWebview.isAvailable()) {
+    final webview = DesktopWebview(
+      initialUrl: login,
       onClose: finish,
-      onTitleChange: (title, controller) async{
-        if (finished) return;
-        if(title == "nhentai.net")  return;
-        if (!title.contains("Login") && !title.contains("Register") && title.contains("nhentai")) {
-          var ua = controller.userAgent;
-          if(ua != null){
-            appdata.implicitData[3] = ua;
-            appdata.writeImplicitData();
-          }
-          var cookies = await controller.getCookies("${NhentaiNetwork().baseUrl}/");
-          if (finished) return;
-          List<io.Cookie> cookiesList = [];
-          cookies.forEach((key, value) {
-            var cookie = io.Cookie(key, value);
-            if(key == "sessionid" || key == "XSRF-TOKEN"){
-              NhentaiNetwork().logged = true;
-            }
-            cookie.domain = ".nhentai.net";
-            if (key != "cf_clearance") {
-              cookiesList.add(cookie);
-            }
-          });
-          NhentaiNetwork().cookieJar!.saveFromResponse(
-              Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
-          finish();
-          controller.close();
-        }
+      onTitleChange: (title, controller) async {
+        if (title == "nhentai.net" || !isCandidate(title)) return;
+        final fields = await controller.getCookies(home);
+        if (saveSession(fields, controller.userAgent)) controller.close();
       },
     );
     webview.open();
-  } else if(App.isMobile) {
+  } else if (App.isMobile) {
     await App.globalTo(() => AppWebview(
-      initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
+      initialUrl: login,
       singlePage: true,
-      onTitleChange: (title, controller) async{
-        if (!title.contains("Login") && !title.contains("Register") && title.contains("nhentai")) {
-          var ua = await controller.getUA();
-          if(ua != null){
-            appdata.implicitData[3] = ua;
-            appdata.writeImplicitData();
-          }
-          var cookies = await controller.getCookies("${NhentaiNetwork().baseUrl}/") ?? {};
-          if (finished) return;
-          List<io.Cookie> cookiesList = [];
-          cookies.forEach((key, value) {
-            var cookie = io.Cookie(key, value);
-            if(key == "sessionid" || key == "XSRF-TOKEN"){
-              NhentaiNetwork().logged = true;
-            }
-            cookie.domain = ".nhentai.net";
-            if (key != "cf_clearance") {
-              cookiesList.add(cookie);
-            }
-          });
-          NhentaiNetwork().cookieJar!.saveFromResponse(
-              Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
-          finish();
-          App.globalBack();
-        }
+      onTitleChange: (title, controller) async {
+        if (!isCandidate(title)) return;
+        final ua = await controller.getUA();
+        if (finished) return;
+        final fields = await controller.getCookies(home) ?? {};
+        if (saveSession(fields, ua)) App.globalBack();
       },
     ));
     finish();

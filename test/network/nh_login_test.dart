@@ -81,4 +81,27 @@ void main() {
     expect(client.logged, isFalse);
     expect(completions, 1);
   });
+
+  testWidgets('a page without a session does not complete sign-in',
+      (tester) async {
+    fields = ['XSRF-TOKEN'];
+    await open(tester);
+    await event(tester, 'onWebMessageReceived');
+    final completedEarly = completions;
+    await event(tester, 'onWindowClose');
+    expect(client.logged, isFalse);
+    expect(completedEarly, 0);
+    expect(completions, 1);
+  });
+
+  testWidgets('a confirmed login survives the subsequent close event',
+      (tester) async {
+    fields = ['sessionid'];
+    await open(tester);
+    await event(tester, 'onWebMessageReceived');
+    await event(tester, 'onWindowClose');
+    expect(client.logged, isTrue);
+    expect(completions, 1);
+    expect(client.cookieJar!.loadForRequest(Uri.parse(client.baseUrl)), hasLength(1));
+  });
 }
