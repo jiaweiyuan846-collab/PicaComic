@@ -1892,18 +1892,24 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       isLoading: isAdding,
       child: Text("收藏".tl),
       onPressed: () async {
-        if (selected.isNotEmpty) {
+        if (!isAdding && selected.isNotEmpty) {
           setState(() {
             isAdding = true;
           });
+          final targetPage = page;
           Res<bool> res = const Res(true);
-          for (var id in selected) {
+          for (var id in List.of(selected)) {
             if (addedFolders.contains(id)) {
               continue;
             }
-            res = await widget.selectFolderCallback!.call(id, page);
+            try {
+              res = await widget.selectFolderCallback!.call(id, targetPage);
+            } catch (_) {
+              res = Res.error("添加收藏失败".tl);
+            }
+            if (!mounted) return;
             if (res.error) break;
-            if (page == 1) {
+            if (targetPage == 1) {
               // Only what failed is added again.
               addedFolders = [...addedFolders, id];
               widget.setFavorite(true);

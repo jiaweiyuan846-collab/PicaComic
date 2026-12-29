@@ -63,6 +63,25 @@ void main() {
     });
   }
 
+  testWidgets('a thrown addition does not strand the loading indicator',
+      (tester) async {
+    await open(tester, FavoriteComicWidget(
+      havePlatformFavorite: true,
+      needLoadFolderData: false,
+      initialFolder: '1',
+      localFavoriteItem: makeFavorite('one'),
+      setFavorite: (_) {},
+      selectFolderCallback: (_, __) async => throw StateError('offline'),
+    ));
+    await tester.tap(find.text('收藏'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('添加收藏失败'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('closing the panel while removing does not pop the next page',
       (tester) async {
     final pending = Completer<Res<bool>>();
