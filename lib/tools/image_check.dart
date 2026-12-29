@@ -1,3 +1,4 @@
+import 'dart:io' show zlib;
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -170,6 +171,19 @@ bool? _isWholeGif(Uint8List data) {
   return offset == data.length && frames > 0 ? null : false;
 }
 
+// Consume inflated strips without retaining a full raster in memory.
+class _TiffStrip implements Sink<List<int>> {
+  bool hasPixels = false;
+
+  @override
+  void add(List<int> bytes) {
+    if (bytes.isNotEmpty) hasPixels = true;
+  }
+
+  @override
+  void close() {}
+}
+
 /// Whether the image data that a TIFF refers to is there.
 _Layout _isWholeTiff(ByteData view) {
   final order = view.getUint8(0) == 0x49 ? Endian.little : Endian.big;
@@ -196,7 +210,7 @@ _Layout _isWholeTiff(ByteData view) {
     while (directory != 0) {
       if (directory < 8 || !visited.add(directory)) return _layout(false);
       List<int>? offsets, lengths;
-      int width = 0, height = 0;
+      int width = 0, height = 0, compression = 1;
       final count = short(directory);
       for (int i = 0; i < count; i++) {
         final entry = directory + 2 + i * 12;
@@ -205,6 +219,8 @@ _Layout _isWholeTiff(ByteData view) {
             if (long(entry + 4) == 1) width = read(entry)?.single ?? 0;
           case 257:
             if (long(entry + 4) == 1) height = read(entry)?.single ?? 0;
+          case 259:
+            if (long(entry + 4) == 1) compression = read(entry)?.single ?? 1;
           case 273 || 324:
             offsets = read(entry);
           case 279 || 325:
@@ -221,10 +237,20 @@ _Layout _isWholeTiff(ByteData view) {
             offsets[i] + lengths[i] > view.lengthInBytes) {
           return _layout(false);
         }
+        // Both TIFF Deflate tags use a separate zlib stream per strip/tile.
+        if (compression == 8 || compression == 32946) {
+          final strip = _TiffStrip();
+          zlib.decoder.startChunkedConversion(strip)
+            ..add(Uint8List.sublistView(view, offsets[i], offsets[i] + lengths[i]))
+            ..close();
+          if (!strip.hasPixels) return _layout(false);
+        }
       }
       directory = long(directory + 2 + count * 12);
     }
     return _layout(true, platformCodec: dimensions);
+  } on FormatException {
+    return _layout(false);
   } on RangeError {
     return _layout(false);
   }

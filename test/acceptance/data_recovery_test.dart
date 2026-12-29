@@ -278,11 +278,10 @@ void main() {
     });
   }
 
-  test('R05 legacy TIFF pages survive a full backup and restore', () async {
-    record('legacy');
+  Uint8List tiffPage() {
     // Synthetic 32 x 32 YUV410P TIFF, generated and decoded by FFmpeg.
     // Some platform codecs cannot read the subsampled color planes.
-    final bytes = base64Decode(
+    return base64Decode(
         'SUkqANkBAAB4nK3Tz0sCQRQH8H9hzl5CikDCwuiQUNFNkgjmIpWQGV4alC5mRK2Zq9AviImg'
         'sg5eJNpL1KFTQXipNKIGIooiOtRl/ol4u1nPt9e+8F08rOxn3+xjrDnGBm+ONamkEyGFk4Kp'
         'lFI+lGMDrgqF5+FOKaFOUkkLhXPLKvVpkkKGcPRSDu7k6J+7I4Lkse4j+VpQJJ6iJOnogbfD'
@@ -296,6 +295,11 @@ void main() {
         'AAAABgAAABEBBAABAAAACAAAABUBAwABAAAAAwAAABYBBAABAAAAIAAAABcBBAABAAAAfgEA'
         'ABoBBQABAAAAjAEAABsBBQABAAAAlAEAACgBAwABAAAAAgAAADEBAgANAAAAnAEAABICAwAC'
         'AAAABAAEABQCBQAGAAAAqQEAAAAAAAA=');
+  }
+
+  test('R05 legacy TIFF pages survive a full backup and restore', () async {
+    record('legacy');
+    final bytes = tiffPage();
     expect(isWholeImage(bytes), isTrue);
     final file = page('legacy').renameSync('${manager.path}/legacy/0.tiff');
     file.writeAsBytesSync(bytes);
@@ -404,6 +408,23 @@ void main() {
     expect(verified, everyElement(lessThanOrEqualTo(2)));
     expect(result.copiedComics, 1);
     expect(File('${folder.path}/1.png').readAsBytesSync(), [...png, 88]);
+  });
+
+  test('R23 bad TIFF deflate data cannot overwrite a good Files page', () async {
+    final folder = await backupBook();
+    final good = tiffPage();
+    final source = page('ios').renameSync('${manager.path}/ios/0.tiff');
+    source.writeAsBytesSync(good);
+    expect((await copyBooks()).copiedComics, 1);
+    final copy = File('${folder.path}/0.tiff');
+    expect(copy.readAsBytesSync(), good);
+
+    final broken = tiffPage()..[8] ^= 1;
+    source.writeAsBytesSync(broken);
+    final result = await copyBooks();
+    expect(copy.readAsBytesSync(), good);
+    expect(result.failedComics, 1);
+    expect(await inspectBackupImage(broken), BackupImage.damaged);
   });
 
   test('R19 broken signatures and short files are damaged, not unsupported', () async {
