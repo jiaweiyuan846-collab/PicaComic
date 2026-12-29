@@ -200,6 +200,7 @@ Future<IosBackupProgress> runIosFilesBackup({
   int failedComics = 0;
   int copiedFiles = 0;
   int skippedFiles = 0;
+  int ignoredAttachments = 0, unsupportedImages = 0;
   String currentComicName = '';
   DateTime lastUiEmit = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -357,6 +358,9 @@ Future<IosBackupProgress> runIosFilesBackup({
           src,
           dst,
           update,
+          requiredPage: requiredPages.contains(src.absolute.uri.toString()),
+          onUnsupported: () => unsupportedImages++,
+          onBadAttachment: () => ignoredAttachments++,
           isCancelled: () => cancelToken.isCancelled,
         );
         requiredPages.remove(src.absolute.uri.toString());
@@ -497,7 +501,12 @@ Future<IosBackupProgress> runIosFilesBackup({
     }
   }
 
+  final warnings = [
+    if (ignoredAttachments > 0) '已跳过 $ignoredAttachments 张损坏的封面或重复图片，保留原有副本',
+    if (unsupportedImages > 0) '$unsupportedImages 张图片无法在本机解码，已按原样备份',
+  ];
   final finalProgress = IosBackupProgress(
+    errorMessage: warnings.isEmpty ? null : warnings.join('\n'),
     totalComics: comics.length,
     completedComics: completedComics,
     copiedComics: copiedComics,
@@ -753,6 +762,9 @@ Future<_FileCopyOutcome> _copyFileStreaming(
   File src,
   File dst,
   _BookUpdate update, {
+  required bool requiredPage,
+  required void Function() onUnsupported,
+  required void Function() onBadAttachment,
   required bool Function() isCancelled,
 }) async {
   if (isCancelled()) return _FileCopyOutcome.cancelled;
@@ -776,9 +788,18 @@ Future<_FileCopyOutcome> _copyFileStreaming(
     }
   }
   if (isCancelled()) return _FileCopyOutcome.cancelled;
-  if ((isImageName(src.name) || pageNumber(src.name) != null) &&
-      !await isUsableImage(await candidate.readAsBytes())) {
-    throw const FormatException('Damaged backup image');
+  if (isImageName(src.name) || pageNumber(src.name) != null) {
+    switch (await inspectBackupImage(await candidate.readAsBytes())) {
+      case BackupImage.valid:
+        break;
+      case BackupImage.unsupported:
+        onUnsupported();
+      case BackupImage.damaged:
+        if (requiredPage) throw const FormatException('Damaged backup image');
+        if (!same) update._files.remove(dst.path);
+        onBadAttachment();
+        return _FileCopyOutcome.skipped;
+    }
   }
   return same ? _FileCopyOutcome.skipped : _FileCopyOutcome.copied;
 }

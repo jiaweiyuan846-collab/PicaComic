@@ -384,6 +384,24 @@ void main() {
     return Directory('${backup.path}/ios');
   }
 
+  test('R07 damaged attachments preserve good copies and allow new pages', () async {
+    final folder = await backupBook();
+    final cover = File('${folder.path}/cover.jpg')..writeAsBytesSync(png);
+    final extra = File('${folder.path}/0.jpg')..writeAsBytesSync(png);
+    for (final name in ['cover.jpg', '0.jpg']) {
+      File('${manager.path}/ios/$name')
+        ..writeAsBytesSync(png.take(12).toList())
+        ..setLastModifiedSync(DateTime(2000));
+    }
+    page('ios', 1).writeAsBytesSync([...png, 77]);
+    final result = await copyBooks();
+    expect(result.copiedComics, 1);
+    expect(result.errorMessage, isNotEmpty);
+    expect(cover.readAsBytesSync(), png);
+    expect(extra.readAsBytesSync(), png);
+    expect(File('${folder.path}/1.png').readAsBytesSync(), [...png, 77]);
+  });
+
   test('R07 same-size damaged source cannot overwrite a good Files page', () async {
     final folder = await backupBook();
     final before = snapshotDir(folder);
