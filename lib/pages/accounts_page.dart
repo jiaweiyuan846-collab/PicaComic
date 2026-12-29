@@ -175,6 +175,19 @@ class AccountsPage extends StatelessWidget {
               // Providers can erase a session irreversibly. Persist the
               // sign-out before asking the provider to revoke the session.
               element.data["account"] = null;
+              if (element.isBuiltIn) {
+                switch (element.key) {
+                  case 'picacg':
+                    element.data.remove('user');
+                    element.data.remove('token');
+                  case 'jm':
+                    element.data.remove('name');
+                    element.data.remove('id');
+                  case 'ehentai':
+                  case 'htmanga':
+                    element.data.remove('name');
+                }
+              }
               await element.saveData();
               saved = true;
               element.account?.logout();

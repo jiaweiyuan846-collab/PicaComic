@@ -11,9 +11,14 @@ import 'package:pica_comic/pages/accounts_page.dart';
 import 'sync_harness.dart';
 
 class _Source extends ComicSource {
-  _Source(AccountConfig config)
-      : super.named(name: 'Example', key: 'fake', filePath: '', account: config);
+  _Source(AccountConfig config, {String key = 'fake'})
+      : super.named(
+            name: 'Example',
+            key: key,
+            filePath: key == 'fake' ? '' : 'built-in',
+            account: config);
 
+  Map<String, dynamic>? written;
   int saves = 0;
   bool blocked = false;
   Completer<void>? pending;
@@ -23,6 +28,7 @@ class _Source extends ComicSource {
     saves++;
     await pending?.future;
     if (blocked) throw StateError('disk');
+    written = Map.of(data);
   }
 }
 
@@ -156,6 +162,36 @@ void main() {
     expect(source.isLogin, isFalse);
     expect(find.text('登录'), findsOneWidget);
   });
+
+  for (final entry in {
+    'jm': ['name', 'id'],
+    'htmanga': ['name'],
+    'ehentai': ['name'],
+    'picacg': ['user', 'token'],
+  }.entries) {
+    testWidgets('logout clears only the stored profile for ${entry.key}',
+        (tester) async {
+      bool revoked = false;
+      source = _Source(
+          AccountConfig.named(allowReLogin: false, logout: () => revoked = true),
+          key: entry.key);
+      source.data.addAll({
+        'account': ['a', 'b'],
+        'option': 42,
+        for (final key in entry.value) key: entry.key,
+      });
+      await open(tester);
+      await tester.tap(find.text('退出登录'));
+      await tester.pumpAndSettle();
+      expect(revoked, isTrue);
+      expect(source.written!['account'], isNull);
+      expect(source.written!['option'], 42);
+      for (final key in entry.value) {
+        final value = source.written![key];
+        expect(value == null || value == '', isTrue, reason: key);
+      }
+    });
+  }
 
   testWidgets('malformed stored account is not submitted', (tester) async {
     source.data['account'] = ['a', 'b', 'extra'];
