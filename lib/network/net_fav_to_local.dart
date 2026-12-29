@@ -25,23 +25,38 @@ Future<List<T>?> getFavorites<T extends Object>(BuildContext context,
   Stream<(int, int?)> load() async* {
     yield (0, null);
     int current = 0;
-    int? temTotal = total;
-    while (temTotal == null || current < temTotal) {
+    int? announced;
+    int? limit = total;
+    while (limit == null || current < limit) {
       var res = await getFavoriteFunc(current + 1);
       if (res.error) {
         throw res.errorMessageWithoutNull;
       }
+      // A user limit caps the import. Only the source can promise pages.
+      final pages = res.subData;
+      if (pages != null) {
+        if (pages is! int || pages < 0 ||
+            (announced != null && pages != announced)) {
+          throw const FormatException('Invalid favorite page count');
+        }
+        announced = pages;
+        limit = total == null ? pages : min(total, pages);
+      }
       if (res.data.isEmpty) {
-        yield (current, current);
+        if (announced != null && (current > 0 || announced > 1)) {
+          throw const FormatException('Incomplete favorites');
+        }
         return;
       }
+      if (announced != null && announced <= current) {
+        throw const FormatException('Invalid favorite page');
+      }
       comics.addAll(res.data);
-      temTotal ??= res.subData;
       if (interval != null) {
         await Future.delayed(interval);
       }
       current++;
-      yield (current, temTotal);
+      yield (current, limit);
       if (current > 5) {
         var random = Random().nextInt(500) + 500;
         await Future.delayed(Duration(milliseconds: random));

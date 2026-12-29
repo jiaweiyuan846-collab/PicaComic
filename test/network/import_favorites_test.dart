@@ -61,4 +61,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(await result, [1, 2]);
   });
+
+  testWidgets('an empty second page cannot finish an announced three-page import',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey, home: const Scaffold(body: Text('home'))));
+    for (final limit in <int?>[null, 6]) {
+      final result = getFavorites<int>(tester.element(find.text('home')),
+          (page) async => Res(page == 1 ? [1] : <int>[], subData: 3),
+          null, limit);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(await result, isNull);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+    }
+  });
 }
