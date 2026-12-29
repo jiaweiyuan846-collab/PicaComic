@@ -74,23 +74,9 @@ class _LocalJm extends JmNetwork {
 }
 
 final class _SyncInterceptOverrides extends IOOverrides {
-  _SyncInterceptOverrides({this.onSourceReplaced, this.failSettingsWrite = false});
+  _SyncInterceptOverrides({this.failSettingsWrite = false});
 
-  final void Function()? onSourceReplaced;
   final bool failSettingsWrite;
-  bool _notified = false;
-
-  @override
-  Directory createDirectory(String path) => _WatchedDir(
-        super.createDirectory(path),
-        onRename: (from, to) {
-          final normTo = to.replaceAll('\\', '/');
-          if (!_notified && normTo.endsWith('/comic_source')) {
-            _notified = true;
-            onSourceReplaced?.call();
-          }
-        },
-      );
 
   @override
   File createFile(String path) {
@@ -102,73 +88,6 @@ final class _SyncInterceptOverrides extends IOOverrides {
     }
     return raw;
   }
-}
-
-class _WatchedDir implements Directory {
-  _WatchedDir(this._inner, {this.onRename});
-
-  final Directory _inner;
-  final void Function(String from, String to)? onRename;
-
-  @override
-  String get path => _inner.path;
-  @override
-  Uri get uri => _inner.uri;
-  @override
-  bool get isAbsolute => _inner.isAbsolute;
-  @override
-  Directory get absolute => _inner.absolute;
-  @override
-  Directory get parent => _inner.parent;
-  @override
-  bool existsSync() => _inner.existsSync();
-  @override
-  Future<bool> exists() => _inner.exists();
-  @override
-  void createSync({bool recursive = false}) =>
-      _inner.createSync(recursive: recursive);
-  @override
-  Future<Directory> create({bool recursive = false}) =>
-      _inner.create(recursive: recursive);
-  @override
-  Directory createTempSync([String? prefix]) => _inner.createTempSync(prefix);
-  @override
-  Future<Directory> createTemp([String? prefix]) => _inner.createTemp(prefix);
-  @override
-  void deleteSync({bool recursive = false}) =>
-      _inner.deleteSync(recursive: recursive);
-  @override
-  Future<FileSystemEntity> delete({bool recursive = false}) =>
-      _inner.delete(recursive: recursive);
-  @override
-  List<FileSystemEntity> listSync(
-          {bool recursive = false, bool followLinks = true}) =>
-      _inner.listSync(recursive: recursive, followLinks: followLinks);
-  @override
-  Stream<FileSystemEntity> list(
-          {bool recursive = false, bool followLinks = true}) =>
-      _inner.list(recursive: recursive, followLinks: followLinks);
-  @override
-  Directory renameSync(String newPath) {
-    final res = _inner.renameSync(newPath);
-    onRename?.call(_inner.path, newPath);
-    return res;
-  }
-
-  @override
-  Future<Directory> rename(String newPath) => _inner.rename(newPath);
-  @override
-  String resolveSymbolicLinksSync() => _inner.resolveSymbolicLinksSync();
-  @override
-  Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
-  @override
-  FileStat statSync() => _inner.statSync();
-  @override
-  Future<FileStat> stat() => _inner.stat();
-  @override
-  Stream<FileSystemEvent> watch(
-          {int events = FileSystemEvent.all, bool recursive = false}) =>
-      _inner.watch(events: events, recursive: recursive);
 }
 
 class _FailingWriteFile implements File {
@@ -386,19 +305,15 @@ void main() {
     final pending = picacg.reLogin();
     await fakePica.started.future;
 
-    // Import logged-out backup; release the late getProfile right after
-    // comic_source files are swapped while the rest of importBackup awaits.
-    await IOOverrides.runWithIOOverrides(
-      () => importBackup(loggedOutBackup, manual: true),
-      _SyncInterceptOverrides(onSourceReplaced: () {
-        if (!fakePica.reply.isCompleted) {
-          fakePica.reply.complete(
-              Res(Profile('1', '', '', 0, 1, 'userA', '', false, '', '')));
-        }
-      }),
-    );
+    // Import logged-out backup waits for in-flight PicACG relogin under
+    // SessionGate, then swaps disk and memory to logged-out state.
+    final restoreFuture = importBackup(loggedOutBackup, manual: true);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    fakePica.reply.complete(
+        Res(Profile('1', '', '', 0, 1, 'userA', '', false, '', '')));
+    await restoreFuture;
+    await pending;
 
-    expect(await pending, isFalse);
     expect(picacg.isLogin, isFalse);
     expect(PicacgNetwork().token, isEmpty);
     expect(PicacgNetwork().user, isNull);
@@ -631,14 +546,12 @@ void main() {
     final pending = htManga.reLogin();
     await started.future;
 
-    await IOOverrides.runWithIOOverrides(
-      () => importBackup(loggedOut, manual: true),
-      _SyncInterceptOverrides(onSourceReplaced: () {
-        if (!release.isCompleted) release.complete();
-      }),
-    );
+    final restoreFuture = importBackup(loggedOut, manual: true);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    release.complete();
+    await restoreFuture;
+    await pending;
 
-    expect(await pending, isFalse);
     expect(htManga.isLogin, isFalse);
     expect(jar.loadForRequest(Uri.parse(htOrigin)), isEmpty);
 

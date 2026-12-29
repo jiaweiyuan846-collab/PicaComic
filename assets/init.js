@@ -214,6 +214,8 @@ function Cookie(name, value, domain = null) {
     return obj;
 }
 
+let _lastHttpEpoch = null;
+
 /**
  * Network object for sending HTTP requests and managing cookies.
  * @namespace Network
@@ -236,6 +238,8 @@ let Network = {
             headers: headers,
             data: data,
         });
+        _lastHttpEpoch = result._sessionEpoch ?? null;
+        delete result._sessionEpoch;
 
         if (result.error) {
             throw result.error;
@@ -260,6 +264,8 @@ let Network = {
             headers: headers,
             data: data,
         });
+        _lastHttpEpoch = result._sessionEpoch ?? null;
+        delete result._sessionEpoch;
 
         if (result.error) {
             throw result.error;
@@ -332,6 +338,7 @@ let Network = {
             function: 'set',
             url: url,
             cookies: cookies,
+            epoch: _lastHttpEpoch,
         });
     },
 
@@ -357,6 +364,7 @@ let Network = {
             method: 'cookie',
             function: 'delete',
             url: url,
+            epoch: _lastHttpEpoch,
         });
     },
 };

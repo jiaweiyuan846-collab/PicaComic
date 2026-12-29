@@ -19,7 +19,7 @@ import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
 import '../../../network/jm_network/headers.dart';
 
-final jm = ComicSource.named(
+final ComicSource jm = ComicSource.named(
   name: '禁漫天堂',
   key: 'jm',
   filePath: 'built-in',
@@ -185,7 +185,7 @@ final jm = ComicSource.named(
     infoItems: [
       AccountInfoItem(
         title: "用户名",
-        data: () => ComicSource.find('jm')!.data['name'] ?? '',
+        data: () => (ComicSource.find('jm') ?? jm).data['name'] ?? '',
       ),
     ],
   ),

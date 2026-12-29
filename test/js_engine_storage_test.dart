@@ -31,7 +31,7 @@ void main() {
     LogManager.clear();
     JsEngine().runCode('''
       try {
-        sendMessage({method: "save_data", key: "absent", data_key: "item",
+        sendMessage({method: "save_data", key: 123, data_key: "item",
                      data: "fixture_payload"});
       } catch (_) {}
     ''');

@@ -164,24 +164,34 @@ class ComicSourceParser {
     }
 
     Future<Res<bool>> login(account, pwd) {
-      return CustomLoginGate.runLogin(_key!, (source) async {
-        try {
-          final attempt = source.beginLogin();
-          await JsEngine().runCode("""
-            ComicSource.sources.$_key.account.login(${jsonEncode(account)},
-            ${jsonEncode(pwd)})
-          """);
-          return await attempt.save(account, pwd);
-        } catch (e) {
-          log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
-          return const Res.error("Login failed");
-        }
-      });
+      return SessionGate.run(
+        _name ?? _key!,
+        () async {
+          final source = ComicSource.find(_key!);
+          if (source == null) {
+            return const Res.error('Comic source unavailable');
+          }
+          try {
+            final attempt = source.beginLogin();
+            await JsEngine().runCode("""
+              ComicSource.sources.$_key.account.login(${jsonEncode(account)},
+              ${jsonEncode(pwd)})
+            """);
+            return await attempt.save(account, pwd);
+          } catch (e) {
+            log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
+            return const Res.error("Login failed");
+          }
+        },
+        onRestoring: () => const Res.error(SessionGate.restoringMessage),
+      );
     }
 
-    void logout(){
+    void logout() {
       ComicSource.find(_key!)?.invalidateLogin();
-      JsEngine().runCode("ComicSource.sources.$_key.account.logout()");
+      if (JsEngine.isOpen) {
+        JsEngine().runCode("ComicSource.sources.$_key?.account?.logout?.()");
+      }
     }
 
     return AccountConfig(
@@ -449,16 +459,18 @@ class ComicSourceParser {
       return const Res.error("Not login");
     }
     final account = source.data['account'];
-    final epoch = CookieManagerSql.sessionEpoch;
-    bool unchanged() =>
-        !CustomLoginGate.isRestoring &&
-        CookieManagerSql.sessionEpoch == epoch &&
-        identical(ComicSource.find(sourceKey), source) &&
-        identical(source.data['account'], account);
+    final epoch = SessionGate.epoch;
+    bool unchanged() => SessionGate.sameSession(
+          currentSource: ComicSource.find(sourceKey),
+          initialSource: source,
+          currentAccount: source.data['account'],
+          initialAccount: account,
+          epoch: epoch,
+        );
 
     Res<T> switchedOrUnavailable() {
-      if (CustomLoginGate.isRestoring ||
-          CookieManagerSql.sessionEpoch != epoch ||
+      if (SessionGate.isRestoring ||
+          SessionGate.epoch != epoch ||
           ComicSource.find(sourceKey) != null) {
         return const Res.error("账号已切换，请重试");
       }

@@ -50,6 +50,7 @@ class JsEngine with _JSEngineApi{
   FlutterQjs? _engine;
 
   bool _closed = true;
+  bool _needsEpochReset = false;
 
   static bool get isOpen => _cache != null && !_cache!._closed;
 
@@ -133,32 +134,23 @@ class JsEngine with _JSEngineApi{
                   ?.data[dataKey];
             }
           case 'save_data':
-            {
-              String key = message["key"];
-              String dataKey = message["data_key"];
-              var data = message["data"];
-              var instanceId = message["instance_id"];
-              var source = ComicSource.sources
-                  .firstWhere((element) => element.key == key);
-              if (CustomLoginGate.isSwapping) return null;
-              if (instanceId != null && source.jsInstanceId != instanceId) {
-                return null;
-              }
-              source.data[dataKey] = data;
-              return _save(source);
-            }
           case 'delete_data':
             {
+              if (SessionGate.isSwapping) return null;
               String key = message["key"];
               String dataKey = message["data_key"];
               var instanceId = message["instance_id"];
               var source = ComicSource.sources
                   .firstWhereOrNull((element) => element.key == key);
-              if (source == null || CustomLoginGate.isSwapping) return null;
+              if (source == null) return null;
               if (instanceId != null && source.jsInstanceId != instanceId) {
                 return null;
               }
-              source.data.remove(dataKey);
+              if (method == 'save_data') {
+                source.data[dataKey] = message["data"];
+              } else {
+                source.data.remove(dataKey);
+              }
               return _save(source);
             }
           case 'http':
@@ -195,6 +187,7 @@ class JsEngine with _JSEngineApi{
   }
 
   Future<Map<String, dynamic>> _http(Map<String, dynamic> req) async{
+    final startEpoch = SessionGate.epoch;
     Response? response;
     String? error;
 
@@ -212,6 +205,10 @@ class JsEngine with _JSEngineApi{
       error = e.toString();
     }
 
+    if (startEpoch != SessionGate.epoch) {
+      _needsEpochReset = true;
+    }
+
     Map<String, String> headers = {};
 
     response?.headers.forEach((name, values) => headers[name] = values.join(','));
@@ -226,11 +223,16 @@ class JsEngine with _JSEngineApi{
       "headers": headers,
       "body": body,
       "error": error,
+      "_sessionEpoch": startEpoch,
     };
   }
 
   dynamic runCode(String js, [String? name]) {
     if (_closed) throw StateError('JS engine closed');
+    if (_needsEpochReset) {
+      _needsEpochReset = false;
+      _engine!.evaluate("_lastHttpEpoch = null;");
+    }
     return _engine!.evaluate(js, name: name);
   }
 
@@ -298,9 +300,10 @@ mixin class _JSEngineApi{
   }
 
   dynamic handleCookieCallback(Map<String, dynamic> data) {
+    final epoch = data["epoch"] as int?;
     switch (data["function"]) {
       case "set":
-        if (CustomLoginGate.isSwapping) return null;
+        if (!SessionGate.canWrite(epoch)) return null;
         _cookieJar!.saveFromResponse(
             Uri.parse(data["url"]),
             (data["cookies"] as List).map((e) {
@@ -325,7 +328,7 @@ mixin class _JSEngineApi{
           "session": e.expires == null,
         }).toList();
       case "delete":
-        if (CustomLoginGate.isSwapping) return null;
+        if (!SessionGate.canWrite(epoch)) return null;
         clearCookies([data["url"]]);
         return null;
     }

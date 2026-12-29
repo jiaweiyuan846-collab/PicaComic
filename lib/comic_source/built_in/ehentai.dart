@@ -22,7 +22,7 @@ import 'package:pica_comic/tools/translations.dart';
 import '../../base.dart';
 import '../comic_source.dart';
 
-final ehentai = ComicSource.named(
+final ComicSource ehentai = ComicSource.named(
   name: 'ehentai',
   key: 'ehentai',
   filePath: 'built-in',
@@ -144,10 +144,13 @@ final ehentai = ComicSource.named(
   account: AccountConfig.named(
     allowReLogin: false,
     onLogin: (BuildContext context) async {
+      if (SessionGate.isRestoring) {
+        showToast(message: SessionGate.restoringMessage);
+        return;
+      }
       await context.to(() => const EhLoginPage());
     },
     logout: () {
-      final ehentai = ComicSource.find('ehentai')!;
       EhNetwork().logout();
       ehentai.data['name'] = '';
     },

@@ -8,6 +8,7 @@ import 'package:html/parser.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -123,6 +124,7 @@ class EhNetwork {
       return '';
     }
     final session = _session;
+    final epoch = SessionGate.epoch;
 
     var shouldAdd = [
       if (setNW) Cookie("nw", "1")
@@ -137,7 +139,11 @@ class EhNetwork {
         && cookies.every((element) => element.name != "ipb_member_id")){
       // 迁移旧版本数据
       SharedPreferences prefs = await SharedPreferences.getInstance();
-      if (session != _session || !ehentai.isLogin) return '';
+      if (session != _session ||
+          !SessionGate.canWrite(epoch) ||
+          !ehentai.isLogin) {
+        return '';
+      }
       id = prefs.getString("ehId") ?? "";
       hash = prefs.getString("ehPassHash") ?? "";
       igneous = prefs.getString("ehIgneous") ?? "";
@@ -149,6 +155,7 @@ class EhNetwork {
       }
     }
 
+    if (session != _session || !SessionGate.canWrite(epoch)) return '';
     cookieJar.saveFromResponse(uri, shouldAdd);
     id = hash = igneous = '';
     for (final cookie in cookieJar.loadForRequest(uri)) {
@@ -294,6 +301,8 @@ class EhNetwork {
 
   ///获取用户名, 同时用于检测cookie是否有效
   Future<bool> getUserName() async {
+    final session = _session;
+    final epoch = SessionGate.epoch;
     try {
       var res = await request("https://forums.e-hentai.org/",
           headers: {
@@ -311,7 +320,9 @@ class EhNetwork {
 
       var html = parse(res.data);
       var name = html.querySelector("div#userlinks > p.home > b > a");
-      ehentai.data['name'] = name?.text ?? '';
+      if (session == _session && SessionGate.canWrite(epoch)) {
+        ehentai.data['name'] = name?.text ?? '';
+      }
       return name != null;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
@@ -338,12 +349,7 @@ class EhNetwork {
           cookieJar: cookieJar,
           expiredTime: CacheExpiredTime.no
       );
-      if (res.statusCode == 200) {
-        ehentai.data['name'] = "PLACEHOLDER";
-        return true;
-      } else {
-        return false;
-      }
+      return res.statusCode == 200;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
       return false;
@@ -380,6 +386,8 @@ class EhNetwork {
   ///从e-hentai链接中获取当前页面的所有画廊
   Future<Res<Galleries>> getGalleries(String url,
       {bool leaderboard = false, bool favoritePage = false}) async {
+    final session = _session;
+    final epoch = SessionGate.epoch;
     //从一个链接中获取所有画廊, 同时获得下一页的链接
     //leaderboard比正常的表格多了第一列
     int t = 0;
@@ -541,7 +549,7 @@ class EhNetwork {
           } else {
             isSame = false;
           }
-          if (!isSame) {
+          if (!isSame && session == _session && SessionGate.canWrite(epoch)) {
             folderNames = names;
             ehentai.data["favoriteNames"] = names;
             ehentai.saveData();

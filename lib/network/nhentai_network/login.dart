@@ -4,6 +4,8 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/nhentai.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -19,16 +21,22 @@ void nhLogin(void Function() onFinished) async {
 
   final client = NhentaiNetwork();
   final version = nhentai.loginVersion;
+  final epoch = SessionGate.epoch;
   final origin = Uri.parse(client.baseUrl);
   final home = "${client.baseUrl}/";
   final login = "${home}login/?next=/";
 
   bool saveSession(Map<String, String> fields, String? userAgent) {
-    if (finished || version != nhentai.loginVersion ||
+    if (finished ||
+        version != nhentai.loginVersion ||
+        !SessionGate.canWrite(epoch) ||
+        !SessionGate.canMutate ||
         fields['sessionid']?.trim().isNotEmpty != true) {
       return false;
     }
-    client.cookieJar!.saveFromResponse(origin, [
+    final jar = client.cookieJar ?? SingleInstanceCookieJar.instance;
+    if (jar == null) return false;
+    jar.saveFromResponse(origin, [
       for (final entry in fields.entries)
         if (entry.key != 'cf_clearance')
           io.Cookie(entry.key, entry.value)..domain = '.${origin.host}',

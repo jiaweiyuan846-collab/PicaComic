@@ -15,6 +15,7 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
@@ -371,9 +372,9 @@ class CustAuthSource extends ComicSource {
     appdata.settings[46] = '1';
     await ComicSource.reload();
 
-    final prevTimeout = CustomLoginGate.restoreWaitTimeout;
-    CustomLoginGate.restoreWaitTimeout = const Duration(milliseconds: 120);
-    addTearDown(() => CustomLoginGate.restoreWaitTimeout = prevTimeout);
+    final prevTimeout = SessionGate.restoreWaitTimeout;
+    SessionGate.restoreWaitTimeout = const Duration(milliseconds: 120);
+    addTearDown(() => SessionGate.restoreWaitTimeout = prevTimeout);
 
     // Hang B's login.
     final loginFuture = ComicSource.find('cust_auth')!.reLogin();
@@ -402,7 +403,7 @@ class CustAuthSource extends ComicSource {
     expect(jar.loadForRequest(Uri.parse(origin)).single.value, 'sess_A');
   });
 
-  test('New reLogin arriving during restore waits and runs with restored account',
+  test('New reLogin arriving during restore fails immediately without replaying after restore',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -419,7 +420,7 @@ class CustAuthSource extends ComicSource {
       await req.response.close();
     });
 
-    // Export backup A and logged-out backup.
+    // Export backup A.
     File('${App.dataPath}/comic_source/cust_auth.js')
         .writeAsStringSync(makeSourceScript(origin));
     File('${App.dataPath}/comic_source/cust_auth.data').writeAsStringSync(
@@ -427,45 +428,32 @@ class CustAuthSource extends ComicSource {
     final backupA = '${root.path}/queue_a.picadata';
     await exportDataToFile(false, backupA);
 
-    File('${App.dataPath}/comic_source/cust_auth.data')
-        .writeAsStringSync(jsonEncode({'account': null}));
-    final backupOut = '${root.path}/queue_out.picadata';
-    await exportDataToFile(false, backupOut);
-
     // Start locally as B.
     File('${App.dataPath}/comic_source/cust_auth.data').writeAsStringSync(
         jsonEncode({'account': ['B', 'passB'], 'token': 'tok_B'}));
     await ComicSource.reload();
 
-    // Hold the restore gate, fire reLogin on B, then run restore to A.
-    final gate = await CustomLoginGate.beginRestore();
-    final oldSource = ComicSource.find('cust_auth')!;
-    final queuedRelogin = oldSource.reLogin();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Hold the restore gate, fire reLogin and login on B -> both fail immediately.
+    final gate = await SessionGate.beginRestore();
+    try {
+      final oldSource = ComicSource.find('cust_auth')!;
+      expect(await oldSource.reLogin().timeout(const Duration(seconds: 2)),
+          isFalse);
+      final loginRes = await oldSource
+          .login('B', 'passB')
+          .timeout(const Duration(seconds: 2));
+      expect(loginRes.error, isTrue);
+      expect(loginRes.errorMessage, SessionGate.restoringMessage);
+      expect(loginAccounts, isEmpty);
+    } finally {
+      gate();
+    }
+
+    // Subsequent restore completes cleanly and no queued login replays.
+    await importBackup(backupA, manual: true);
     expect(loginAccounts, isEmpty);
-    // Simulate restore completing to A before releasing gate.
-    File('${App.dataPath}/comic_source/cust_auth.data').writeAsStringSync(
-        jsonEncode({'account': ['A', 'passA'], 'token': 'tok_A'}));
-    await ComicSource.reload();
-    gate();
-
-    expect(await queuedRelogin.timeout(const Duration(seconds: 5)), isTrue);
-    expect(loginAccounts, ['A']);
-    expect(ComicSource.find('cust_auth')!.data['token'], 'tok_A_re');
-
-    // Same when restore switches to logged-out backup -> queued reLogin returns false.
-    loginAccounts.clear();
-    final gate2 = await CustomLoginGate.beginRestore();
-    final queuedLoggedOut = ComicSource.find('cust_auth')!.reLogin();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    File('${App.dataPath}/comic_source/cust_auth.data')
-        .writeAsStringSync(jsonEncode({'account': null}));
-    await ComicSource.reload();
-    gate2();
-
-    expect(await queuedLoggedOut.timeout(const Duration(seconds: 5)), isFalse);
-    expect(loginAccounts, isEmpty);
-    expect(ComicSource.find('cust_auth')!.isLogin, isFalse);
+    expect(ComicSource.find('cust_auth')!.data['account'], ['A', 'passA']);
+    expect(ComicSource.find('cust_auth')!.data['token'], 'tok_A');
   });
 
   group('Deadlock safety', () {
@@ -486,10 +474,12 @@ class CustAuthSource extends ComicSource {
       await ComicSource.reload();
       final source = ComicSource.find('cust_auth')!;
 
-      // Nested login invoked inside CustomLoginGate.runLogin must not deadlock.
-      final res = await CustomLoginGate.runLogin('cust_auth', (_) {
-        return source.login('A', 'passA');
-      }).timeout(const Duration(seconds: 5));
+      // Nested login invoked inside SessionGate.run must not deadlock.
+      final res = await SessionGate.run(
+        source.name,
+        () => source.login('A', 'passA'),
+        onRestoring: () => const Res.error(SessionGate.restoringMessage),
+      ).timeout(const Duration(seconds: 5));
       expect(res.error, isFalse, reason: res.errorMessage);
       expect(calls, 1);
       expect(source.isLogin, isTrue);
@@ -524,11 +514,9 @@ class CustAuthSource extends ComicSource {
       midRestoreRelogin = ComicSource.find('cust_auth')!.reLogin();
 
       await restoreFuture.timeout(const Duration(seconds: 10));
-      final reloginResult =
-          await midRestoreRelogin.timeout(const Duration(seconds: 10));
-      expect(reloginResult, isTrue);
+      await midRestoreRelogin.timeout(const Duration(seconds: 10));
       expect(ComicSource.find('cust_auth')!.data['account'], ['A', 'passA']);
-      expect(users, isNotEmpty);
+      expect(ComicSource.find('cust_auth')!.data['token'], 'tok_A');
     });
 
     test('throwing custom login releases gate so waiting restore succeeds',

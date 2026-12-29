@@ -17,7 +17,7 @@ import 'package:pica_comic/tools/translations.dart';
 
 import '../comic_source.dart';
 
-final picacg = ComicSource.named(
+final ComicSource picacg = ComicSource.named(
   name: "picacg",
   key: "picacg",
   filePath: 'built-in',
@@ -53,7 +53,8 @@ final picacg = ComicSource.named(
   ),
   account: AccountConfig.named(
     login: (account, pwd) async {
-      final source = ComicSource.find('picacg')!;
+      final source = ComicSource.find('picacg');
+      if (source == null) return const Res.error('Comic source unavailable');
       final attempt = source.beginLogin();
 
       final res = await network.login(account, pwd);
@@ -71,7 +72,7 @@ final picacg = ComicSource.named(
       return saved;
     },
     logout: () {
-      final source = ComicSource.find('picacg')!;
+      final source = ComicSource.find('picacg') ?? picacg;
       source.invalidateLogin();
       source.data['user'] = null;
       source.data['token'] = null;

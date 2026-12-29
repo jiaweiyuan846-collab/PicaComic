@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 class CookieJarSql {
@@ -281,7 +282,7 @@ class _SqlRedirectSession implements RedirectSession {
 
   @override
   String forRedirect(Uri from, Uri to, List<String> headers) {
-    if (epoch != CookieManagerSql.sessionEpoch) return '';
+    if (!SessionGate.canWrite(epoch)) return '';
     cookieJar.saveFromResponseCookieHeader(from, headers);
     return cookieJar.loadForRequestCookieHeader(to);
   }
@@ -293,11 +294,6 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
   CookieManagerSql(this.cookieJar);
 
   static final _requestEpoch = Expando<int>();
-  static int sessionEpoch = 0;
-
-  static void bumpSessionEpoch() {
-    sessionEpoch++;
-  }
 
   static CookieJarSql? forRequest(RequestOptions request) {
     final session = RedirectSession.forRequest(request);
@@ -316,7 +312,7 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    final epoch = sessionEpoch;
+    final epoch = SessionGate.epoch;
     _requestEpoch[options] = epoch;
     RedirectSession._requests[options] = _SqlRedirectSession(cookieJar, epoch);
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
@@ -328,7 +324,7 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (_requestEpoch[response.requestOptions] == sessionEpoch) {
+    if (SessionGate.canWrite(_requestEpoch[response.requestOptions])) {
       cookieJar.saveFromResponseCookieHeader(
           response.realUri, response.headers["set-cookie"] ?? []);
     }

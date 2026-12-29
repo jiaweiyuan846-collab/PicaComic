@@ -1204,7 +1204,7 @@ Future<bool> importData(
     Log.error("importData", "$e\n$s");
     importMessage = switch (e) {
       _ImportRollbackPreserved() => e.message,
-      CustomLoginBusyException() => e.message,
+      SessionBusyException() => e.message,
       UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
       FormatException() => "文件已损坏, 当前的数据未改动".tl,
       StateError() => e.message,
@@ -1259,8 +1259,8 @@ Future<Map<String, dynamic>> importBackup(String file,
   void Function()? undoCookies;
   void Function()? undoSources;
   void Function(bool rollback)? finishJmSession;
-  void Function()? endRestore;
   var willTouchSessions = false;
+  var enteredRestoreGate = false;
   final previousHtBaseUrl = HtmangaNetwork.baseUrl;
   var keepStaging = false;
   try {
@@ -1277,7 +1277,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     var unreadable = 0;
     final bool older;
     try {
-      await Isolate.run(() => extractZip(file, staging));
+      await _extractZipInIsolate(file, staging);
       // Check immediately after unpacking; any read failure afterwards is a
       // device error rather than a damaged backup.
       if (FileSystemEntity.typeSync('$staging/appdata', followLinks: false) !=
@@ -1367,135 +1367,165 @@ Future<Map<String, dynamic>> importBackup(String file,
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
+    final stagedSources = Directory('$staging/comic_source');
+    final willAddSources = !useSettings && _hasMissingSources(stagedSources);
     willTouchSessions = useSettings;
-    if (willTouchSessions) {
-      endRestore = await CustomLoginGate.beginRestore();
-      ComicSource.cancelAllLogins();
-      EhNetwork.cancelPending();
-      finishJmSession = JmNetwork.suspendSessions();
-    }
-    if (contents != LibraryContents.empty) {
-      finishLibrary = await DownloadManager()
-          .replaceLibrary(library, keep: skipped, checked: contents);
-    }
-    final (sourcesChanged, revertSources) = _importSources(
-        Directory('$staging/comic_source'), staging, useSettings);
-    undoSources = revertSources;
-    if (useSettings && cookies.existsSync() && cookies.lengthSync() > 0) {
-      undoCookies = _replaceCookies(cookies, staging);
-    }
-    if (!manual && (json["settings"] as List).length > 45) {
-      // Another device may use a different address, or have sync turned off.
-      json["settings"][45] = appdata.settings[45];
-    }
-    if (!manual &&
-        !restore &&
-        openReaders.isNotEmpty &&
-        json["settings"] is List) {
-      // Keep active reader layout/progress settings (reading mode, auto next
-      // chapter, next book page, and auto-scroll speed while scrolling) so sync
-      // never jumps pages, stops tracking, or disrupts active auto-scroll.
-      final incoming = json["settings"] as List;
-      final keepIndices = [
-        9,
-        90,
-        92,
-        if (openReaders.any((reader) => reader.autoScrolling)) 91,
-      ];
-      for (final i in keepIndices) {
-        if (i < incoming.length && i < appdata.settings.length) {
-          incoming[i] = appdata.settings[i];
-        }
-      }
-    }
-    // Not earlier, the user can change something until now.
-    final undo = _snapshotAppdata();
-    if (!appdata.readDataFromJson(json, useSettings)) {
-      throw Exception('Failed to read app data');
-    }
-    undoAppdata = undo;
-    await appdata.writeData(false);
-    await appdata.writeHistory();
-    // Commit both databases synchronously after all slow/awaited steps finish
-    // so no transaction is held open across awaits.
-    HistoryManager().mergeBackup(history, images,
-        clock: clock,
-        reading: {
-          for (final reader in StateController.findAll<ComicReadingPageLogic>())
-            if (reader.seen case final seen? when !reader.hdClosed)
-              reader.data.resolve(seen.order).$1.id
-        },
-        mergeFavorites: (db) => LocalFavoritesManager()
-            .mergeBackup(db, favorites, favoriteClock,
-                manual: manual, restore: restore));
-    await finishLibrary?.call(true);
-    finishLibrary = null;
-    if (willTouchSessions) {
-      finishJmSession?.call(false);
-      finishJmSession = null;
-      await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
-    } else if (sourcesChanged) {
+
+    Future<Map<String, dynamic>> applyChanges() async {
       try {
-        await ComicSource.reload();
-      } catch (e, s) {
-        Log.error("importData", "$e\n$s");
+        if (willTouchSessions) {
+          ComicSource.cancelAllLogins();
+          EhNetwork.cancelPending();
+          finishJmSession = JmNetwork.suspendSessions();
+        }
+        if (contents != LibraryContents.empty) {
+          finishLibrary = await DownloadManager()
+              .replaceLibrary(library, keep: skipped, checked: contents);
+        }
+        final (sourcesChanged, revertSources) =
+            _importSources(stagedSources, staging, useSettings);
+        undoSources = revertSources;
+        if (useSettings && cookies.existsSync() && cookies.lengthSync() > 0) {
+          undoCookies = _replaceCookies(cookies, staging);
+        }
+        if (!manual && (json["settings"] as List).length > 45) {
+          // Another device may use a different address, or have sync turned off.
+          json["settings"][45] = appdata.settings[45];
+        }
+        if (!manual &&
+            !restore &&
+            openReaders.isNotEmpty &&
+            json["settings"] is List) {
+          // Keep active reader layout/progress settings (reading mode, auto next
+          // chapter, next book page, and auto-scroll speed while scrolling) so sync
+          // never jumps pages, stops tracking, or disrupts active auto-scroll.
+          final incoming = json["settings"] as List;
+          final keepIndices = [
+            9,
+            90,
+            92,
+            if (openReaders.any((reader) => reader.autoScrolling)) 91,
+          ];
+          for (final i in keepIndices) {
+            if (i < incoming.length && i < appdata.settings.length) {
+              incoming[i] = appdata.settings[i];
+            }
+          }
+        }
+        // Not earlier, the user can change something until now.
+        final undo = _snapshotAppdata();
+        if (!appdata.readDataFromJson(json, useSettings)) {
+          throw Exception('Failed to read app data');
+        }
+        undoAppdata = undo;
+        await appdata.writeData(false);
+        await appdata.writeHistory();
+        // Commit both databases synchronously after all slow/awaited steps finish
+        // so no transaction is held open across awaits.
+        HistoryManager().mergeBackup(history, images,
+            clock: clock,
+            reading: {
+              for (final reader in StateController.findAll<ComicReadingPageLogic>())
+                if (reader.seen case final seen? when !reader.hdClosed)
+                  reader.data.resolve(seen.order).$1.id
+            },
+            mergeFavorites: (db) => LocalFavoritesManager()
+                .mergeBackup(db, favorites, favoriteClock,
+                    manual: manual, restore: restore));
+        await finishLibrary?.call(true);
+        finishLibrary = null;
+        if (willTouchSessions) {
+          finishJmSession?.call(false);
+          finishJmSession = null;
+          await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
+        } else if (sourcesChanged) {
+          try {
+            await ComicSource.reload();
+          } catch (e, s) {
+            Log.error("importData", "$e\n$s");
+          }
+        }
+        LocalFavoritesManager().updateUI();
+        // Otherwise an open page would continue from the previous position.
+        for (final page in StateController.findAll<ComicPageLogic>()) {
+          Future.microtask(page.reloadHistory);
+        }
+        return json;
+      } catch (err) {
+        await undoAppdata?.call();
+        var cookiesUndoFailed = err is _InternalRollbackFailed && err.cookies;
+        var sourcesUndoFailed = err is _InternalRollbackFailed && err.sources;
+        try {
+          undoCookies?.call();
+        } catch (e) {
+          cookiesUndoFailed = true;
+          Log.error(
+              "importData", "Could not restore the cookies (${e.runtimeType})");
+        }
+        try {
+          undoSources?.call();
+        } catch (e) {
+          sourcesUndoFailed = true;
+          Log.error("importData", "Could not restore comic sources ($e)");
+        }
+        if (finishJmSession != null) {
+          finishJmSession!(!sourcesUndoFailed);
+          finishJmSession = null;
+        }
+        if (willTouchSessions && enteredRestoreGate) {
+          await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
+        }
+        await finishLibrary?.call(false);
+        finishLibrary = null;
+        if (cookiesUndoFailed || sourcesUndoFailed) {
+          final preserved = _preserveFailedRollback(
+            path,
+            staging,
+            sources: sourcesUndoFailed,
+            cookies: cookiesUndoFailed,
+          );
+          if (preserved.keepStaging) keepStaging = true;
+          if (preserved.path case final savedPath?) {
+            final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
+            onNotice?.call(notice);
+            throw _ImportRollbackPreserved(
+                notice, err is _InternalRollbackFailed ? err.cause : err);
+          }
+        }
+        rethrow;
       }
     }
-    LocalFavoritesManager().updateUI();
-    // Otherwise an open page would continue from the previous position.
-    for (final page in StateController.findAll<ComicPageLogic>()) {
-      Future.microtask(page.reloadHistory);
+
+    if (willTouchSessions || willAddSources) {
+      return await SessionGate.runRestore(() {
+        enteredRestoreGate = true;
+        return applyChanges();
+      });
     }
-    return json;
+    return await applyChanges();
   } catch (err) {
-    await undoAppdata?.call();
-    var cookiesUndoFailed = err is _InternalRollbackFailed && err.cookies;
-    var sourcesUndoFailed = err is _InternalRollbackFailed && err.sources;
-    try {
-      undoCookies?.call();
-    } catch (e) {
-      cookiesUndoFailed = true;
-      Log.error("importData", "Could not restore the cookies (${e.runtimeType})");
-    }
-    try {
-      undoSources?.call();
-    } catch (e) {
-      sourcesUndoFailed = true;
-      Log.error("importData", "Could not restore comic sources ($e)");
-    }
-    if (finishJmSession != null) {
-      finishJmSession(!sourcesUndoFailed);
-      finishJmSession = null;
-    }
-    if (willTouchSessions && endRestore != null) {
-      await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
-    }
-    if (err is CustomLoginBusyException) {
+    if (err is SessionBusyException) {
       importMessage = err.message;
-    }
-    if (cookiesUndoFailed || sourcesUndoFailed) {
-      final preserved = _preserveFailedRollback(
-        path,
-        staging,
-        sources: sourcesUndoFailed,
-        cookies: cookiesUndoFailed,
-      );
-      if (preserved.keepStaging) keepStaging = true;
-      if (preserved.path case final savedPath?) {
-        final notice = "${"撤销失败, 原来的图源和登录信息已保存到".tl}: $savedPath";
-        onNotice?.call(notice);
-        throw _ImportRollbackPreserved(
-            notice, err is _InternalRollbackFailed ? err.cause : err);
-      }
     }
     rethrow;
   } finally {
-    endRestore?.call();
     await finishLibrary?.call(false);
     if (!keepStaging) {
       await Directory(staging).deleteIgnoreError(recursive: true);
     }
   }
+}
+
+Future<void> _extractZipInIsolate(String file, String staging) =>
+    Isolate.run(() => extractZip(file, staging));
+
+bool _hasMissingSources(Directory from) {
+  if (!from.existsSync()) return false;
+  final current = Directory('${App.dataPath}/comic_source');
+  for (final file in from.listSync().whereType<File>()) {
+    if (!_exists(File('${current.path}/${file.name}'))) return true;
+  }
+  return false;
 }
 
 /// Sync the in-memory network session of a single built-in source after its

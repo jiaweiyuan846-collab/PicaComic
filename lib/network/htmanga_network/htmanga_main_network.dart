@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:pica_comic/comic_source/built_in/ht_manga.dart';
-import 'package:pica_comic/comic_source/comic_source.dart' show LoginAttempt;
+import 'package:pica_comic/comic_source/comic_source.dart'
+    show LoginAttempt, SessionGate;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cache_network.dart';
@@ -109,39 +110,46 @@ class HtmangaNetwork {
   }
 
   ///登录
-  Future<Res<bool>> login(String account, String pwd, [bool saveData = true]) async {
-    final attempt = htManga.beginLogin();
-    final url = "$baseUrl/users-check_login.html";
-    final res = await post(url,
-        "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}",
-        signingIn: true);
-    if (res.error) return Res.fromErrorRes(res);
-    try {
-      final data = jsonDecode(res.data);
-      final html = data is Map ? data['html'] : null;
-      if (html is! String || !html.contains("登錄成功")) {
-        return const Res.error("Login failed");
-      }
-      final previous = htManga.data;
-      if (saveData) {
-        final saved = await attempt.save(account, pwd, {'name': account});
-        if (saved.error) return saved;
-      }
-      if (!attempt.isCurrent) return LoginAttempt.changed;
-      try {
-        SingleInstanceCookieJar.instance!.saveFromResponseCookieHeader(
-            Uri.parse(url), res.subData ?? const <String>[]);
-      } catch (_) {
-        if (saveData) {
-          htManga.data = previous;
-          await htManga.saveData();
+  Future<Res<bool>> login(String account, String pwd, [bool saveData = true]) {
+    return SessionGate.run(
+      htManga.name,
+      () async {
+        final attempt = htManga.beginLogin();
+        final url = "$baseUrl/users-check_login.html";
+        final res = await post(
+            url,
+            "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}",
+            signingIn: true);
+        if (res.error) return Res.fromErrorRes(res);
+        try {
+          final data = jsonDecode(res.data);
+          final html = data is Map ? data['html'] : null;
+          if (html is! String || !html.contains("登錄成功")) {
+            return const Res.error("Login failed");
+          }
+          final previous = htManga.data;
+          if (saveData) {
+            final saved = await attempt.save(account, pwd, {'name': account});
+            if (saved.error) return saved;
+          }
+          if (!attempt.isCurrent) return LoginAttempt.changed;
+          try {
+            SingleInstanceCookieJar.instance!.saveFromResponseCookieHeader(
+                Uri.parse(url), res.subData ?? const <String>[]);
+          } catch (_) {
+            if (saveData) {
+              htManga.data = previous;
+              await htManga.saveData();
+            }
+            return const Res.error("Failed to save session");
+          }
+          return const Res(true);
+        } catch (_) {
+          return const Res.error("Login failed");
         }
-        return const Res.error("Failed to save session");
-      }
-      return const Res(true);
-    } catch (_) {
-      return const Res.error("Login failed");
-    }
+      },
+      onRestoring: () => const Res.error(SessionGate.restoringMessage),
+    );
   }
 
   Future<Res<bool>> loginFromAppdata() async {

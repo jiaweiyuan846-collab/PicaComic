@@ -79,6 +79,10 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
+            if (SessionGate.isRestoring) {
+              showToast(message: SessionGate.restoringMessage);
+              return;
+            }
             final state = logic;
             try {
               await element.account!.onLogin?.call(context);
@@ -163,36 +167,48 @@ class AccountsPage extends StatelessWidget {
                 !state._loggingOut.add(element.key)) {
               return;
             }
-            final revoke = element.beginLogout();
-            final previous = element.data;
-            // An old callback may still hold a reference to the original map.
-            final signedOut = element.data = Map.of(previous);
-            bool saved = false;
             try {
-              // Providers can erase a session irreversibly. Persist the
-              // sign-out before asking the provider to revoke the session.
-              element.data["account"] = null;
-              if (element.isBuiltIn) {
-                switch (element.key) {
-                  case 'picacg':
-                    element.data.remove('user');
-                    element.data.remove('token');
-                  case 'jm':
-                    element.data.remove('name');
-                    element.data.remove('id');
-                  case 'ehentai':
-                  case 'htmanga':
-                    element.data.remove('name');
-                }
-              }
-              await element.saveData();
-              saved = true;
-              revoke();
-            } catch (_) {
-              if (!saved && identical(element.data, signedOut)) {
-                element.data = previous;
-              }
-              if (context.mounted) showToast(message: "更新失败".tl);
+              await SessionGate.run(
+                element.name,
+                () async {
+                  final revoke = element.beginLogout();
+                  final previous = element.data;
+                  // An old callback may still hold a reference to the original map.
+                  final signedOut = element.data = Map.of(previous);
+                  bool saved = false;
+                  try {
+                    // Providers can erase a session irreversibly. Persist the
+                    // sign-out before asking the provider to revoke the session.
+                    element.data["account"] = null;
+                    if (element.isBuiltIn) {
+                      switch (element.key) {
+                        case 'picacg':
+                          element.data.remove('user');
+                          element.data.remove('token');
+                        case 'jm':
+                          element.data.remove('name');
+                          element.data.remove('id');
+                        case 'ehentai':
+                        case 'htmanga':
+                          element.data.remove('name');
+                      }
+                    }
+                    await element.saveData();
+                    saved = true;
+                    revoke();
+                  } catch (_) {
+                    if (!saved && identical(element.data, signedOut)) {
+                      element.data = previous;
+                    }
+                    if (context.mounted) showToast(message: "更新失败".tl);
+                  }
+                },
+                onRestoring: () {
+                  if (context.mounted) {
+                    showToast(message: SessionGate.restoringMessage);
+                  }
+                },
+              );
             } finally {
               state._loggingOut.remove(element.key);
               if (context.mounted) state.update();

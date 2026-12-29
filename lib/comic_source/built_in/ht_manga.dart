@@ -13,7 +13,7 @@ import 'package:pica_comic/pages/htmanga/ht_comic_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import '../comic_source.dart';
 
-final htManga = ComicSource.named(
+final ComicSource htManga = ComicSource.named(
   name: '绅士漫画',
   key: 'htmanga',
   filePath: 'built-in',
@@ -138,7 +138,7 @@ final htManga = ComicSource.named(
     registerWebsite: "https://www.wnacg.com/albums.html",
     login: (account, pwd) => HtmangaNetwork().login(account, pwd),
     logout: () {
-      ComicSource.find('htmanga')!.data['name'] = null;
+      (ComicSource.find('htmanga') ?? htManga).data['name'] = null;
       HtmangaNetwork().logout();
     },
   ),

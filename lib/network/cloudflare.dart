@@ -3,6 +3,7 @@ import 'dart:io' as io;
 import 'package:dio/dio.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/pages/webview.dart';
 import 'package:pica_comic/tools/translations.dart';
@@ -94,10 +95,12 @@ class CloudflareInterceptor extends Interceptor {
 }
 
 void passCloudflare(CloudflareException e, void Function() onFinished) async {
+  final epoch = SessionGate.epoch;
   var url = e.url;
   var uri = Uri.parse(url);
 
   void saveCookies(Map<String, String> cookies) {
+    if (!SessionGate.canWrite(epoch)) return;
     var domain = uri.host;
     var splits = domain.split('.');
     if (splits.length > 1) {

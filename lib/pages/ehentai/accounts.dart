@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/tools/translations.dart';
 
@@ -52,15 +53,21 @@ class _CookieManagementViewState extends State<CookieManagementView> {
                       TextButton(onPressed: context.pop, child: Text("取消".tl)),
                       TextButton(
                         onPressed: () {
-                          EhNetwork().igneous = text;
-                          EhNetwork().cookieJar.saveFromResponse(
-                            Uri.parse("https://exhentai.org"),
-                            [Cookie("igneous", text)],
-                          );
-                          EhNetwork().cookieJar.saveFromResponse(
-                            Uri.parse("https://e-hentai.org"),
-                            [Cookie("igneous", text)],
-                          );
+                          final ok = SessionGate.tryRunSync(() {
+                            EhNetwork().igneous = text;
+                            EhNetwork().cookieJar.saveFromResponse(
+                              Uri.parse("https://exhentai.org"),
+                              [Cookie("igneous", text)],
+                            );
+                            EhNetwork().cookieJar.saveFromResponse(
+                              Uri.parse("https://e-hentai.org"),
+                              [Cookie("igneous", text)],
+                            );
+                          });
+                          if (!ok) {
+                            showToast(message: SessionGate.restoringMessage);
+                            return;
+                          }
                           context.pop();
                           setState(() {});
                         },

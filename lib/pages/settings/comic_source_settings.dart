@@ -153,15 +153,21 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
 
   void delete(ComicSource source) {
     showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () async {
-      try {
-        await File(source.filePath).delete();
-      } on FileSystemException {
-        showToast(message: "删除失败".tl);
-        return;
-      }
-      ComicSource.sources.remove(source);
-      _validatePages();
-      MyApp.updater?.call();
+      await SessionGate.run(
+        source.name,
+        () async {
+          try {
+            await File(source.filePath).delete();
+          } on FileSystemException {
+            showToast(message: "删除失败".tl);
+            return;
+          }
+          ComicSource.sources.remove(source);
+          _validatePages();
+          MyApp.updater?.call();
+        },
+        onRestoring: () => showToast(message: SessionGate.restoringMessage),
+      );
     });
   }
 
@@ -195,33 +201,40 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
       showToast(message: "Invalid url config");
       return;
     }
-    bool cancel = false;
-    bool parsing = false;
-    var controller = showLoadingDialog(App.globalContext!,
-        onCancel: () => cancel = true, barrierDismissible: false);
-    try {
-      var res = await logDio().get<String>(source.url,
-          options: Options(responseType: ResponseType.plain));
-      if (cancel) return;
-      controller.close();
-      // The parser checks for duplicate keys. Leave the active source alone
-      // until the replacement has downloaded and cancellation is no longer possible.
-      if (!ComicSource.sources.remove(source)) return;
-      parsing = true;
-      final parsed = await ComicSourceParser().parse(res.data!, source.filePath);
-      if (parsed.key != source.key) {
-        throw const FormatException('Invalid source key');
-      }
-      File(source.filePath).replaceWithStringSync(res.data!);
-    } catch (_) {
-      if (cancel) return;
-      showToast(message: "更新失败".tl);
-    } finally {
-      controller.close();
-    }
-    if (!parsing) return;
-    await ComicSource.reload();
-    MyApp.updater?.call();
+    await SessionGate.run(
+      source.name,
+      () async {
+        bool cancel = false;
+        bool parsing = false;
+        var controller = showLoadingDialog(App.globalContext!,
+            onCancel: () => cancel = true, barrierDismissible: false);
+        try {
+          var res = await logDio().get<String>(source.url,
+              options: Options(responseType: ResponseType.plain));
+          if (cancel) return;
+          controller.close();
+          // The parser checks for duplicate keys. Leave the active source alone
+          // until the replacement has downloaded and cancellation is no longer possible.
+          if (!ComicSource.sources.remove(source)) return;
+          parsing = true;
+          final parsed =
+              await ComicSourceParser().parse(res.data!, source.filePath);
+          if (parsed.key != source.key) {
+            throw const FormatException('Invalid source key');
+          }
+          File(source.filePath).replaceWithStringSync(res.data!);
+        } catch (_) {
+          if (cancel) return;
+          showToast(message: "更新失败".tl);
+        } finally {
+          controller.close();
+        }
+        if (!parsing) return;
+        await ComicSource.reload();
+        MyApp.updater?.call();
+      },
+      onRestoring: () => showToast(message: SessionGate.restoringMessage),
+    );
   }
 
   Widget buildCard(BuildContext context) {
@@ -344,12 +357,19 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     }
   }
 
-  Future<void> addSource(String js, String fileName) async {
-    var comicSource = await ComicSourceParser().createAndParse(js, fileName);
-    ComicSource.sources.add(comicSource);
-    _addAllPagesWithComicSource(comicSource);
-    appdata.updateSettings();
-    MyApp.updater?.call();
+  Future<void> addSource(String js, String fileName) {
+    return SessionGate.run(
+      fileName,
+      () async {
+        var comicSource =
+            await ComicSourceParser().createAndParse(js, fileName);
+        ComicSource.sources.add(comicSource);
+        _addAllPagesWithComicSource(comicSource);
+        appdata.updateSettings();
+        MyApp.updater?.call();
+      },
+      onRestoring: () => showToast(message: SessionGate.restoringMessage),
+    );
   }
 }
 
@@ -462,31 +482,41 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
         value: appdata.appSettings.isComicSourceEnabled(key),
         onChanged: (v) async {
           if (isLoading) return;
+          final source = ComicSource.builtIn.firstWhere((e) => e.key == key);
           isLoading = true;
-          appdata.appSettings.setComicSourceEnabled(key, v);
-          await appdata.updateSettings();
-          if(!v) {
-            var source = ComicSource.builtIn.firstWhere((e) => e.key == key);
-            ComicSource.sources.removeWhere((e) => e.key == key);
-            source.cancelLogin();
-            source.data = {};
-            await syncBuiltInSourceSession(key);
-            _validatePages();
-          } else {
-            var source = ComicSource.builtIn.firstWhere((e) => e.key == key);
-            if (!ComicSource.sources.any((e) => e.key == key)) {
-              ComicSource.sources.add(source);
+          try {
+            await SessionGate.run(
+              source.name,
+              () async {
+                appdata.appSettings.setComicSourceEnabled(key, v);
+                await appdata.updateSettings();
+                if (!v) {
+                  ComicSource.sources.removeWhere((e) => e.key == key);
+                  source.cancelLogin();
+                  source.data = {};
+                  await syncBuiltInSourceSession(key);
+                  _validatePages();
+                } else {
+                  if (!ComicSource.sources.any((e) => e.key == key)) {
+                    ComicSource.sources.add(source);
+                  }
+                  await source.loadData();
+                  source.initData?.call(source);
+                  await syncBuiltInSourceSession(key);
+                  _addAllPagesWithComicSource(source);
+                }
+              },
+              onRestoring: () =>
+                  showToast(message: SessionGate.restoringMessage),
+            );
+          } finally {
+            isLoading = false;
+            if (mounted) {
+              setState(() {});
+              context
+                  .findAncestorStateOfType<_ComicSourceSettingsState>()
+                  ?.setState(() {});
             }
-            await source.loadData();
-            source.initData?.call(source);
-            await syncBuiltInSourceSession(key);
-            _addAllPagesWithComicSource(source);
-          }
-          isLoading = false;
-          if (mounted) {
-            setState(() {});
-            context.findAncestorStateOfType<_ComicSourceSettingsState>()
-                ?.setState(() {});
           }
         },
       ),

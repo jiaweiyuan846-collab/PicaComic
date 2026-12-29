@@ -12,7 +12,7 @@ import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
 import 'package:pica_comic/comic_source/comic_source.dart'
-    show ComicSource, CustomLoginGate, LoginAttempt;
+    show ComicSource, LoginAttempt, SessionGate;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -23,7 +23,7 @@ import 'package:pointycastle/block/modes/ecb.dart';
 import '../../foundation/cache_manager.dart';
 import '../../foundation/log.dart';
 import '../app_dio.dart';
-import '../cookie_jar.dart' show AppCookieManager, CookieManagerSql;
+import '../cookie_jar.dart' show AppCookieManager;
 import '../http_client.dart';
 import '../res.dart';
 import 'headers.dart';
@@ -296,10 +296,13 @@ class JmNetwork {
   }
 
   bool _sameSession(ComicSource? source, Object? account, int epoch) =>
-      !CustomLoginGate.isRestoring &&
-      CookieManagerSql.sessionEpoch == epoch &&
-      identical(ComicSource.find('jm'), source) &&
-      identical(account, jm.data['account']);
+      SessionGate.sameSession(
+        currentSource: ComicSource.find('jm'),
+        initialSource: source,
+        currentAccount: jm.data['account'],
+        initialAccount: account,
+        epoch: epoch,
+      );
 
   ///get请求, 返回Json数据中的data
   Future<Res<dynamic>> get(String url,
@@ -309,7 +312,7 @@ class JmNetwork {
     final pending = _signingIn;
     final source = ComicSource.find('jm');
     final account = jm.data['account'];
-    final epoch = CookieManagerSql.sessionEpoch;
+    final epoch = SessionGate.epoch;
     if (!isRetry && pending != null && _pending == null) {
       await pending;
       if (!_sameSession(source, account, epoch)) return LoginAttempt.changed;
@@ -377,7 +380,7 @@ class JmNetwork {
     final pending = _signingIn;
     final source = ComicSource.find('jm');
     final account = jm.data['account'];
-    final epoch = CookieManagerSql.sessionEpoch;
+    final epoch = SessionGate.epoch;
     if (!isRetry && pending != null && _pending == null) {
       await pending;
       if (!_sameSession(source, account, epoch)) return LoginAttempt.changed;
@@ -835,19 +838,25 @@ class JmNetwork {
     }
   }
 
-  Future<Res<bool>> login(String account, String pwd) async {
-    final source = ComicSource.find('jm') ?? jm;
-    final attempt = source.beginLogin();
-    final pending = _PendingLogin();
-    final result = runZoned(
-        () => _login(account, pwd, source, attempt, pending),
-        zoneValues: {_pendingLogin: pending});
-    _signingIn = result;
-    try {
-      return await result;
-    } finally {
-      if (identical(_signingIn, result)) _signingIn = null;
-    }
+  Future<Res<bool>> login(String account, String pwd) {
+    return SessionGate.run(
+      jm.name,
+      () async {
+        final source = ComicSource.find('jm') ?? jm;
+        final attempt = source.beginLogin();
+        final pending = _PendingLogin();
+        final result = runZoned(
+            () => _login(account, pwd, source, attempt, pending),
+            zoneValues: {_pendingLogin: pending});
+        _signingIn = result;
+        try {
+          return await result;
+        } finally {
+          if (identical(_signingIn, result)) _signingIn = null;
+        }
+      },
+      onRestoring: () => const Res.error(SessionGate.restoringMessage),
+    );
   }
 
   Future<Res<bool>> _login(String account, String pwd, ComicSource source,
