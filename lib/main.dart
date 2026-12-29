@@ -80,6 +80,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   bool forceRebuild = false;
 
   OverlayEntry? hideContentOverlay;
+  AppPageRoute<dynamic>? _initialLock;
 
   void hideContent() {
     if (hideContentOverlay != null) return;
@@ -132,6 +133,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void initState() {
+    if (notFirstUse && appdata.settings[13] == "1") {
+      _initialLock = AuthPage.prepareLock(atStartup: true);
+    }
     MyApp.updater = () => setState(() => forceRebuild = true);
     time = DateTime.now();
     TagsTranslation.readData();
@@ -205,12 +209,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             : appdata.appSettings.darkMode == 1
             ? ThemeMode.light
             : ThemeMode.system,
+        onGenerateInitialRoutes:
+            _initialLock == null ? null : (_) => [_initialLock!],
         onGenerateRoute: (settings) => AppPageRoute(
-          builder: (context) => notFirstUse
-              ? (appdata.settings[13] == "1"
-              ? const AuthPage()
-              : const MainPage())
-              : const WelcomePage(),
+          builder: (context) =>
+              notFirstUse ? const MainPage() : const WelcomePage(),
         ),
         localizationsDelegates: const [
           GlobalMaterialLocalizations.delegate,

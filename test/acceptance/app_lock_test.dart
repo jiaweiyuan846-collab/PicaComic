@@ -48,7 +48,8 @@ void main() {
         (call) => answer.future);
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey,
-        home: const OverlayWidget(Scaffold(body: Text('main')))));
+        builder: (_, child) => OverlayWidget(child!),
+        home: const Scaffold(body: Text('main'))));
     App.globalTo(() => const Scaffold(body: Text('settings')));
     await settle(tester);
   }
@@ -93,6 +94,49 @@ void main() {
     await unlock(tester, 'settings');
     expect(attempts, 2);
   });
+
+  for (final replace in [false, true]) {
+    testWidgets('the root lock covers late navigation (replace=$replace)',
+        (tester) async {
+      answer = Completer();
+      addTearDown(() {
+        AuthPage.initial = true;
+        AuthPage.lock = false;
+      });
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/local_auth'),
+          (call) => answer.future);
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (_, child) => OverlayWidget(child!),
+          home: const Scaffold(body: Text('main'))));
+      AuthPage.show();
+      if (replace) {
+        await settle(tester);
+        App.globalOff(() => const Scaffold(body: Text('late')));
+      } else {
+        App.globalTo(() => const Scaffold(body: Text('late')));
+      }
+      await settle(tester);
+      expect(AuthPage.lock, isTrue);
+      expect(find.text('late'), findsNothing);
+      showDialog<void>(
+          context: App.globalContext!,
+          builder: (_) => const AlertDialog(content: Text('private')));
+      showToast(message: 'notice');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('private'), findsNothing);
+      expect(find.text('notice'), findsNothing);
+      await unlock(tester, 'private');
+      App.globalBack();
+      await settle(tester);
+      expect(find.text('late'), findsOneWidget);
+      App.globalBack();
+      await settle(tester);
+      expect(find.text('main'), findsOneWidget);
+    });
+  }
 
   testWidgets('a sync that ends closes its form and not the lock',
       (tester) async {
