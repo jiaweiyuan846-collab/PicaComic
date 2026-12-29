@@ -120,7 +120,14 @@ class AccountsPage extends StatelessWidget {
             title: Text("重新登录".tl),
             subtitle: Text("如果登录失效点击此处".tl),
             onTap: () async {
-              if (element.data["account"] == null) {
+              final account = element.data["account"];
+              if (element.account!.login == null ||
+                  account is! List ||
+                  account.length != 2 ||
+                  account[0] is! String ||
+                  account[1] is! String ||
+                  (account[0] as String).isEmpty ||
+                  (account[1] as String).isEmpty) {
                 showToast(message: "无数据".tl);
                 return;
               }
@@ -129,8 +136,7 @@ class AccountsPage extends StatelessWidget {
               state._reLogin[element.key] = true;
               state.update();
               try {
-                final List account = element.data["account"];
-                final res = await element.account!.login!(account[0], account[1]);
+                final res = await _loginAndSave(element, account[0], account[1]);
                 if (!context.mounted) return;
                 showToast(message: res.error ? res.errorMessage! : "重新登录成功".tl);
               } catch (_) {

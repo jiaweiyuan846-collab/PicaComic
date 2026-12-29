@@ -106,6 +106,27 @@ void main() {
     expect(source.saves, 0);
   });
 
+  testWidgets('malformed stored account is not submitted', (tester) async {
+    source.data['account'] = ['a', 'b', 'extra'];
+    await open(tester);
+    await tester.tap(find.text('重新登录'));
+    await tester.pump();
+    expect(attempts, 0);
+    expect(find.text('无数据'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a negative re-login result is not success', (tester) async {
+    source.data['account'] = ['a', 'b'];
+    accepted = false;
+    await open(tester);
+    await tester.tap(find.text('重新登录'));
+    await tester.pump();
+    expect(find.text('重新登录成功'), findsNothing);
+    expect(find.text('登录失败'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('closing accounts during a sign-in ignores the late callback',
       (tester) async {
     final pending = Completer<void>();
