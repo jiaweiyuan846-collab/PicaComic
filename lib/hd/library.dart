@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../library/fingerprint.dart';
@@ -218,6 +219,13 @@ class HdLibrary {
       await temp.writeAsBytes(bytes, flush: true);
       if (await temp.length() != bytes.length) {
         throw const HdError('写入不完整，原图未改动');
+      }
+      cancel.check();
+      if (await FileSystemEntity.type(file.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await file.length() != original.length ||
+          !listEquals(await file.readAsBytes(), original)) {
+        throw const HdError('页面已更改，已停止替换');
       }
       cancel.check();
       // Marked first: a mark without a file is harmless, the reverse is not.

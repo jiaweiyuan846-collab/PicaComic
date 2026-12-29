@@ -175,6 +175,15 @@ void main() {
       expect(Directory('${dir.path}/.pica-hd-work').existsSync(), isFalse);
     });
 
+    test('a changed source page is not overwritten by a late result', () async {
+      await expectLater(replace((data, c) {
+        pages.first.writeAsBytesSync([42]);
+        return enhance(data, c);
+      }), throwsA(isA<HdError>()));
+      expect(contents(), [42, 1, 2, 3]);
+      expect((lib.marks as Marks).digests, isEmpty);
+    });
+
     test('keeps names, covers and page count, uses no second copy', () async {
       await replace(enhance);
       expect(contents(), [100, 101, 102, 3]);
