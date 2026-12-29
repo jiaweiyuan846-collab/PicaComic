@@ -196,12 +196,36 @@ Future<bool> canDecode(Uint8List data) async {
   }
 }
 
-/// Whether [data] can be saved as a page.
-Future<bool> isUsableImage(Uint8List data) async {
-  // A complete container can still have an empty or corrupt payload. Only
-  // offload the scan for large inputs, to avoid spawning an isolate per icon.
-  final whole = data.length < 128 * 1024
-      ? isWholeImage(data)
-      : await Isolate.run<bool?>(() => isWholeImage(data));
-  return whole != false && await canDecode(data);
+/// New downloads require a usable local decoder. A backup may have been
+/// created on a different platform with a different set of codecs.
+Future<bool> isUsableImage(Uint8List data) async =>
+    await _structure(data) != false && await canDecode(data);
+
+Future<bool?> _structure(Uint8List data) => data.length < 128 * 1024
+    ? Future.value(isWholeImage(data))
+    : Isolate.run<bool?>(() => isWholeImage(data));
+
+enum BackupImage { valid, damaged, unsupported }
+
+Future<BackupImage> inspectBackupImage(Uint8List data) async {
+  if (data.isEmpty || await _structure(data) == false) return BackupImage.damaged;
+  if (await canDecode(data)) return BackupImage.valid;
+
+  // These are the formats the reader can always decode. A valid container
+  // with a broken pixel stream must not pass as an unsupported codec.
+  bool starts(List<int> bytes, [int offset = 0]) {
+    if (offset + bytes.length > data.length) return false;
+    for (int i = 0; i < bytes.length; i++) {
+      if (data[offset + i] != bytes[i]) return false;
+    }
+    return true;
+  }
+  if (starts([0xff, 0xd8, 0xff]) ||
+      starts([0x89, 0x50, 0x4e, 0x47]) ||
+      starts('GIF8'.codeUnits) ||
+      starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8) ||
+      data.every((b) => b == 0)) {
+    return BackupImage.damaged;
+  }
+  return BackupImage.unsupported;
 }

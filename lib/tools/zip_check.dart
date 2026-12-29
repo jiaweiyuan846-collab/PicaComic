@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -192,29 +193,6 @@ void _checkContent(String path, String destination, List<_Entry> entries) {
         }
         continue;
       }
-      if (entry.offset < 0 || entry.packed < 0 || entry.size < 0) {
-        throw const FormatException('Damaged zip');
-      }
-      if (entry.method != 0 && entry.method != 8) {
-        throw const FormatException('Damaged zip');
-      }
-      file.setPositionSync(entry.offset);
-      final header = ByteData.sublistView(file.readSync(30));
-      if (header.lengthInBytes < 30 ||
-          header.getUint32(0, Endian.little) != 0x04034b50) {
-        throw const FormatException('Damaged zip');
-      }
-      final dataOffset = entry.offset +
-          30 +
-          header.getUint16(26, Endian.little) +
-          header.getUint16(28, Endian.little);
-      if (dataOffset < 0 ||
-          dataOffset > length ||
-          dataOffset + entry.packed > length) {
-        throw const FormatException('Incomplete zip');
-      }
-      file.setPositionSync(dataOffset);
-
       RandomAccessFile? out;
       File? outFile;
       if (writeError == null) {
@@ -232,21 +210,7 @@ void _checkContent(String path, String destination, List<_Entry> entries) {
       final content = _Content(out, (e) => writeError ??= e);
       var valid = false;
       try {
-        final Sink<List<int>> input = switch (entry.method) {
-          0 => content,
-          8 => ZLibDecoder(raw: true).startChunkedConversion(content),
-          _ => throw const FormatException('Damaged zip'),
-        };
-        for (int left = entry.packed; left > 0;) {
-          final data = file.readSync(min(left, 1 << 18));
-          if (data.isEmpty) throw const FormatException('Incomplete zip');
-          left -= data.length;
-          input.add(data);
-        }
-        input.close();
-        if (content.size != entry.size || content.crc != entry.crc) {
-          throw const FormatException('Damaged zip');
-        }
+        _readEntry(file, length, entry, content);
         valid = true;
       } finally {
         content.close(ignoreError: !valid);
@@ -263,8 +227,47 @@ void _checkContent(String path, String destination, List<_Entry> entries) {
   if (writeError case final error?) throw error;
 }
 
+void _readEntry(RandomAccessFile file, int length, _Entry entry, _Content content) {
+  if (entry.offset < 0 || entry.packed < 0 || entry.size < 0) {
+    throw const FormatException('Damaged zip');
+  }
+  file.setPositionSync(entry.offset);
+  final header = ByteData.sublistView(file.readSync(30));
+  if (header.lengthInBytes < 30 ||
+      header.getUint32(0, Endian.little) != 0x04034b50) {
+    throw const FormatException('Damaged zip');
+  }
+  final dataOffset = entry.offset +
+      30 +
+      header.getUint16(26, Endian.little) +
+      header.getUint16(28, Endian.little);
+  if (dataOffset < 0 ||
+      dataOffset > length ||
+      dataOffset + entry.packed > length) {
+    throw const FormatException('Incomplete zip');
+  }
+  file.setPositionSync(dataOffset);
+  final Sink<List<int>> input = switch (entry.method) {
+    0 => content,
+    8 => ZLibDecoder(raw: true).startChunkedConversion(content),
+    _ => throw const FormatException('Damaged zip'),
+  };
+  for (int left = entry.packed; left > 0;) {
+    final data = file.readSync(min(left, 1 << 18));
+    if (data.isEmpty) throw const FormatException('Incomplete zip');
+    left -= data.length;
+    input.add(data);
+  }
+  input.close();
+  if (content.size != entry.size || content.crc != entry.crc) {
+    throw const FormatException('Damaged zip');
+  }
+}
+
 class _Content implements Sink<List<int>> {
-  _Content(this._output, this._onWriteError);
+  _Content(this._output, this._onWriteError, [this.bytes]);
+
+  final BytesBuilder? bytes;
 
   RandomAccessFile? _output;
   final void Function(FileSystemException) _onWriteError;
@@ -276,6 +279,7 @@ class _Content implements Sink<List<int>> {
   @override
   void add(List<int> data) {
     size += data.length;
+    bytes?.add(data);
     _crc = _updateCrc(_crc, data, data.length);
     final out = _output;
     if (out != null && data.isNotEmpty) {
@@ -301,6 +305,58 @@ class _Content implements Sink<List<int>> {
       } on FileSystemException catch (e) {
         if (!ignoreError) _onWriteError(e);
       }
+    }
+  }
+}
+
+/// Verifies an export without duplicating the library on disk. Only the
+/// database and queue are extracted. Each page is read and CRC-checked once,
+/// and all remaining entries (attachments, pending downloads) are streamed
+/// through the same verifier with no output file.
+class LibraryZip {
+  LibraryZip._(this._path, this._remaining);
+
+  final String _path;
+  final Map<String, _Entry> _remaining;
+
+  static LibraryZip open(String path, String destination) {
+    final entries = _readDirectory(path);
+    _checkNames(entries);
+    final files = {
+      for (final entry in entries)
+        if (!_isFolder(entry)) entry.name: entry
+    };
+    _checkContent(path, destination, [
+      for (final name in ['download/download.db', 'download/newDownload.json'])
+        if (files.remove(name) case final entry?) entry,
+    ]);
+    return LibraryZip._(path, files);
+  }
+
+  Iterable<(String, int)> get files => _remaining.values.map((e) => (e.name, e.size));
+
+  Future<Uint8List> read(String name) {
+    final path = _path;
+    final entry = _remaining.remove(name);
+    if (entry == null) throw const FormatException('Missing ZIP entry');
+    return Isolate.run(() {
+      final bytes = BytesBuilder(copy: false);
+      _verify(path, [entry], bytes);
+      return bytes.takeBytes();
+    });
+  }
+
+  void verifyRemaining() => _verify(_path, _remaining.values, null);
+
+  static void _verify(String path, Iterable<_Entry> entries, BytesBuilder? bytes) {
+    final file = File(path).openSync();
+    try {
+      final length = file.lengthSync();
+      for (final entry in entries) {
+        _readEntry(file, length, entry, _Content(null, (e) => throw e, bytes));
+      }
+    } finally {
+      file.closeSync();
     }
   }
 }

@@ -512,8 +512,8 @@ void main() {
       insert('src-book', 'book', custom('src-book', [1, 2]));
       write('book/1/0.png');
       write('book/2/0.png');
-      await exportDataToFile(true, out.path);
-      before = out.readAsBytesSync();
+      final initial = await exportDataToFile(true, out.path);
+      before = File(initial).readAsBytesSync();
       // Packed first, so that the chapter is deleted before the pages are.
       final source = File('${root.path}/comic_source/large.data')
         ..writeAsBytesSync([
@@ -521,8 +521,10 @@ void main() {
         ]);
       addTearDown(source.deleteSync);
       var failed = false;
-      final export = exportDataToFile(true, out.path).then<void>((_) {},
-          onError: (_) {
+      String? saved;
+      final export = exportDataToFile(true, initial).then<void>((path) {
+        saved = path;
+      }, onError: (_) {
         failed = true;
       });
       expect(
@@ -530,21 +532,22 @@ void main() {
               (await manager.getComicOrNull('src-book'))!, 1),
           isNull);
       await export;
-      if (failed) {
-        expect(out.readAsBytesSync(), before);
-      } else {
+      expect(File(initial).readAsBytesSync(), before);
+      if (!failed) {
+        expect(saved, isNot(initial));
         // The disk was slow, the pages were packed before they were deleted.
         final folder = root.createTempSync('unpacked-');
         addTearDown(() => folder.deleteSync(recursive: true));
-        await unpackZip(out.path, folder.path);
+        await unpackZip(saved!, folder.path);
         for (final ep in [1, 2]) {
           expect(File('${folder.path}/download/book/$ep/0.png').existsSync(),
               isTrue);
         }
       }
       // It works again, without what is gone.
-      await exportDataToFile(true, out.path);
-      expect(out.readAsBytesSync(), isNot(before));
+      final after = await exportDataToFile(true, initial);
+      expect(File(initial).readAsBytesSync(), before);
+      expect(File(after).readAsBytesSync(), isNot(before));
     });
 
     test('nothing is left of a new file when the disk is full', () async {

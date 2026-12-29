@@ -263,8 +263,10 @@ void main() {
       // The previous backup is only replaced by a complete one.
       expect(File(out).readAsStringSync(), 'the previous backup');
       expect(File('$out.part').existsSync(), isFalse);
-      expect(await exportDataToFile(true, out), out);
-      expect((await unpack(out)).$1, contains('download/book/0.png'));
+      final saved = await exportDataToFile(true, out);
+      expect(saved, isNot(out));
+      expect(File(out).readAsStringSync(), 'the previous backup');
+      expect((await unpack(saved)).$1, contains('download/book/0.png'));
     }, skip: !Platform.isWindows);
 
     test('nothing stays behind after an export', () async {

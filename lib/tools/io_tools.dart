@@ -10,6 +10,7 @@ import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -22,6 +23,7 @@ import 'package:pica_comic/pages/comic_page.dart' show ComicPageLogic;
 import 'package:pica_comic/pages/reader/comic_reading_page.dart'
     show ComicReadingPageLogic;
 import 'package:pica_comic/tools/device_error.dart';
+import 'package:pica_comic/tools/export_space.dart';
 import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/tools/zip_check.dart';
@@ -871,9 +873,60 @@ class _OldBackupMoved implements Exception {
   String toString() => "${"原来的备份已保存到".tl}: $path";
 }
 
+class _ExportSpace implements Exception {
+  final int required, available;
+  const _ExportSpace(this.required, this.available);
+
+  @override
+  String toString() =>
+      '导出预计需要 ${(required / 1048576).ceil()} MB，当前仅剩 ${available ~/ 1048576} MB';
+}
+
+int _exportBytes(String staging, String library, List<String> own) {
+  var bytes = 0;
+  void visit(Directory dir, {bool root = false}) {
+    for (final entry in dir.listSync(followLinks: false)) {
+      if (isUnfinishedDownload(entry) ||
+          root && (entry.name.toLowerCase().startsWith('download.db') ||
+              entry.name.toLowerCase() == 'newdownload.json')) continue;
+      if (entry is Directory) {
+        visit(entry);
+      } else if (entry is File && !own.contains(entry.absolute.uri.toString())) {
+        final stat = entry.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        bytes += stat.size + 128 + 2 * utf8.encode(entry.name).length;
+      }
+    }
+  }
+  visit(Directory(staging));
+  visit(Directory(library), root: true);
+  return bytes + (bytes ~/ 100) + (1 << 20);
+}
+
+/// Reserve a different name exclusively. Even two simultaneous exports must
+/// not replace an earlier file when the last page cannot be inferred.
+File _reserveBackup(String path) {
+  const extension = '.picadata';
+  final dot = path.toLowerCase().endsWith(extension)
+      ? path.length - extension.length : path.length;
+  for (int n = 0; ; n++) {
+    final candidate = File(n == 0 ? path :
+        '${path.substring(0, dot)} ($n)${path.substring(dot)}');
+    try {
+      return candidate..createSync(exclusive: true);
+    } on PathExistsException {
+      continue;
+    }
+  }
+}
+
 /// A file that already exists is only replaced by a complete one.
 Future<String> exportDataToFile(bool includeDownload, String outPath,
-    {int? version, Map<String, String>? merged}) async {
+    {int? version, Map<String, String>? merged,
+    Future<int?> Function(String) available = availableExportBytes}) async {
+  if (includeDownload) exportMessage = null;
+  final notices = <String>[];
+  File? reserved;
   final parent = Directory('${App.cachePath}/export_staging');
   if (_runningExports++ == 0 && parent.existsSync()) {
     try {
@@ -916,6 +969,14 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
     final from = data.path;
     final to = inPlace ? '${staging.path}/complete' : part.path;
     final own = [part.path, outPath];
+    if (library != null) {
+      final free = await available(File(to).parent.path);
+      if (free != null) {
+        final excluded = own.map((p) => File(p).absolute.uri.toString()).toList();
+        final need = await Isolate.run(() => _exportBytes(from, library, excluded));
+        if (free < need) throw _ExportSpace(need, free);
+      }
+    }
     final error = await Isolate.run(() {
       final zip = _CheckedZip(to);
       final error = _exportData(from, library, finished, zip, own);
@@ -930,15 +991,29 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
       // A ZIP with the right entry sizes can still lack pages. Validate the
       // actual snapshot, including its queue, before replacing the old file.
       final verify = '${staging.path}/verify';
-      await Isolate.run(() => extractZip(to, verify));
-      await DownloadManager.inspectLibrary(Directory('$verify/download'));
+      final archive = await Isolate.run(() => LibraryZip.open(to, verify));
+      var unknownLength = false;
+      await DownloadManager.inspectLibrary(Directory('$verify/download'),
+          archive: archive, onUnknownLength: () => unknownLength = true,
+          onNotice: notices.add);
+      await Isolate.run(archive.verifyRemaining);
+      if (unknownLength) {
+        reserved = _reserveBackup(outPath);
+        if (reserved.path != outPath) {
+          outPath = reserved.path;
+          notices.add('部分漫画无法核实末页，已保留旧备份，新包另存为 ${reserved.name}');
+        }
+      }
     }
     if (inPlace) {
       await _writeInPlace(to, File(outPath), '${staging.path}/old');
     } else {
       await part.rename(outPath);
     }
+    if (notices.isNotEmpty) exportMessage = notices.join('\n');
   } catch (e, s) {
+    if (e is _ExportSpace) exportMessage = '$e';
+    await reserved?.deleteIgnoreError();
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
     if (!inPlace) await part.deleteIgnoreError();
     // Nothing else is left of the previous backup.
@@ -951,7 +1026,7 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
   return outPath;
 }
 
-/// What the user should know about the last failed [runExportData].
+/// Warnings or failure details from the last manual export.
 String? exportMessage;
 
 /// Whether it was saved, or null if the user canceled that.
@@ -965,7 +1040,7 @@ Future<bool?> runExportData(bool includeDownload) async {
       if (result == null) return null;
       outPath = result.path;
     }
-    await exportDataToFile(includeDownload, outPath);
+    outPath = await exportDataToFile(includeDownload, outPath);
 
     if (App.isMobile) {
       try {
@@ -976,6 +1051,9 @@ Future<bool?> runExportData(bool includeDownload) async {
       } finally {
         await File(outPath).deleteIgnoreError();
       }
+    }
+    if (exportMessage case final message?) {
+      showToast(message: message, duration: const Duration(seconds: 6));
     }
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
@@ -1251,7 +1329,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     var skipped = const <String>[];
     if (manual && library.existsSync()) {
       try {
-        contents = await DownloadManager.inspectLibrary(library);
+        contents = await DownloadManager.inspectLibrary(library, onNotice: onNotice);
         if (contents == LibraryContents.empty) {
           onNotice?.call("备份中没有已下载的漫画, 已保留当前的下载内容".tl);
         }
@@ -1261,7 +1339,7 @@ Future<Map<String, dynamic>> importBackup(String file,
         skipped = e.comics.keys.toList();
         // Nothing to replace the downloads with if there is no other comic.
         DownloadManager.removeFromBackup(library, skipped);
-        contents = await DownloadManager.inspectLibrary(library);
+        contents = await DownloadManager.inspectLibrary(library, onNotice: onNotice);
         onNotice?.call(
             "已跳过 @n 本不完整的漫画".tlParams({"n": "${skipped.length}"}));
       }

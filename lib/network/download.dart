@@ -38,6 +38,7 @@ import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/tools/page_files.dart';
 import 'package:pica_comic/tools/translations.dart';
+import 'package:pica_comic/tools/zip_check.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'nhentai_network/models.dart';
@@ -396,7 +397,10 @@ class DownloadManager with _DownloadDb implements Listenable {
   static Future<bool> checkLibrary(Directory staged) async =>
       await inspectLibrary(staged) != LibraryContents.empty;
 
-  static Future<LibraryContents> inspectLibrary(Directory staged) async {
+  static Future<LibraryContents> inspectLibrary(Directory staged,
+      {LibraryZip? archive,
+      void Function()? onUnknownLength,
+      void Function(String)? onNotice}) async {
     for (final name in ['download.db', 'newDownload.json']) {
       final matches = staged.listSync(followLinks: false).where(
           (entry) => entry.name.toLowerCase() == name.toLowerCase()).toList();
@@ -486,21 +490,32 @@ class DownloadManager with _DownloadDb implements Listenable {
             List<int>.from(comic.downloadedEps),
           _ => null,
         };
+        if (chapters != null || (comic.pageCount ?? 0) <= 0) {
+          onUnknownLength?.call();
+        }
         specs.add((
           comic.name,
-          "${staged.path}/$folder",
+          archive == null ? "${staged.path}/$folder" : "download/$folder",
           chapters,
           _rawEpCount(comic),
           chapters == null ? comic.pageCount : null,
         ));
       }
+      final files = archive?.files.toList();
       final (missing, images) =
-          await Isolate.run(() => _findMissingInLibrary(specs));
+          await Isolate.run(() => _findMissingInLibrary(specs, files));
+      var unsupported = 0;
       final watch = Stopwatch()..start();
       for (final (comic, label, filePath) in images) {
         if (missing.containsKey(comic)) continue;
-        if (!await isUsableImage(await File(filePath).readAsBytes())) {
-          missing[comic] = label;
+        final data = await (archive?.read(filePath) ?? File(filePath).readAsBytes());
+        switch (await inspectBackupImage(data)) {
+          case BackupImage.valid:
+            break;
+          case BackupImage.unsupported:
+            unsupported++;
+          case BackupImage.damaged:
+            missing[comic] = label;
         }
         if (watch.elapsedMilliseconds > 6) {
           await Future.delayed(Duration.zero);
@@ -515,6 +530,9 @@ class DownloadManager with _DownloadDb implements Listenable {
             ], ", ")}",
             {for (final i in comics) rows[i]["id"]: specs[i].$1});
       }
+      if (unsupported > 0) {
+        onNotice?.call('$unsupported 张图片无法在本机解码，已按原样保留');
+      }
       if (rows.isNotEmpty) return LibraryContents.books;
       return queued ? LibraryContents.queue : LibraryContents.empty;
     } finally {
@@ -525,29 +543,48 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// List the files in an isolate, then read and decode one page at a time.
   static (Map<int, String>, List<(int, String, String)>)
       _findMissingInLibrary(
-          List<(String, String, List<int>?, int, int?)> specs) {
+          List<(String, String, List<int>?, int, int?)> specs,
+          List<(String, int)>? files) {
+    final archived = <String, Map<int, String>>{};
+    if (files != null) {
+      for (final (path, size) in files) {
+        if (!path.startsWith('download/')) continue;
+        final slash = path.lastIndexOf('/');
+        final dir = path.substring(0, slash);
+        final pages = archived.putIfAbsent(dir, () => {});
+        final page = pageNumber(path.substring(slash + 1));
+        if (page != null && (size > 0 || !pages.containsKey(page))) {
+          pages[page] = path;
+        }
+      }
+    }
     final missing = <int, String>{};
     final images = <(int, String, String)>[];
     String? check(int comic) {
       final (_, comicPath, chapters, epCount, pageCount) = specs[comic];
-      if (!Directory(comicPath).existsSync()) return comicPath.split("/").last;
+      if (files == null && !Directory(comicPath).existsSync()) {
+        return comicPath.split("/").last;
+      }
       var checked = 0;
       for (final chapter in chapters ?? const [-1]) {
         final name = chapters == null ? "" : "${chapter + 1}/";
-        final directory = Directory("$comicPath/$name");
-        if (!directory.existsSync()) {
+        final path = chapters == null ? comicPath : '$comicPath/${chapter + 1}';
+        final directory = Directory(path);
+        if (files == null ? !directory.existsSync() : !archived.containsKey(path)) {
           // Old records can contain chapter indices outside the raw chapter list.
           if (chapter < 0 || chapter >= epCount) continue;
           return name;
         }
         // Numbered without gaps, starting with 0. That the last ones are
         // missing can only be seen when their number is known.
-        final pages = pageFiles(directory);
+        final pages = files == null
+            ? pageFiles(directory).map((i, file) => MapEntry(i, file.path))
+            : archived[path]!;
         final count = max(pages.length, pageCount ?? 1);
         for (int i = 0; i == 0 || i < count; i++) {
           final file = pages[i];
-          if (file == null || file.lengthSync() == 0) return "$name${i + 1}";
-          images.add((comic, "$name${i + 1}", file.path));
+          if (file == null) return "$name${i + 1}";
+          images.add((comic, "$name${i + 1}", file));
         }
         checked++;
       }
