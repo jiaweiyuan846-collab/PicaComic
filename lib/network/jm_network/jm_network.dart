@@ -79,7 +79,10 @@ class JmNetwork {
   static const baseData = "";
 
   // 禁漫的cookie无需持久化储存, 因为有效期非常短
-  final cookieJar = CookieJar(ignoreExpires: true);
+  CookieJar _active = CookieJar(ignoreExpires: true);
+  final _pendingLogin = Object();
+
+  CookieJar get cookieJar => Zone.current[_pendingLogin] as CookieJar? ?? _active;
 
   var hotTags = <String>[];
 
@@ -731,7 +734,16 @@ class JmNetwork {
   }
 
   Future<Res<bool>> login(String account, String pwd) async {
+    // A rejected login can also set cookies. Keep the login and its settings
+    // request in a separate session until both files have been written.
+    final pending = CookieJar(ignoreExpires: true);
+    final result = await runZoned(() => _login(account, pwd),
+        zoneValues: {_pendingLogin: pending});
+    if (result.success && result.dataOrNull == true) _active = pending;
+    return result;
+  }
 
+  Future<Res<bool>> _login(String account, String pwd) async {
     final source = ComicSource.find('jm') ?? jm;
     final previous = appdata.settings[17];
     if (appdata.settings[15] == "1") {

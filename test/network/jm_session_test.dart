@@ -57,4 +57,20 @@ void main() {
       expect(result.errorMessage!.contains(marker), isFalse);
     });
   }
+
+  test('JM rejection cannot replace the active in-memory session', () async {
+    final origin = Uri.parse(client.baseUrl);
+    await client.cookieJar.saveFromResponse(origin, [Cookie('test', 'old')]);
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response
+        ..statusCode = 401
+        ..cookies.add(Cookie('test', 'other'))
+        ..write('{"errorMsg":"denied"}');
+      await request.response.close();
+    });
+    expect((await client.login('sample', 'input')).error, isTrue);
+    final retained = await client.cookieJar.loadForRequest(origin);
+    expect(retained.length == 1 && retained.single.value == 'old', isTrue);
+  });
 }
