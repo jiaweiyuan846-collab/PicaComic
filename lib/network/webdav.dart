@@ -240,7 +240,7 @@ class WebdavBackups {
     // Other devices can replace every known backup while this one is offline.
     final firstSync =
         state.seen.isEmpty && state.own.isEmpty && state.deferred.isEmpty;
-    var damaged = false, failed = false;
+    var damaged = false;
     dav.File? newest;
     final covered = <String, String>{};
     for (final file in backups) {
@@ -290,10 +290,10 @@ class WebdavBackups {
           _damaged.add(_key(file));
         } catch (e) {
           Log.error('Sync', 'Could not merge a backup (${e.runtimeType})');
-          failed = true;
-          if (restore) break;
-          if (newest == null) usedOlder = true;
-          continue;
+          // A local failure does not make this backup invalid. Applying an
+          // older one could overwrite settings before the next retry.
+          state.save();
+          return PullResult.failed;
         }
       }
       // It does not matter when there is a newer one.
@@ -302,7 +302,6 @@ class WebdavBackups {
     state.seen.removeWhere((name, _) => !names.contains(name));
     state.deferred.removeWhere((name, _) => !names.contains(name));
     state.save();
-    if (failed) return PullResult.failed;
     return damaged && newest == null ? PullResult.damaged : PullResult.ok;
   }
 

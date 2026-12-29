@@ -193,6 +193,22 @@ void main() {
   });
 
   group('download', () {
+    test('automatic merge stops at a local failure and retries newest first',
+        () async {
+      server.files[next] = zip;
+      final attempts = <String>[];
+      final outcome = await backups.pull((path) async {
+        attempts.add(server.requests.last);
+        if (attempts.length == 1) throw StateError('storage busy');
+        return {};
+      }, local: '${root.path}/download');
+      expect(outcome, PullResult.failed);
+      expect(attempts, ['GET $next']);
+      expect(state.seen, isEmpty);
+      expect(await download(), ['GET $next', 'GET $old']);
+      expect(result, PullResult.ok);
+    });
+
     test('a damaged backup is skipped for the previous complete one', () async {
       server.files[next] = zip.sublist(0, zip.length - 1);
       server.files['/1700000002.picadata'] = [];
