@@ -102,4 +102,13 @@ void main() {
       }
     });
   }
+
+  test('NH does not restore a blank session as a signed-in account', () async {
+    final uri = Uri.parse(client.baseUrl);
+    client.cookieJar!.saveFromResponse(uri, [Cookie('sessionid', '')]);
+    client.dio.close(force: true);
+    await client.init();
+    expect(client.logged, isFalse);
+    client.logout();
+  });
 }

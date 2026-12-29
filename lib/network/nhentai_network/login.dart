@@ -22,7 +22,7 @@ void nhLogin(void Function() onFinished) async {
   final login = "${home}login/?next=/";
 
   bool saveSession(Map<String, String> fields, String? userAgent) {
-    if (finished || fields['sessionid']?.isNotEmpty != true) return false;
+    if (finished || fields['sessionid']?.trim().isNotEmpty != true) return false;
     client.cookieJar!.saveFromResponse(origin, [
       for (final entry in fields.entries)
         if (entry.key != 'cf_clearance')

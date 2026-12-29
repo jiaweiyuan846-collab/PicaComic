@@ -36,7 +36,7 @@ class NhentaiNetwork {
   Future<void> init() async {
     cookieJar = SingleInstanceCookieJar.instance;
     logged = cookieJar!.loadForRequest(Uri.parse(baseUrl))
-        .any((cookie) => cookie.name == 'sessionid');
+        .any((cookie) => cookie.name == 'sessionid' && cookie.value.trim().isNotEmpty);
     dio = logDio(BaseOptions(
       headers: {
         "Accept":
