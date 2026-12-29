@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -19,7 +18,7 @@ typedef GetFavoriteFunc<T extends Object> = Future<Res<List<T>>> Function(
 
 typedef ComicToLocalFavoriteFunc<T extends Object> = FavoriteItem Function(T);
 
-Future<List<T>> getFavorites<T extends Object>(BuildContext context,
+Future<List<T>?> getFavorites<T extends Object>(BuildContext context,
     GetFavoriteFunc<T> getFavoriteFunc, Duration? interval, int? total) async {
   var comics = <T>[];
 
@@ -50,7 +49,9 @@ Future<List<T>> getFavorites<T extends Object>(BuildContext context,
     }
   }
 
-  await showDialog(
+  final pages = load();
+  bool closing = false;
+  final completed = await showDialog<bool>(
       barrierDismissible: false,
       context: context,
       builder: (context) => SimpleDialog(
@@ -63,24 +64,24 @@ Future<List<T>> getFavorites<T extends Object>(BuildContext context,
                 child: CircularProgressIndicator(),
               ),
               StreamBuilder<(int, int?)>(
-                  stream: load(),
+                  stream: pages,
                   builder: (context, snapshot) {
-                    if (snapshot.hasError) {
-                      Future.microtask(() {
-                        context.pop();
-                        if (kDebugMode) {
-                          print(snapshot.error);
-                          print(snapshot.stackTrace);
+                    if (!closing && snapshot.connectionState == ConnectionState.done) {
+                      closing = true;
+                      final navigator = Navigator.of(context);
+                      final route = ModalRoute.of<bool>(context)!;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!route.isActive) return;
+                        if (route.isCurrent) {
+                          navigator.pop(!snapshot.hasError);
+                        } else {
+                          // An app lock or another route may now be above us.
+                          navigator.removeRoute(route, !snapshot.hasError);
                         }
-                        showToast(message: snapshot.error.toString());
+                        if (snapshot.hasError) {
+                          showToast(message: snapshot.error.toString());
+                        }
                       });
-                    }
-                    if (snapshot.hasData &&
-                        snapshot.data?.$1 == snapshot.data?.$2) {
-                      Future.delayed(
-                        const Duration(milliseconds: 200),
-                        context.pop,
-                      );
                     }
                     return Center(
                       child: Text(
@@ -97,7 +98,7 @@ Future<List<T>> getFavorites<T extends Object>(BuildContext context,
               )
             ],
           ));
-  return comics;
+  return completed == true ? comics : null;
 }
 
 void startConvert<T extends Object>(
@@ -109,7 +110,8 @@ void startConvert<T extends Object>(
     String key,
     bool agreeSync,
     Object syncData) async {
-  List<T> comics = await getFavorites(context, getFavoriteFunc, interval, null);
+  final comics = await getFavorites(context, getFavoriteFunc, interval, null);
+  if (comics == null) return;
   try {
     LocalFavoritesManager().createFolderWith(
         folderName, comics.map(toLocalFavoriteFunc).toList(),
@@ -133,11 +135,12 @@ void startFolderSync<T extends Object>(
   final loadComicObj = LoadComicClass();
   final fData = getFavoriteData(key);
   final total = int.parse(appdata.settings[71]);
-  List<BaseComic> comics = await getFavorites(
+  final comics = await getFavorites<BaseComic>(
       context,
       (page) => loadComicObj.loadComic(fData, page, syncDataObj["folderId"]),
       null,
       total);
+  if (comics == null) return;
   final range = comics.length;
   String direction =
       '1'; // 顺序是放到最前还是最后, 为了保证顺序和网络收藏一致, 默认最前从新到旧, 不过有些网络收藏(绅士漫画)是从旧到新
