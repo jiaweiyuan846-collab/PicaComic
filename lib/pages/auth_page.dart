@@ -8,7 +8,9 @@ import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class AuthPage extends StatefulWidget {
-  const AuthPage({super.key, this.lockRoute});
+  const AuthPage({super.key, this.lockRoute, this.previousFocus});
+
+  final FocusNode? previousFocus;
 
   final AppPageRoute<dynamic>? lockRoute;
 
@@ -34,7 +36,11 @@ class AuthPage extends StatefulWidget {
       pinned: true,
       enableIOSGesture: false,
     );
-    OverlayWidget.lockScreen.value = AuthPage(key: UniqueKey(), lockRoute: route);
+    OverlayWidget.lockScreen.value = AuthPage(
+      key: UniqueKey(),
+      lockRoute: route,
+      previousFocus: atStartup ? null : FocusManager.instance.primaryFocus,
+    );
     return route;
   }
 
@@ -143,6 +149,18 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
       } else if (widget.lockRoute != null) {
         final route = widget.lockRoute!;
         if (route.isActive) route.navigator!.removeRoute(route);
+        // ExcludeFocus releases the reader's keyboard listener while locked.
+        // Wait for it to rebuild, and never focus a page opened underneath.
+        final focus = widget.previousFocus;
+        if (focus != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final owner = focus.context;
+            if (!AuthPage.lock && owner != null && owner.mounted &&
+                focus.canRequestFocus && ModalRoute.isCurrentOf(owner) == true) {
+              focus.requestFocus();
+            }
+          });
+        }
       } else if (_route!.isCurrent) {
         App.globalBack();
       } else {

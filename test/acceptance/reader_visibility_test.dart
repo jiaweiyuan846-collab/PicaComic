@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/pages/auth_page.dart';
 
 import 'reader_test_harness.dart';
 
@@ -31,6 +36,48 @@ void main() {
       await harness.close(tester);
       expect(behind.readEpisode, isEmpty);
       expect(harness.readDb(book.id)!.readEpisode, {1});
+    });
+  }
+
+  for (final method in ['1', '5']) {
+    testWidgets('unlock restores keyboard turning (mode $method)', (tester) async {
+      final answer = Completer<bool>();
+      const channel = MethodChannel('plugins.flutter.io/local_auth');
+      final binding = tester.binding;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel, (_) => answer.future);
+      addTearDown(() {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        OverlayWidget.lockScreen.value = null;
+        AuthPage.initial = true;
+        AuthPage.lock = false;
+      });
+      appdata.settings[9] = method;
+      await harness.open(tester, harness.createComic([10]));
+      final reader = harness.logic();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await harness.settle(tester);
+      final beforeLock = reader.index;
+      expect(beforeLock, greaterThan(1));
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      AuthPage.show();
+      await harness.settle(tester);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await harness.settle(tester);
+      expect(AuthPage.lock, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await harness.settle(tester);
+      expect(reader.index, beforeLock);
+      answer.complete(true);
+      await harness.settle(tester);
+      expect(AuthPage.lock, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await harness.settle(tester);
+      final afterUnlock = reader.index;
+      await harness.close(tester);
+      expect(afterUnlock, greaterThan(beforeLock));
     });
   }
 
