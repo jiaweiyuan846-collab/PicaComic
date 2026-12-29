@@ -624,6 +624,20 @@ void main() {
       expect(result.errorMessage, isNotEmpty);
     });
 
+    test('R12 tag edits and additions affect only the selected source', () {
+      final fav = LocalFavoritesManager();
+      final folder = fav.createFolderWith('Tag isolation', [
+        makeFavorite('same'),
+        makeFavorite('same', type: 2),
+      ]);
+      expect(() => fav.editTags('same', folder, ['all']), throwsStateError);
+      expect(() => fav.addTagTo(folder, 'same', 'all'), throwsStateError);
+      fav.editTags('same', folder, ['mine'], type: FavoriteType.picacg);
+      fav.addTagTo(folder, 'same', 'added', type: FavoriteType.picacg);
+      expect(fav.getComic(folder, 'same', FavoriteType.picacg).tags, ['added', 'mine']);
+      expect(fav.getComic(folder, 'same', FavoriteType.jm).tags, ['tag']);
+    });
+
     test('reading a favorite changes only that source with the same id', () {
       final fav = LocalFavoritesManager();
       final folder = fav.createFolderWith('Read order', [

@@ -889,12 +889,22 @@ class LocalFavoritesManager {
     return rows.map((element) => FavoriteItem.fromRow(element)).toList();
   }
 
-  void addTagTo(String folder, String target, String tag) {
+  // Legacy callers have no source. A target alone is safe only when unique.
+  int? _tagType(String folder, String target, FavoriteType? type) {
+    if (type != null) return type.key;
+    final rows = _db.select(
+        'SELECT type FROM "${folder.replaceAll('"', '""')}" WHERE target = ? LIMIT 2',
+        [target]);
+    if (rows.length > 1) throw StateError('Ambiguous favorite target');
+    return rows.firstOrNull?['type'];
+  }
+
+  void addTagTo(String folder, String target, String tag, {FavoriteType? type}) {
     _db.execute("""
       update "${folder.replaceAll('"', '""')}"
       set tags = ? || tags
-      where target = ?
-    """, ['$tag,', target]);
+      where target = ? and type = ?
+    """, ['$tag,', target, _tagType(folder, target, type)]);
     saveData();
   }
 
@@ -1416,12 +1426,14 @@ class LocalFavoritesManager {
     return comics;
   }
 
-  void editTags(String target, String folder, List<String> tags) {
+  void editTags(String target, String folder, List<String> tags,
+      {FavoriteType? type}) {
     _db.execute("""
         update "${folder.replaceAll('"', '""')}"
         set tags = ?
-        where target = ?;
-      """, [tags.join(","), target]);
+        where target = ? and type = ?;
+      """, [tags.join(","), target, _tagType(folder, target, type)]);
+    saveData();
   }
 
   final _cachedFavoritedTargets = <String, bool>{};
@@ -1450,7 +1462,7 @@ class LocalFavoritesManager {
 
   void updateInfo(String folder, FavoriteItem comic) {
     _db.execute("""
-      update "$folder"
+      update "${folder.replaceAll('"', '""')}"
       set name = ?, author = ?, cover_path = ?, tags = ?
       where target == ? and type == ?;
     """, [comic.name, comic.author, comic.coverPath, comic.tags.join(","), comic.target, comic.type.key]);
