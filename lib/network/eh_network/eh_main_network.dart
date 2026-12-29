@@ -300,14 +300,7 @@ class EhNetwork {
 
   ///解析星星的html元素的位置属性, 返回评分
   double getStarsFromPosition(String position) {
-    int i = 0;
-    while (position[i] != ";") {
-      i++;
-      if (i == position.length) {
-        break;
-      }
-    }
-    switch (position.substring(0, i)) {
+    switch (position.split(';').first) {
       case "background-position:0px -1px":
         return 5;
       case "background-position:0px -21px":

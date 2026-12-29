@@ -300,13 +300,12 @@ class _EhGalleryTile extends ComicTile {
   @override
   String? get badge => () {
         String? lang;
-        if (gallery.tags.isNotEmpty &&
-            gallery.tags[0].substring(0, 4) == "lang") {
-          lang = gallery.tags[0].substring(9);
-        } else if (gallery.tags.length > 1 &&
-            gallery.tags.isNotEmpty &&
-            gallery.tags[1].substring(0, 4) == "lang") {
-          lang = gallery.tags[1].substring(9);
+        const prefix = 'language:';
+        for (final tag in gallery.tags.take(2)) {
+          if (tag.startsWith(prefix) && tag.length > prefix.length) {
+            lang = tag.substring(prefix.length);
+            break;
+          }
         }
         if (lang != null) {
           if (App.locale.languageCode == "zh") {

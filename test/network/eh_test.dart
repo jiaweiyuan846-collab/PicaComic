@@ -1,4 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/comic_source/built_in/ehentai.dart';
+import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
@@ -73,5 +76,19 @@ void main() {
     expect(restored.pageSize, 40);
     expect(restored.ext, 'webp');
     expect(restored.width, 200);
+  });
+
+  testWidgets('gallery cards tolerate missing ratings and short tags', (tester) async {
+    source.pages['list'] = const Res(
+        '<div class="gl1t"><a href="/g/1/">Title</a></div>');
+    final result = await source.getGalleries('list');
+    expect(result.data.galleries, hasLength(1));
+    final comic = result.data.galleries.single;
+    comic.tags.addAll(['x', 'language:']);
+    final key = GlobalKey();
+    await tester.pumpWidget(MaterialApp(home: SizedBox(key: key)));
+    final tile = ehentai.comicTileBuilderOverride!(
+        key.currentContext!, comic, null) as ComicTile;
+    expect(tile.badge, isNull);
   });
 }
