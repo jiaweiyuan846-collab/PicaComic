@@ -25,12 +25,15 @@ import flutter_local_notifications
     // 用于获取系统代理配置的 MethodChannel
     let methodChannel = FlutterMethodChannel(name: "com.github.pacalini.pica_comic/proxy", binaryMessenger: controller.binaryMessenger)
     methodChannel.setMethodCallHandler { [weak self] (call: FlutterMethodCall, result: @escaping FlutterResult) -> Void in
-        if let proxySettings = CFNetworkCopySystemProxySettings()?.takeUnretainedValue() as NSDictionary?,
-           let dict = proxySettings.object(forKey: kCFNetworkProxiesHTTPProxy) as? NSDictionary,
-           let host = dict.object(forKey: kCFNetworkProxiesHTTPProxy) as? String,
-           let port = dict.object(forKey: kCFNetworkProxiesHTTPPort) as? Int {
-            let proxyConfig = "\(host):\(port)"
-            result(proxyConfig)
+        if let proxySettings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as NSDictionary?,
+           let enabled = proxySettings.object(forKey: kCFNetworkProxiesHTTPEnable) as? NSNumber,
+           enabled.boolValue,
+           let host = proxySettings.object(forKey: kCFNetworkProxiesHTTPProxy) as? String,
+           !host.isEmpty,
+           let port = proxySettings.object(forKey: kCFNetworkProxiesHTTPPort) as? NSNumber,
+           (1...65535).contains(port.intValue) {
+            let address = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+            result("\(address):\(port.intValue)")
         } else {
             result("")
         }
