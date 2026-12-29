@@ -213,4 +213,49 @@ void main() {
       }
     });
   }
+
+  for (final chunked in [false, true]) {
+    test('JM image progress does not regress before completion (chunked=$chunked)',
+        () async {
+      final url = '$origin/jm-${chunked ? "chunked" : "fixed"}.png';
+      server.listen((request) async {
+        final response = request.response;
+        response.headers.contentType = ContentType('image', 'png');
+        if (chunked) {
+          response.headers.chunkedTransferEncoding = true;
+          response.add(png.sublist(0, 33));
+          await response.flush();
+          response.add(png.sublist(33));
+        } else {
+          response.contentLength = png.length;
+          response.add(png);
+        }
+        await response.close();
+      });
+
+      final events = await ImageManager()
+          .getJmImage(url, null,
+              epsId: '100', scrambleId: '220980', bookId: '1')
+          .toList();
+      expect(events, isNotEmpty);
+      double maxRatio = 0;
+      var finishedCount = 0;
+      for (final event in events) {
+        final ratio = event.currentBytes / event.expectedBytes;
+        expect(ratio, greaterThanOrEqualTo(maxRatio),
+            reason: 'progress regressed from $maxRatio to $ratio '
+                '(${event.currentBytes}/${event.expectedBytes})');
+        maxRatio = ratio;
+        if (event.finished) {
+          finishedCount++;
+          expect(ratio, 1.0);
+          expect(event.getFile().readAsBytesSync(), png);
+        } else {
+          expect(ratio, lessThan(1.0));
+        }
+      }
+      expect(finishedCount, 1);
+      expect(events.last.finished, isTrue);
+    });
+  }
 }

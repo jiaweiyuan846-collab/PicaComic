@@ -523,10 +523,6 @@ class ImageManager {
       // JM pages are rearranged before writing.
       yield* _receive(res, cachingFile, url, received, writeChunks: false);
       var bytes = received.takeBytes();
-      final progress = DownloadProgress.receiving(
-          bytes.length, (bytes.length / 0.75).toInt(), url, savePath);
-      loadingItems[key] = progress;
-      yield progress;
       if (url.split('.').last != "gif") {
         bytes = await JmRecombine.recombineImage(
             bytes, epsId, scrambleId, bookId);
