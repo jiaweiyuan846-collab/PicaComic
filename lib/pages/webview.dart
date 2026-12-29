@@ -16,6 +16,11 @@ import 'package:url_launcher/url_launcher_string.dart';
 export 'package:flutter_inappwebview/flutter_inappwebview.dart' show WebUri, URLRequest;
 
 extension WebviewExtension on InAppWebViewController{
+  Future<String?> currentLink() async {
+    final url = await getUrl();
+    return url != null && url.hasScheme ? url.toString() : null;
+  }
+
   Future<Map<String, String>?> getCookies(String url) async{
     if(url.contains("https://")){
       url.replaceAll("https://", "");
@@ -68,6 +73,22 @@ class _AppWebviewState extends State<AppWebview> {
 
   double _progress = 0;
 
+  Future<void> _useCurrentUrl({required bool copy}) async {
+    try {
+      final url = await controller?.currentLink();
+      if (url != null) {
+        if (copy) {
+          await Clipboard.setData(ClipboardData(text: url));
+          return;
+        }
+        if (await launchUrlString(url)) return;
+      }
+    } catch (_) {
+      // The platform view can close while its address is being requested.
+    }
+    if (mounted) showToast(message: "操作失败".tl);
+  }
+
   @override
   Widget build(BuildContext context) {
     bool useCustomAppBar = !UiMode.m1(context) && !widget.singlePage;
@@ -86,11 +107,11 @@ class _AppWebviewState extends State<AppWebview> {
             ), items: [
               PopupMenuItem(
                 child: Text("在浏览器中打开".tl),
-                onTap: () async => launchUrlString((await controller?.getUrl())!.path),
+                onTap: () => _useCurrentUrl(copy: false),
               ),
               PopupMenuItem(
                 child: Text("复制链接".tl),
-                onTap: () async => Clipboard.setData(ClipboardData(text: (await controller?.getUrl())!.path)),
+                onTap: () => _useCurrentUrl(copy: true),
               ),
               PopupMenuItem(
                 child: Text("重新加载".tl),
