@@ -117,8 +117,11 @@ class ComicSourceParser {
 
     await source.loadData();
 
+    final sourceKey = _key;
     Future.delayed(const Duration(milliseconds: 50), () {
-      JsEngine().runCode("ComicSource.sources.$_key.init()");
+      if (sourceKey == null || !JsEngine.isOpen) return;
+      if (!identical(ComicSource.find(sourceKey), source)) return;
+      JsEngine().runCode("ComicSource.sources.$sourceKey?.init?.()");
     });
 
     return source;

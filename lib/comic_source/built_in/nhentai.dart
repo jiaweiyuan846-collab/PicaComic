@@ -77,13 +77,14 @@ final nhentai = ComicSource.named(
   ),
   account: AccountConfig.named(
     onLogin: (context) async {
+      final source = ComicSource.find('nhentai')!;
+      final version = source.loginVersion;
       var future = Completer<void>();
       nhLogin(() {
         future.complete();
       });
       await future.future;
-      if (NhentaiNetwork().logged) {
-        var source = ComicSource.find('nhentai')!;
+      if (version == source.loginVersion && NhentaiNetwork().logged) {
         final saved = await source.saveLogin({'account': 'ok'});
         if (saved.error) throw StateError(saved.errorMessageWithoutNull);
       }

@@ -307,6 +307,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
     }
     setState(() => logging = true);
     final route = ModalRoute.of(context);
+    final version = ehentai.loginVersion;
     final previousName = ehentai.data['name'];
     final hadName = ehentai.data.containsKey('name');
     _LoginJar? draft;
@@ -323,8 +324,8 @@ class _EhLoginPageState extends State<EhLoginPage> {
       final candidate = _LoginNetwork(draft);
       verified = await candidate.validateCookies();
       if (!mounted || route?.isActive == false) return;
-      if (verified) {
-        await draft.publish(SingleInstanceCookieJar.instance!);
+      if (verified && version == ehentai.loginVersion) {
+        await draft.publish(SingleInstanceCookieJar.instance!, version);
         saved = true;
         EhNetwork.cache
           ?..id = candidate.id
@@ -337,7 +338,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
     } finally {
       draft?.dispose();
       // validateCookies updates the display name when it receives a 200.
-      if (verified && !saved) {
+      if (verified && !saved && version == ehentai.loginVersion) {
         if (hadName) {
           ehentai.data['name'] = previousName;
         } else {
@@ -381,10 +382,12 @@ class _LoginJar extends CookieJarSql implements SingleInstanceCookieJar {
 
   // A separate connection owns this short transaction. No network request
   // runs under the write lock, and closing it rolls back any partial changes.
-  Future<void> publish(SingleInstanceCookieJar active) async {
+  Future<void> publish(SingleInstanceCookieJar active, int version) async {
+    if (version != ehentai.loginVersion) throw StateError('Login changed');
     final db = sqlite3.open(active.path, mode: OpenMode.readWrite);
     try {
       db.execute('BEGIN IMMEDIATE');
+      if (version != ehentai.loginVersion) throw StateError('Login changed');
       for (final site in _loginSites) {
         final items = loadForRequest(site);
         if (!items.any((item) => item.name == 'ipb_member_id') ||
@@ -413,8 +416,11 @@ class _LoginJar extends CookieJarSql implements SingleInstanceCookieJar {
       final profile = File('${App.dataPath}/comic_source/${ehentai.key}.data');
       final original = profile.existsSync() ? profile.readAsBytesSync() : null;
       final previous = ehentai.data;
+      if (version != ehentai.loginVersion) throw StateError('Login changed');
       final saved = await ehentai.saveLogin({'account': 'ok'});
-      if (saved.error) throw StateError('Failed to save login');
+      if (saved.error || version != ehentai.loginVersion) {
+        throw StateError('Failed to save login');
+      }
       try {
         db.execute('COMMIT');
       } catch (_) {

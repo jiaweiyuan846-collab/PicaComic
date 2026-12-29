@@ -31,6 +31,19 @@ class HtmangaNetwork {
     SingleInstanceCookieJar.instance?.deleteUri(Uri.parse(baseUrl));
   }
 
+  static void syncSession({String? previousBaseUrl}) {
+    final jar = SingleInstanceCookieJar.instance;
+    if (!htManga.isLogin && jar != null) {
+      for (final url in {baseUrl, if (previousBaseUrl != null) previousBaseUrl}) {
+        final uri = Uri.tryParse(url);
+        if (uri != null && uri.host.isNotEmpty) {
+          jar.deleteUri(uri);
+        }
+      }
+    }
+    _cache = null;
+  }
+
   ///基本的Get请求
   Future<Res<String>> get(String url,
       {bool cache = true, bool retry = true, Map<String, String>? headers}) async {

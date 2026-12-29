@@ -53,6 +53,23 @@ class PicacgNetwork {
     _user = value;
   }
 
+  static void syncSession() {
+    if (!picacg.isLogin) {
+      picacg.data.remove('token');
+      picacg.data.remove('user');
+    }
+    final cached = cache;
+    cache = null;
+    if (cached != null) {
+      try {
+        cached._profileData = null;
+        cached._user = null;
+      } catch (_) {
+        cached.user = null;
+      }
+    }
+  }
+
   // A late 401 may belong to a request sent before another request renewed
   // the same account. Reuse that login, never replay under another account.
   Future<bool> _refresh(Object? account, String sent) async {
@@ -244,6 +261,7 @@ class PicacgNetwork {
     if (token == "") {
       return const Res(true);
     }
+    final version = picacg.loginVersion;
     final account = picacg.data['account'];
     final current = token;
     final res = await getProfile();
@@ -257,8 +275,11 @@ class PicacgNetwork {
       return token.isNotEmpty && user != null
           ? const Res(true) : const Res.error('Login changed');
     }
+    if (version != picacg.loginVersion) {
+      return const Res.error('Login changed');
+    }
     final saved = await picacg.saveLogin({'user': res.data.toJson()});
-    if (saved.success && current == token &&
+    if (saved.success && version == picacg.loginVersion && current == token &&
         identical(account, picacg.data['account'])) {
       user = res.data;
     }

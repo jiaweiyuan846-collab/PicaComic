@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/built_in/nhentai.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cloudflare.dart';
@@ -53,6 +54,24 @@ class NhentaiNetwork {
   void logout() {
     logged = false;
     cookieJar!.delete(Uri.parse(baseUrl), "sessionid");
+  }
+
+  static Future<void> syncSession() async {
+    final jar = SingleInstanceCookieJar.instance;
+    final instance = _cache ?? (jar != null ? NhentaiNetwork() : null);
+    if (instance == null) return;
+    if (jar == null) {
+      instance.cookieJar = null;
+      instance.logged = false;
+      return;
+    }
+    if (!nhentai.isLogin) {
+      jar.delete(Uri.parse(instance.baseUrl), "sessionid");
+    }
+    await instance.init();
+    if (!nhentai.isLogin) {
+      instance.logged = false;
+    }
   }
 
   Future<Res<String>> get(String url) async {

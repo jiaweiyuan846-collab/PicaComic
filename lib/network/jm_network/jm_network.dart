@@ -103,6 +103,42 @@ class JmNetwork {
 
   static JmNetwork? cache;
 
+  static Set<JmNetwork> _liveInstances() => {
+        if (cache != null) cache!,
+        if (_jmNetwork != null) _jmNetwork!,
+      };
+
+  /// Isolate active in-memory sessions before replacing backup files.
+  /// Call the returned callback with `rollback = true` to restore them on
+  /// failure, or `rollback = false` to permanently discard them on success.
+  static void Function(bool rollback) suspendSessions() {
+    final snapshots = <(JmNetwork, CookieJar, List<String>)>[];
+    for (final instance in _liveInstances()) {
+      snapshots.add((instance, instance._active, List<String>.of(instance.hotTags)));
+      instance._signingIn = null;
+      instance._active = CookieJar(ignoreExpires: true);
+      instance.hotTags = <String>[];
+    }
+    return (bool rollback) {
+      if (rollback) {
+        for (final (instance, previousJar, previousTags) in snapshots) {
+          instance._signingIn = null;
+          instance._active = previousJar;
+          instance.hotTags = previousTags;
+        }
+        return;
+      }
+      for (final (_, previousJar, _) in snapshots) {
+        unawaited(previousJar.deleteAll());
+      }
+      for (final instance in _liveInstances()) {
+        instance._signingIn = null;
+        instance._active = CookieJar(ignoreExpires: true);
+        instance.hotTags = <String>[];
+      }
+    };
+  }
+
   static List<String> get domains => appdata.appSettings.jmApiDomains;
 
   String get baseUrl =>
@@ -313,20 +349,41 @@ class JmNetwork {
   }
 
   /// post请求
-  Future<Res<dynamic>> post(String url, String data) async {
+  Future<Res<dynamic>> post(String url, String data) =>
+      _post(url, data, isRetry: false);
+
+  Future<Res<dynamic>> _post(String url, String data,
+      {required bool isRetry}) async {
+    final pending = _signingIn;
+    final account = jm.data['account'];
+    if (!isRetry && pending != null && _pending == null) {
+      await pending;
+      if (!identical(account, jm.data['account'])) return LoginAttempt.changed;
+    }
+    final session = cookieJar;
     try {
       await setNetworkProxy();
       int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       var dio = logDio(getApiOptions(time, post: true));
-      dio.interceptors.add(AppCookieManager(cookieJar));
+      dio.interceptors.add(AppCookieManager(session));
       var res = await dio.post(url,
           options: Options(validateStatus: (i) => i == 200 || i == 401),
           data: data);
       if (res.statusCode == 401) {
-        return Res(null,
-            errorMessage: const JsonDecoder().convert(
-                    const Utf8Decoder().convert(res.data))["errorMsg"] ??
-                "Unknown Error".toString());
+        final message = const JsonDecoder().convert(
+                const Utf8Decoder().convert(res.data))["errorMsg"] ??
+            "Unknown Error".toString();
+        if (_pending == null &&
+            message == "請先登入會員" &&
+            jm.isLogin &&
+            !isRetry &&
+            identical(account, jm.data['account'])) {
+          final renewed = !identical(session, cookieJar) || await jm.reLogin();
+          if (renewed && identical(account, jm.data['account'])) {
+            return await _post(url, data, isRetry: true);
+          }
+        }
+        return Res(null, errorMessage: message);
       }
       var resData = convertData(
           (const JsonDecoder()
@@ -1183,4 +1240,6 @@ enum WeekRecommendationType {
   String toString() => value;
 }
 
-var jmNetwork = JmNetwork();
+JmNetwork? _jmNetwork;
+JmNetwork get jmNetwork => _jmNetwork ??= JmNetwork();
+set jmNetwork(JmNetwork value) => _jmNetwork = value;

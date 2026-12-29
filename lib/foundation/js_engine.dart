@@ -51,6 +51,8 @@ class JsEngine with _JSEngineApi{
 
   bool _closed = true;
 
+  static bool get isOpen => _cache != null && !_cache!._closed;
+
   Dio? _dio;
 
   final _writes = <Future<void>>{};

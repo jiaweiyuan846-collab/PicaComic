@@ -102,10 +102,10 @@ class ComicSource {
 
   static Future<void> init() async {
     for (var source in builtInSources) {
+      var s = builtIn.firstWhere((e) => e.key == source);
+      await s.loadData();
       if (appdata.appSettings.isComicSourceEnabled(source)) {
-        var s = builtIn.firstWhere((e) => e.key == source);
         sources.add(s);
-        await s.loadData();
         s.initData?.call(s);
       }
     }
@@ -128,9 +128,18 @@ class ComicSource {
   }
 
   static Future reload() async {
+    cancelAllLogins();
     sources.clear();
-    JsEngine().runCode("ComicSource.sources = {};");
+    if (JsEngine.isOpen) {
+      await JsEngine.reset();
+    }
     await init();
+  }
+
+  static void cancelAllLogins() {
+    for (final source in {...builtIn, ...sources}) {
+      source.cancelLogin();
+    }
   }
 
   /// Name of this source.
@@ -287,9 +296,18 @@ class ComicSource {
   int _loginVersion = 0;
   (Object, Future<bool>)? _refresh;
 
+  int get loginVersion => _loginVersion;
+
   void invalidateLogin() {
     _loginVersion++;
     _refresh = null;
+  }
+
+  /// Invalidate all in-flight login/re-login requests without triggering a
+  /// late logout callback when a backup restore is replacing files.
+  void cancelLogin() {
+    invalidateLogin();
+    _attempt = Object();
   }
 
   LoginAttempt beginLogin() {

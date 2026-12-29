@@ -13,11 +13,17 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/eh_network/eh_main_network.dart';
+import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
+import 'package:pica_comic/network/jm_network/jm_network.dart';
+import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/pages/comic_page.dart' show ComicPageLogic;
 import 'package:pica_comic/pages/reader/comic_reading_page.dart'
@@ -1252,6 +1258,10 @@ Future<Map<String, dynamic>> importBackup(String file,
   Future<void> Function(bool success)? finishLibrary;
   void Function()? undoCookies;
   void Function()? undoSources;
+  void Function(bool rollback)? finishJmSession;
+  var willTouchSessions = false;
+  var jsReset = false;
+  final previousHtBaseUrl = HtmangaNetwork.baseUrl;
   var keepStaging = false;
   try {
     // Read everything before changing anything.
@@ -1357,6 +1367,17 @@ Future<Map<String, dynamic>> importBackup(String file,
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
+    willTouchSessions =
+        useSettings || Directory('$staging/comic_source').existsSync();
+    if (willTouchSessions) {
+      ComicSource.cancelAllLogins();
+      EhNetwork.cancelPending();
+      finishJmSession = JmNetwork.suspendSessions();
+      if (JsEngine.isOpen) {
+        await JsEngine.reset();
+        jsReset = true;
+      }
+    }
     if (contents != LibraryContents.empty) {
       finishLibrary = await DownloadManager()
           .replaceLibrary(library, keep: skipped, checked: contents);
@@ -1414,10 +1435,20 @@ Future<Map<String, dynamic>> importBackup(String file,
     await finishLibrary?.call(true);
     finishLibrary = null;
     if (sourcesChanged || useSettings) {
-      try {
-        await ComicSource.reload();
-      } catch (e, s) {
-        Log.error("importData", "$e\n$s");
+      finishJmSession?.call(false);
+      finishJmSession = null;
+      await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
+    } else {
+      if (finishJmSession != null) {
+        finishJmSession(true);
+        finishJmSession = null;
+      }
+      if (jsReset) {
+        try {
+          await ComicSource.reload();
+        } catch (e, s) {
+          Log.error("importData", "$e\n$s");
+        }
       }
     }
     LocalFavoritesManager().updateUI();
@@ -1442,6 +1473,13 @@ Future<Map<String, dynamic>> importBackup(String file,
       sourcesUndoFailed = true;
       Log.error("importData", "Could not restore comic sources ($e)");
     }
+    if (finishJmSession != null) {
+      finishJmSession(!sourcesUndoFailed);
+      finishJmSession = null;
+    }
+    if (willTouchSessions) {
+      await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
+    }
     if (cookiesUndoFailed || sourcesUndoFailed) {
       final preserved = _preserveFailedRollback(
         path,
@@ -1463,6 +1501,36 @@ Future<Map<String, dynamic>> importBackup(String file,
     if (!keepStaging) {
       await Directory(staging).deleteIgnoreError(recursive: true);
     }
+  }
+}
+
+/// Reload comic sources and rebuild/clear all built-in network sessions so
+/// memory matches the restored (or rolled-back) files on disk.
+Future<void> _syncRestoredSessions({String? previousHtBaseUrl}) async {
+  try {
+    await ComicSource.reload();
+  } catch (e, s) {
+    Log.error("importData", "$e\n$s");
+  }
+  try {
+    PicacgNetwork.syncSession();
+  } catch (e, s) {
+    Log.error("importData", "$e\n$s");
+  }
+  try {
+    EhNetwork.syncSession();
+  } catch (e, s) {
+    Log.error("importData", "$e\n$s");
+  }
+  try {
+    HtmangaNetwork.syncSession(previousBaseUrl: previousHtBaseUrl);
+  } catch (e, s) {
+    Log.error("importData", "$e\n$s");
+  }
+  try {
+    await NhentaiNetwork.syncSession();
+  } catch (e, s) {
+    Log.error("importData", "$e\n$s");
   }
 }
 

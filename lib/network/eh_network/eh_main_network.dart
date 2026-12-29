@@ -65,6 +65,42 @@ class EhNetwork {
   };
   int _session = 0;
 
+  static void cancelPending() {
+    cache?._session++;
+  }
+
+  void _refreshFromDisk() {
+    folderNames = List.from(ehentai.data["favoriteNames"] ?? []);
+    if (folderNames.length != 10) {
+      folderNames = List.generate(10, (index) => "Favorite $index");
+    }
+    cookiesStr = id = hash = igneous = '';
+    final jar = SingleInstanceCookieJar.instance;
+    if (!ehentai.isLogin || jar == null) return;
+    final uri = Uri.parse(ehBaseUrl);
+    for (final cookie in jar.loadForRequest(uri)) {
+      if (cookie.name == 'ipb_member_id') id = cookie.value;
+      if (cookie.name == 'ipb_pass_hash') hash = cookie.value;
+      if (cookie.name == 'igneous') igneous = cookie.value;
+    }
+    cookiesStr = jar.loadForRequestCookieHeader(uri);
+  }
+
+  static void syncSession() {
+    final jar = SingleInstanceCookieJar.instance;
+    if (!ehentai.isLogin && jar != null) {
+      for (final host in _sessionHosts) {
+        jar.deleteUri(Uri.https(host));
+      }
+    }
+    final cached = cache;
+    if (cached != null) {
+      cached._session++;
+      cached._refreshFromDisk();
+    }
+    cache = null;
+  }
+
   void logout() {
     _session++;
     cookiesStr = id = hash = igneous = '';
