@@ -161,4 +161,60 @@ void main() {
     }, () => network.getComicContent('1', 1));
     expect(result.error, isTrue);
   });
+
+  test('a rejected sign-in never retries with the stored account', () async {
+    picacg.data['account'] = ['sample', 'previous'];
+    var calls = 0;
+    final result = await _withResponses((uri) {
+      if (++calls > 2) return _Response(400, {'message': 'extra request'});
+      return _Response(401, {});
+    }, () => network.login('sample', 'input'));
+    expect(result.error, isTrue);
+    expect(calls, 1);
+  });
+
+  test('a missing sign-in result cannot replace the active account', () async {
+    final result = await _withResponses((uri) => _Response(200, {
+          'message': 'success',
+          'data': <String, dynamic>{}
+        }), () => network.login('sample', 'input'));
+    expect(result.error, isTrue);
+  });
+
+  test('a malformed profile produces a recoverable error', () async {
+    final result = await _withResponses(
+        (uri) => _Response(200, {}), () => network.getProfile());
+    expect(result.error, isTrue);
+  });
+
+  test('repeated authorization failures stop after one refresh', () async {
+    picacg.data['account'] = ['sample', 'previous'];
+    var calls = 0;
+    final result = await _withResponses((uri) {
+      if (++calls > 5) return _Response(400, {'message': 'extra request'});
+      if (uri.path.endsWith('/sign-in')) {
+        return _Response(200, {
+          'message': 'success',
+          'data': {'token': 'candidate'}
+        });
+      }
+      if (uri.path.endsWith('/profile')) {
+        return _Response(200, {
+          'data': {
+            'user': {
+              '_id': 'a',
+              'name': 'sample',
+              'email': '',
+              'exp': 1,
+              'level': 1,
+              'title': ''
+            }
+          }
+        });
+      }
+      return _Response(401, {});
+    }, () => network.getCategories());
+    expect(result.error, isTrue);
+    expect(calls, 4);
+  });
 }

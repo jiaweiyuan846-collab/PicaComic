@@ -39,7 +39,8 @@ class PicacgNetwork {
   Future<Res<Map<String, dynamic>>> get(String url,
       {CacheExpiredTime expiredTime = CacheExpiredTime.short,
       bool log = true,
-      String? candidate}) async {
+      String? candidate,
+      bool retry = true}) async {
     final current = candidate ?? token;
     if (current.isEmpty) {
       await Future.delayed(const Duration(milliseconds: 500));
@@ -57,14 +58,14 @@ class PicacgNetwork {
         return Res(jsonResponse);
       } else if (res.statusCode == 400) {
         var jsonResponse = convert.jsonDecode(res.data) as Map<String, dynamic>;
-        return Res(null, errorMessage: jsonResponse["message"]);
+        return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        if (candidate != null) return const Res.error("未登录");
+        if (!retry || candidate != null) return const Res.error("未登录");
         var reLogin = await loginFromAppdata();
         if (reLogin.error) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
         } else {
-          return get(url, expiredTime: expiredTime);
+          return await get(url, expiredTime: expiredTime, log: log, retry: false);
         }
       } else {
         return Res(null, errorMessage: "Invalid Status Code ${res.statusCode}");
@@ -74,9 +75,9 @@ class PicacgNetwork {
       if (e.type == DioExceptionType.connectionTimeout) {
         message = "连接超时";
       } else if (e.type != DioExceptionType.unknown) {
-        message = e.message!;
+        message = e.message ?? "Network Error";
       } else {
-        message = e.toString().split("\n")[1];
+        message = e.toString().split("\n").elementAtOrNull(1) ?? "Network Error";
       }
       return Res(null, errorMessage: message);
     } catch (e, stack) {
@@ -86,7 +87,7 @@ class PicacgNetwork {
   }
 
   Future<Res<Map<String, dynamic>>> post(
-      String url, Map<String, String>? data) async {
+      String url, Map<String, String>? data, {bool retry = true}) async {
     var api = "https://picaapi.picacomic.com";
     if (token == "" &&
         url != '$api/auth/sign-in' &&
@@ -117,13 +118,16 @@ class PicacgNetwork {
       } else if (res.statusCode == 400) {
         var jsonResponse =
             convert.jsonDecode(res.data!) as Map<String, dynamic>;
-        return Res(null, errorMessage: jsonResponse["message"]);
+        return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
+        if (!retry || url == '$api/auth/sign-in' || url == '$api/auth/register') {
+          return const Res.error("未登录");
+        }
         var reLogin = await loginFromAppdata();
         if (reLogin.error) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
         } else {
-          return post(url, data);
+          return await post(url, data, retry: false);
         }
       } else {
         return Res(null, errorMessage: "Invalid Status Code ${res.statusCode}");
@@ -133,9 +137,9 @@ class PicacgNetwork {
       if (e.type == DioExceptionType.connectionTimeout) {
         message = "连接超时";
       } else if (e.type != DioExceptionType.unknown) {
-        message = e.message!;
+        message = e.message ?? "Network Error";
       } else {
-        message = e.toString().split("\n")[1];
+        message = e.toString().split("\n").elementAtOrNull(1) ?? "Network Error";
       }
       return Res(null, errorMessage: message);
     } catch (e, s) {
@@ -155,15 +159,15 @@ class PicacgNetwork {
       return Res(null, errorMessage: response.errorMessage);
     }
     var res = response.data;
-    if (res["message"] == "success") {
-      try {
-        return Res(res["data"]["token"]);
-      } catch (e) {
-        return const Res(null, errorMessage: "Failed to get token");
-      }
-    } else {
-      return Res(null, errorMessage: res["message"]);
+    if (res["message"] != "success") {
+      return Res.error(res["message"]?.toString() ?? "Failed to log in");
     }
+    final data = res["data"];
+    final value = data is Map ? data["token"] : null;
+    if (value is! String || value.trim().isEmpty) {
+      return const Res.error("Failed to get token");
+    }
+    return Res(value);
   }
 
   Future<Res<bool>> loginFromAppdata() async {
@@ -182,26 +186,30 @@ class PicacgNetwork {
     if (response.error) {
       return Res(null, errorMessage: response.errorMessage);
     }
-    var res = response.data;
-    res = res["data"]["user"];
-    String url = "";
-    if (res["avatar"] == null) {
-      url = defaultAvatarUrl;
-    } else {
-      url = res["avatar"]["fileServer"] + "/static/" + res["avatar"]["path"];
+    try {
+      var res = response.data;
+      res = res["data"]["user"];
+      String url = "";
+      if (res["avatar"] == null) {
+        url = defaultAvatarUrl;
+      } else {
+        url = res["avatar"]["fileServer"] + "/static/" + res["avatar"]["path"];
+      }
+      var p = Profile(
+          res["_id"],
+          url,
+          res["email"],
+          res["exp"],
+          res["level"],
+          res["name"],
+          res["title"],
+          res["isPunched"],
+          res["slogan"],
+          res["character"]);
+      return Res(p);
+    } catch (_) {
+      return const Res.error("Invalid profile data");
     }
-    var p = Profile(
-        res["_id"],
-        url,
-        res["email"],
-        res["exp"],
-        res["level"],
-        res["name"],
-        res["title"],
-        res["isPunched"],
-        res["slogan"],
-        res["character"]);
-    return Res(p);
   }
 
   Future<Res<bool>> updateProfile() async {
