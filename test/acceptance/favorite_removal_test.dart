@@ -104,6 +104,26 @@ void main() {
     expect(page.controller.current, folder);
   });
 
+  testWidgets('cancelling a long-press deletion keeps the folder page',
+      (tester) async {
+    await start(tester);
+    final page = FavoritesPage();
+    page.controller
+      ..current = null
+      ..isNetwork = null
+      ..selectingFolder = true;
+    App.globalTo(() => page);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text(folder));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text(folder), findsOneWidget);
+    expect(manager.comicExists(folder, item.target, item.type.key), isTrue);
+  });
+
   testWidgets('failed image removal leaves the bookmark intact', (tester) async {
     await start(tester);
     const FavoriteImageTile(image).onLongTap();
