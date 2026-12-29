@@ -1175,7 +1175,9 @@ class LocalFavoritesManager {
       for (final folder in folderNames) {
         final table = folder.replaceAll('"', '""');
         if (_db.select('SELECT 1 FROM main."$table" WHERE cover_path = ? LIMIT 1',
-            [item.coverPath]).isNotEmpty) return;
+            [item.coverPath]).isNotEmpty) {
+          return;
+        }
       }
       file.deleteSync();
     } catch (e) {

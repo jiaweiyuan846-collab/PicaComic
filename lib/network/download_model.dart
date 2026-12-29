@@ -516,7 +516,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       return;
     }
     if (FileSystemEntity.typeSync(root, followLinks: false) !=
-        FileSystemEntityType.directory) return;
+        FileSystemEntityType.directory) {
+      return;
+    }
     final chapters = <int>{...?links?.keys};
     for (final name in _created.keys) {
       final slash = name.indexOf('/');

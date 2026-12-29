@@ -888,7 +888,9 @@ int _exportBytes(String staging, String library, List<String> own) {
     for (final entry in dir.listSync(followLinks: false)) {
       if (isUnfinishedDownload(entry) ||
           root && (entry.name.toLowerCase().startsWith('download.db') ||
-              entry.name.toLowerCase() == 'newdownload.json')) continue;
+              entry.name.toLowerCase() == 'newdownload.json')) {
+        continue;
+      }
       if (entry is Directory) {
         visit(entry);
       } else if (entry is File && !own.contains(entry.absolute.uri.toString())) {
