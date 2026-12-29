@@ -204,22 +204,22 @@ Future<void> _checkAccountData() async {
     var pwd = s.getString('jmPwd');
     jm.data['account'] = [account, pwd];
     jm.data['name'] = account;
-    await s.remove("jmName");
     await jm.saveData();
+    await s.remove("jmName");
   }
   if(s.getString("ehAccount") != null) {
     ehentai.data['account'] = 'ok';
     ehentai.data['name'] = s.getString("ehAccount")!;
-    await s.remove("ehAccount");
     await ehentai.saveData();
+    await s.remove("ehAccount");
   }
   if(s.getString('htName') != null) {
     var account = s.getString('htName');
     var pwd = s.getString('htPwd');
     htManga.data['account'] = [account, pwd];
     htManga.data['name'] = account;
-    await s.remove('htName');
     await htManga.saveData();
+    await s.remove('htName');
   }
   NhentaiNetwork().init();
   if(NhentaiNetwork().logged) {
