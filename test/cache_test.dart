@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
+import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
@@ -130,6 +133,32 @@ void main() {
     await expectLater(images.getCustomThumbnail('cover', 'missing').last,
         throwsA(anything));
     expect(ImageManager.loadingItems, isEmpty);
+  });
+
+  test('bad decoded bytes do not survive a retry in the memory cache', () async {
+    var calls = 0;
+    final provider = StreamImageProvider(() async* {
+      final bytes = ++calls == 1 ? Uint8List(4) : png;
+      yield DownloadProgress(bytes.length, bytes.length, '', '', bytes);
+    }, 'retry');
+    Future<void> load() async {
+      final done = Completer<void>();
+      final stream = provider.resolve(ImageConfiguration.empty);
+      final listener = ImageStreamListener((image, _) {
+        image.dispose();
+        done.complete();
+      }, onError: (e, _) => done.completeError(e));
+      stream.addListener(listener);
+      try {
+        await done.future;
+      } finally {
+        stream.removeListener(listener);
+      }
+    }
+
+    await expectLater(load(), throwsA(anything));
+    await load();
+    expect(calls, 2);
   });
 
   test('waiting for an image neither delays the first nor lets two in',
