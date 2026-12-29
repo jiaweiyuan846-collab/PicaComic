@@ -29,7 +29,9 @@ class CachedNetwork {
       }
     }
     options.responseType = ResponseType.bytes;
-    var dio = log ? logDio(options, http2) : Dio(options);
+    final dio = log
+        ? logDio(options, http2)
+        : (Dio(options)..httpClientAdapter = AppHttpAdapter(http2));
     if (cookieJar != null) {
       dio.interceptors.add(CookieManagerSql(cookieJar));
     }

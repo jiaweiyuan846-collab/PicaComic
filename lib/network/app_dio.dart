@@ -152,9 +152,10 @@ class AppHttpAdapter implements HttpClientAdapter{
     var options = o.copyWith();
     // Paths, bodies and headers can all contain account data.
     LogManager.addLog(LogLevel.info, "Network", "Sending request");
-    if (appdata.settings[58] == "0" || !changeHost(options)) {
-      return checkCookie(await adapter!.fetch(options, requestStream, cancelFuture));
-    }
+    // Native redirect following forwards arbitrary application headers.
+    // Keep one policy regardless of whether address mapping is enabled.
+    final mapping = appdata.settings[58] != "0";
+    if (mapping) changeHost(options);
     options.followRedirects = false;
     final redirects = <RedirectRecord>[];
     var current = o.uri;
@@ -177,15 +178,14 @@ class AppHttpAdapter implements HttpClientAdapter{
           target.userInfo.isNotEmpty) {
         throw DioException(requestOptions: o, message: 'Invalid redirect');
       }
-      if (current.origin != target.origin) {
-        options.headers.removeWhere((name, _) =>
-            !const {'accept', 'accept-language', 'user-agent'}
-                .contains(name.toLowerCase()));
-      }
+      options.headers.removeWhere((name, _) =>
+          !const {'accept', 'accept-language', 'user-agent'}
+              .contains(name.toLowerCase()));
       redirects.add(RedirectRecord(res.statusCode, o.method, target));
       current = target;
       options.path = target.toString();
-      changeHost(options);
+      options.queryParameters = {};
+      if (mapping) changeHost(options);
     }
   }
 

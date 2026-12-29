@@ -156,4 +156,37 @@ void main() {
       expect(calls, 3);
     });
   });
+
+  test('default transport drops private headers across a port redirect',
+      () async {
+    final first = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      await first.close(force: true);
+      await other.close(force: true);
+    });
+    final seen = <bool>[];
+    first.listen((request) async {
+      seen.add(request.headers.value('x-private') != null);
+      request.response
+        ..statusCode = 302
+        ..headers.set('location', 'http://127.0.0.1:${other.port}/end?p=3');
+      await request.response.close();
+    });
+    other.listen((request) async {
+      seen.add(request.headers.value('x-private') != null);
+      request.response.write(request.uri.query);
+      await request.response.close();
+    });
+    final dio = logDio();
+    addTearDown(() => dio.close(force: true));
+    final original = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = original);
+    final result = await dio.get<String>('http://127.0.0.1:${first.port}/?p=1',
+        options: Options(headers: {'x-private': 'sample'}));
+    expect(result.data, 'p=3');
+    expect(seen, [true, false]);
+    expect(result.realUri.port, other.port);
+  });
 }
