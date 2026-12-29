@@ -193,6 +193,23 @@ void main() {
       expect(Directory('${dir.path}/.pica-hd-work').existsSync(), isFalse);
     });
 
+    test('S05 the digest scan reports progress before sending pages', () async {
+      final scanning = <String>[];
+      var requested = false;
+      await replace((data, c) {
+        requested = true;
+        return enhance(data, c);
+      }, null, (done, total, reused, message) {
+        if (!requested && message.contains('核对')) {
+          expect((done, reused), (0, 0));
+          scanning.add(message);
+        }
+      });
+      expect(scanning.first, contains('0 页'));
+      expect(scanning.last, contains('3 页'));
+      expect(requested, isTrue);
+    });
+
     test('R09 a later page changed in place is never sent', () async {
       final sent = <int>[];
       await expectLater(replace((data, c) {

@@ -317,13 +317,23 @@ class HdLibrary {
       if (list.isEmpty) throw const HdError('下载目录没有可读取页面');
       list.sort(
           (a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : a.$1.compareTo(b.$1));
-      // Snapshot content, not just size or modification time. Later pages
-      // may change while the first request is in flight.
       for (final (_, _, file) in list) {
-        checkBook(entry.key);
-        final key = await file.length() > 24 * mib
-            ? null : await hashBytes(await file.readAsBytes());
-        pages.add((entry.key, file, key));
+        pages.add((entry.key, file, null));
+      }
+    }
+    // Snapshot every page before the first request. Scanned pages are not
+    // completed enhancements, so report this phase in the status text.
+    final scan = Stopwatch()..start();
+    progress(0, pages.length, 0, '正在预扫描，已核对 0 页');
+    for (int i = 0; i < pages.length; i++) {
+      final (id, file, _) = pages[i];
+      checkBook(id);
+      if (await file.length() <= 24 * mib) {
+        pages[i] = (id, file, await hashBytes(await file.readAsBytes()));
+      }
+      if (i + 1 == pages.length || scan.elapsedMilliseconds >= 150) {
+        progress(0, pages.length, 0, '正在预扫描，已核对 ${i + 1} 页');
+        scan.reset();
       }
     }
     int done = 0, reused = 0, failed = 0;
