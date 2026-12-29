@@ -10,7 +10,12 @@ import 'package:pica_comic/hd/library.dart';
 class Marks implements HdMarks {
   final digests = <String>{};
   @override
-  void add(String digest) => digests.add(digest);
+  void add(String digest) {
+    beforeAdd?.call();
+    digests.add(digest);
+  }
+
+  void Function()? beforeAdd;
   @override
   bool contains(String digest) => digests.contains(digest);
 }
@@ -186,6 +191,12 @@ void main() {
     });
     tearDown(() {
       expect(Directory('${dir.path}/.pica-hd-work').existsSync(), isFalse);
+    });
+
+    test('R10 changing the page while marking prevents the final rename', () async {
+      (lib.marks as Marks).beforeAdd = () => pages.first.writeAsBytesSync([77]);
+      await expectLater(replace(enhance), throwsA(isA<HdError>()));
+      expect(contents(), [77, 1, 2, 3]);
     });
 
     test('a changed source page is not overwritten by a late result', () async {

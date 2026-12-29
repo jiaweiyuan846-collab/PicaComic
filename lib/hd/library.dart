@@ -236,7 +236,16 @@ class HdLibrary {
       cancel.check();
       // Marked first: a mark without a file is harmless, the reverse is not.
       marks.add('$digest');
-      await temp.rename(file.path);
+      // Marking can call back into the library. Leave no asynchronous gap
+      // between checking the destination again and swapping it.
+      cancel.check();
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          file.lengthSync() != original.length ||
+          !listEquals(file.readAsBytesSync(), original)) {
+        throw const HdError('页面已更改，已停止替换');
+      }
+      temp.renameSync(file.path);
     } finally {
       if (await temp.exists()) await temp.delete();
     }
