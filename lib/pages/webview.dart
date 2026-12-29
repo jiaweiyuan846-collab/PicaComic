@@ -213,13 +213,19 @@ class DesktopWebview {
   String? title;
 
   void onMessage(String message) {
-    var json = jsonDecode(message);
-    if(json is Map){
-      if(json["id"] == "document_created"){
-        title = json["data"]["title"];
-        _ua = json["data"]["ua"];
-        onTitleChange?.call(title!, this);
-      }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(message);
+    } on FormatException {
+      return;
+    }
+    if (decoded case {
+      "id": "document_created",
+      "data": {"title": String pageTitle, "ua": String userAgent}
+    }) {
+      title = pageTitle;
+      _ua = userAgent;
+      onTitleChange?.call(pageTitle, this);
     }
   }
 
