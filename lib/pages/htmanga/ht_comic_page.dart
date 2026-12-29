@@ -51,11 +51,9 @@ class HtComicPage extends BaseComicPage<HtComicInfo> {
       showToast(message: "已下载".tl);
       return;
     }
-    for (var i in DownloadManager().downloading) {
-      if (i.id == id) {
-        showToast(message: "下载中".tl);
-        return;
-      }
+    if (DownloadManager().isQueued(id)) {
+      showToast(message: "下载中".tl);
+      return;
     }
     DownloadManager().addHtDownload(data!);
     showToast(message: "已加入下载队列".tl);

@@ -247,11 +247,9 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
 
 void _downloadComic(
     ComicItem comic, BuildContext context, List<String> eps) async {
-  for (var i in downloadManager.downloading) {
-    if (i.id == comic.id) {
-      showToast(message: "下载中".tl);
-      return;
-    }
+  if (downloadManager.isQueued(comic.id)) {
+    showToast(message: "下载中".tl);
+    return;
   }
   var downloaded = <int>[];
   if (DownloadManager().isExists(comic.id)) {

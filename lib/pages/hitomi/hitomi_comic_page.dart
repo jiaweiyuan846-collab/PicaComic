@@ -211,15 +211,10 @@ class HitomiComicPage extends BaseComicPage<HitomiComic> {
 
 void _downloadComic(
     HitomiComic comic, BuildContext context, String cover, String link) {
-  if (downloadManager.isExists(comic.id)) {
-    showToast(message: "已下载".tl);
+  // A completed Hitomi download can be queued again to repair missing pages.
+  if (downloadManager.isQueued("hitomi${comic.id}")) {
+    showToast(message: "下载中".tl);
     return;
-  }
-  for (var i in downloadManager.downloading) {
-    if (i.id == comic.id) {
-      showToast(message: "下载中".tl);
-      return;
-    }
   }
   downloadManager.addHitomiDownload(comic, cover, link);
   showToast(message: "已加入下载队列".tl);

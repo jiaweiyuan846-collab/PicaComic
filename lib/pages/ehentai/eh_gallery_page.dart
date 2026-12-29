@@ -438,11 +438,9 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
       showToast(message: "已下载".tl);
       return;
     }
-    for (var i in downloadManager.downloading) {
-      if (i.id == id) {
-        showToast(message: "下载中".tl);
-        return;
-      }
+    if (downloadManager.isQueued(id)) {
+      showToast(message: "下载中".tl);
+      return;
     }
     downloadManager.addEhDownload(data!, type);
     showToast(message: "已加入下载队列".tl);

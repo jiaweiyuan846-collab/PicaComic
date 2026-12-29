@@ -78,11 +78,9 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   void download() async {
     final downloadId = DownloadManager().generateId(sourceKey, id);
     final eps = data!.chapters?.values.toList();
-    for (var i in DownloadManager().downloading) {
-      if (i.id == downloadId) {
-        showToast(message: "下载中".tl);
-        return;
-      }
+    if (DownloadManager().isQueued(downloadId)) {
+      showToast(message: "下载中".tl);
+      return;
     }
     var downloaded = <int>[];
     if (DownloadManager().isExists(downloadId)) {
