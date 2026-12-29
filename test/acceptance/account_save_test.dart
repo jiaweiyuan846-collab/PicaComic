@@ -66,6 +66,46 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('success waits for the new account to be saved', (tester) async {
+    final pending = source.pending = Completer<void>();
+    await login(tester);
+    expect(source.saves, 1);
+    expect(find.text('登录成功'), findsNothing);
+    expect(find.byType(TextField), findsNWidgets(2));
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('退出登录'), findsOneWidget);
+    expect(find.text('登录成功'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a failed save leaves the login form ready for retry',
+      (tester) async {
+    source.blocked = true;
+    await login(tester);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(source.isLogin, isFalse);
+    expect(find.text('登录成功'), findsNothing);
+    expect(find.text('登录失败'), findsOneWidget);
+    expect(find.text('继续'), findsOneWidget);
+    source.blocked = false;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(find.text('退出登录'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('cancelling the form does not write account data', (tester) async {
+    await open(tester);
+    await tester.tap(find.text('登录'));
+    await tester.pumpAndSettle();
+    App.globalBack();
+    await tester.pumpAndSettle();
+    expect(source.saves, 0);
+  });
+
   testWidgets('closing accounts during a sign-in ignores the late callback',
       (tester) async {
     final pending = Completer<void>();

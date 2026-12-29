@@ -4,11 +4,28 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 class AccountsPageLogic extends StateController {
   final _reLogin = <String, bool>{};
+}
+
+Future<Res<bool>> _loginAndSave(
+    ComicSource source, String username, String password) async {
+  final previous = Map.of(source.data);
+  bool saved = false;
+  try {
+    final result = await source.account!.login!(username, password);
+    if (result.error) return result;
+    if (result.dataOrNull != true) return Res.error("登录失败".tl);
+    await source.saveData();
+    saved = true;
+    return result;
+  } finally {
+    if (!saved) source.data = previous;
+  }
 }
 
 class AccountsPage extends StatelessWidget {
@@ -72,11 +89,10 @@ class AccountsPage extends StatelessWidget {
               if (element.account!.login != null && context.mounted) {
                 await context.to(
                   () => _LoginPage(
-                    login: element.account!.login!,
+                    login: (user, pass) => _loginAndSave(element, user, pass),
                     registerWebsite: element.account!.registerWebsite,
                   ),
                 );
-                element.saveData();
               }
             } catch (_) {
               if (context.mounted) showToast(message: "登录失败".tl);
