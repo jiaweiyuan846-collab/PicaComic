@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,16 +63,16 @@ void main() {
   });
   tearDown(() => ComicSource.sources = []);
 
-  Future<void> open(WidgetTester tester) async {
-    ComicSource.sources = [source];
+  Future<void> open(WidgetTester tester, [ComicSource? provider]) async {
+    ComicSource.sources = [provider ?? source];
     await tester.pumpWidget(MaterialApp(
         navigatorKey: App.navigatorKey,
         builder: (_, child) => OverlayWidget(child!),
         home: const AccountsPage()));
   }
 
-  Future<void> login(WidgetTester tester) async {
-    await open(tester);
+  Future<void> login(WidgetTester tester, [ComicSource? provider]) async {
+    await open(tester, provider);
     await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'a');
@@ -101,6 +102,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(source.isLogin, isFalse);
+    expect(source.saves, 1);
+    expect(source.written, isNull);
     expect(find.text('登录成功'), findsNothing);
     expect(find.text('登录失败'), findsOneWidget);
     expect(find.text('继续'), findsOneWidget);
@@ -108,7 +111,48 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.tap(find.text('继续'));
     await tester.pumpAndSettle();
+    expect(source.saves, 2);
+    expect(source.written?['account'], ['a', 'b']);
     expect(find.text('退出登录'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('retry after a blocked profile write survives a reload',
+      (tester) async {
+    late ComicSource provider;
+    provider = ComicSource.named(
+        name: 'Example',
+        key: 'storage',
+        filePath: '',
+        account: AccountConfig.named(
+            login: (name, password) =>
+                provider.saveLogin({'account': [name, password]}),
+            logout: () {}));
+    provider.data['option'] = 42;
+    await provider.saveData();
+    final blocked = Directory('${App.dataPath}/comic_source/storage.data.tmp')
+      ..createSync();
+    try {
+      await login(tester, provider);
+      await tester.pumpAndSettle();
+      expect(find.text('登录成功'), findsNothing);
+      expect(find.text('继续'), findsOneWidget);
+      expect(provider.isLogin, isFalse);
+      provider.data.clear();
+      await tester.runAsync(provider.loadData);
+      expect(provider.isLogin, isFalse);
+      expect(provider.data['option'], 42);
+    } finally {
+      blocked.deleteSync();
+    }
+    await tester.pump(const Duration(seconds: 3));
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(find.text('退出登录'), findsOneWidget);
+    provider.data.clear();
+    await tester.runAsync(provider.loadData);
+    expect(provider.isLogin, isTrue);
+    expect(provider.data['option'], 42);
     await tester.pump(const Duration(seconds: 3));
   });
 
