@@ -79,7 +79,7 @@ bool FlutterWindow::OnCreate() {
           }
           else
               result->Success(flutter::EncodableValue("No Proxy"));
-          delete(res);
+          delete[] res;
     });
 
     //监听鼠标侧键的EventChannel
