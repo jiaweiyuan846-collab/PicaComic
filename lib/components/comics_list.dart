@@ -22,13 +22,16 @@ class ComicsPageLogic<T> extends StateController {
   bool loadingData = false;
 
   bool showFloatingButton = true;
+  int _generation = 0;
 
   void get(Future<Res<List<T>>> Function(int) getComics) async {
     if (loadingData) return;
+    final generation = _generation;
     loadingData = true;
     Future.microtask(() => update());
     if (comics == null) {
       var res = await getComics(1);
+      if (generation != _generation) return;
       if (res.error) {
         message = res.errorMessage;
       } else {
@@ -47,6 +50,7 @@ class ComicsPageLogic<T> extends StateController {
       update();
     } else {
       var res = await getComics(current);
+      if (generation != _generation) return;
       if (res.error) {
         message = res.errorMessage;
       } else {
@@ -63,9 +67,11 @@ class ComicsPageLogic<T> extends StateController {
   void loadNextPage(Future<Res<List<T>>> Function(int) getComics) async {
     if (maxPage != null && current >= maxPage!) return;
     if (loadingData) return;
+    final generation = _generation;
     loadingData = true;
     Future.microtask(() => update());
     var res = await getComics(current + 1);
+    if (generation != _generation) return;
     if (res.error) {
       showToast(message: res.errorMessage!);
     } else {
@@ -82,6 +88,7 @@ class ComicsPageLogic<T> extends StateController {
         }
         // 等待一会儿再加载, 避免因为某些错误导致无限加载
         await Future.delayed(const Duration(seconds: 1));
+        if (generation != _generation) return;
       } else {
         _emptyPageCount = 0;
         comics!.addAll(res.data);
@@ -94,6 +101,12 @@ class ComicsPageLogic<T> extends StateController {
 
   @override
   void refresh() {
+    _generation++;
+    current = 1;
+    maxPage = null;
+    _emptyPageCount = 0;
+    dividedComics = null;
+    loadingData = false;
     loading = true;
     comics = null;
     message = null;
