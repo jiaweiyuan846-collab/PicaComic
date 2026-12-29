@@ -18,6 +18,11 @@ void migrateLegacySessions(String root, String database) {
           !folder.existsSync()) {
         continue;
       }
+      final conflict = File('${folder.path}/.migration-conflict');
+      if (FileSystemEntity.typeSync(conflict.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        continue;
+      }
       final entries = folder.listSync(followLinks: false);
       var storage = folder;
       if (entries.length == 1 && entries.single is Directory) {
@@ -36,7 +41,12 @@ void migrateLegacySessions(String root, String database) {
       final records = _decode({
         for (final file in files.keys) file.uri.pathSegments.last: files[file]!,
       });
-      _transfer(database, records);
+      if (!_transfer(database, records)) {
+        // Preserve the originals without letting an explicit logout turn
+        // a known conflict into a seemingly new session on the next launch.
+        conflict.createSync(exclusive: true);
+        continue;
+      }
       // Only remove these exact files if the originals are still unchanged.
       if (files.entries.any((e) => FileSystemEntity.isLinkSync(e.key.path) ||
           e.key.readAsStringSync() != e.value)) {
@@ -108,8 +118,9 @@ List<List<Object?>> _decode(Map<String, String> files) {
   return records;
 }
 
-void _transfer(String path, List<List<Object?>> records) {
-  void verify(Database db) {
+// False is a pre-existing conflict. I/O and verification errors must retry.
+bool _transfer(String path, List<List<Object?>> records) {
+  bool matches(Database db, {bool allowMissing = false}) {
     for (final row in records) {
       final domain = row[2] as String;
       final host = domain.startsWith('.') ? domain.substring(1) : domain;
@@ -117,15 +128,18 @@ void _transfer(String path, List<List<Object?>> records) {
         SELECT name, value, domain, path, expires, secure, httpOnly FROM cookies
         WHERE name = ? AND domain COLLATE NOCASE IN (?, ?) AND path = ?
       ''', [row[0], host, '.$host', row[3]]);
+      if (stored.isEmpty && allowMissing) continue;
       if (stored.length != 1 || !listEquals(stored.first.values.toList(), row)) {
-        throw const FormatException();
+        return false;
       }
     }
+    return true;
   }
 
   final db = sqlite3.open(path, mode: OpenMode.readWrite);
   try {
     db.execute('BEGIN IMMEDIATE');
+    if (!matches(db, allowMissing: true)) return false;
     for (final row in records) {
       db.execute('''
         INSERT OR IGNORE INTO cookies
@@ -133,15 +147,15 @@ void _transfer(String path, List<List<Object?>> records) {
         VALUES (?, ?, ?, ?, ?, ?, ?)
       ''', row);
     }
-    // A different value already in use is a conflict, never overwrite it.
-    verify(db);
+    if (!matches(db)) throw const FormatException();
     db.execute('COMMIT');
   } finally {
     db.dispose();
   }
   final persisted = sqlite3.open(path, mode: OpenMode.readOnly);
   try {
-    verify(persisted);
+    if (!matches(persisted)) throw const FormatException();
+    return true;
   } finally {
     persisted.dispose();
   }

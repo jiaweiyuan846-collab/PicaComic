@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:cookie_jar/cookie_jar.dart' show FileStorage, PersistCookieJar;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/comic_source/built_in/nhentai.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -94,6 +96,31 @@ void main() {
       await checkOldData();
       expect(active.loadForRequest(testHost).length, 1);
       expect(directory(name).existsSync(), isFalse);
+    });
+  }
+
+  for (final name in locations) {
+    test('a conflicting NH session cannot return after logout ($name)', () async {
+      final site = Uri.parse(NhentaiNetwork().baseUrl).replace(path: '/');
+      final legacy = PersistCookieJar(storage: FileStorage(directory(name).path));
+      await legacy.saveFromResponse(site, [
+        Cookie('sessionid', 'old')..path = '/',
+      ]);
+      active.saveFromResponse(site, [Cookie('sessionid', 'new')..path = '/']);
+      await checkOldData();
+      expect(active.loadForRequest(site).single.value == 'new', isTrue);
+      expect(NhentaiNetwork().logged, isTrue);
+
+      active.deleteAll();
+      nhentai.data.remove('account');
+      await nhentai.saveData();
+      await checkOldData();
+      await nhentai.loadData();
+      expect(active.loadForRequest(site).length, 0);
+      expect(NhentaiNetwork().logged, isFalse);
+      expect(nhentai.isLogin, isFalse);
+      expect(directory(name).listSync(recursive: true).whereType<File>()
+          .any((f) => f.uri.pathSegments.last == site.host), isTrue);
     });
   }
 
