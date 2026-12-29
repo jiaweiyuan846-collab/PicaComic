@@ -137,8 +137,13 @@ class JsEngine with _JSEngineApi{
               String key = message["key"];
               String dataKey = message["data_key"];
               var data = message["data"];
+              var instanceId = message["instance_id"];
               var source = ComicSource.sources
                   .firstWhere((element) => element.key == key);
+              if (CustomLoginGate.isSwapping) return null;
+              if (instanceId != null && source.jsInstanceId != instanceId) {
+                return null;
+              }
               source.data[dataKey] = data;
               return _save(source);
             }
@@ -146,9 +151,13 @@ class JsEngine with _JSEngineApi{
             {
               String key = message["key"];
               String dataKey = message["data_key"];
+              var instanceId = message["instance_id"];
               var source = ComicSource.sources
                   .firstWhereOrNull((element) => element.key == key);
-              if (source == null) return null;
+              if (source == null || CustomLoginGate.isSwapping) return null;
+              if (instanceId != null && source.jsInstanceId != instanceId) {
+                return null;
+              }
               source.data.remove(dataKey);
               return _save(source);
             }
@@ -291,6 +300,7 @@ mixin class _JSEngineApi{
   dynamic handleCookieCallback(Map<String, dynamic> data) {
     switch (data["function"]) {
       case "set":
+        if (CustomLoginGate.isSwapping) return null;
         _cookieJar!.saveFromResponse(
             Uri.parse(data["url"]),
             (data["cookies"] as List).map((e) {
@@ -315,6 +325,7 @@ mixin class _JSEngineApi{
           "session": e.expires == null,
         }).toList();
       case "delete":
+        if (CustomLoginGate.isSwapping) return null;
         clearCookies([data["url"]]);
         return null;
     }

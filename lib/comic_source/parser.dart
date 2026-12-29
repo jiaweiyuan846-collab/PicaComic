@@ -75,8 +75,10 @@ class ComicSourceParser {
     _key = key;
     _checkKeyValidation();
 
+    final instanceId = ComicSource.nextJsInstanceId();
     JsEngine().runCode("""
       // Do not return the whole source and its function handles to Dart.
+      this['temp']._instanceId = $instanceId;
       void (ComicSource.sources.$_key = this['temp']);
     """);
 
@@ -113,7 +115,8 @@ class ComicSourceParser {
         url ?? "",
         version ?? "1.0.0",
         commentsLoader,
-        sendCommentFunc);
+        sendCommentFunc)
+      ..jsInstanceId = instanceId;
 
     await source.loadData();
 
@@ -149,17 +152,19 @@ class ComicSourceParser {
     }
 
     Future<Res<bool>> login(account, pwd) async {
-      try {
-        final attempt = ComicSource.find(_key!)!.beginLogin();
-        await JsEngine().runCode("""
-          ComicSource.sources.$_key.account.login(${jsonEncode(account)}, 
-          ${jsonEncode(pwd)})
-        """);
-        return await attempt.save(account, pwd);
-      } catch (e) {
-        log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
-        return const Res.error("Login failed");
-      }
+      return CustomLoginGate.runLogin(_key!, (source) async {
+        try {
+          final attempt = source.beginLogin();
+          await JsEngine().runCode("""
+            ComicSource.sources.$_key.account.login(${jsonEncode(account)},
+            ${jsonEncode(pwd)})
+          """);
+          return await attempt.save(account, pwd);
+        } catch (e) {
+          log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
+          return const Res.error("Login failed");
+        }
+      });
     }
 
     void logout(){

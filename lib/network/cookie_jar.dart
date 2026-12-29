@@ -273,14 +273,39 @@ class AppCookieManager extends CookieManager implements RedirectSession {
   }
 }
 
+class _SqlRedirectSession implements RedirectSession {
+  _SqlRedirectSession(this.cookieJar, this.epoch);
+
+  final CookieJarSql cookieJar;
+  final int epoch;
+
+  @override
+  String forRedirect(Uri from, Uri to, List<String> headers) {
+    if (epoch != CookieManagerSql.sessionEpoch) return '';
+    cookieJar.saveFromResponseCookieHeader(from, headers);
+    return cookieJar.loadForRequestCookieHeader(to);
+  }
+}
+
 class CookieManagerSql extends Interceptor implements RedirectSession {
   final CookieJarSql cookieJar;
 
   CookieManagerSql(this.cookieJar);
 
+  static final _requestEpoch = Expando<int>();
+  static int sessionEpoch = 0;
+
+  static void bumpSessionEpoch() {
+    sessionEpoch++;
+  }
+
   static CookieJarSql? forRequest(RequestOptions request) {
     final session = RedirectSession.forRequest(request);
-    return session is CookieManagerSql ? session.cookieJar : null;
+    return session is _SqlRedirectSession
+        ? session.cookieJar
+        : session is CookieManagerSql
+            ? session.cookieJar
+            : null;
   }
 
   @override
@@ -291,7 +316,9 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    RedirectSession._requests[options] = this;
+    final epoch = sessionEpoch;
+    _requestEpoch[options] = epoch;
+    RedirectSession._requests[options] = _SqlRedirectSession(cookieJar, epoch);
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
     if (cookies.isNotEmpty) {
       options.headers["cookie"] = cookies;
@@ -301,8 +328,10 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    cookieJar.saveFromResponseCookieHeader(
-        response.realUri, response.headers["set-cookie"] ?? []);
+    if (_requestEpoch[response.requestOptions] == sessionEpoch) {
+      cookieJar.saveFromResponseCookieHeader(
+          response.realUri, response.headers["set-cookie"] ?? []);
+    }
     handler.next(response);
   }
 

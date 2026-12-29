@@ -17,6 +17,7 @@ import 'package:pica_comic/tools/io_extensions.dart';
 import '../base.dart';
 import '../foundation/js_engine.dart';
 import '../network/base_comic.dart';
+import '../network/cookie_jar.dart' show CookieManagerSql;
 import '../network/res.dart';
 import 'built_in/ehentai.dart';
 import 'built_in/hitomi.dart';
@@ -89,7 +90,112 @@ class LoginAttempt {
   }
 }
 
+/// Thrown when a backup restore cannot start because a custom source login
+/// did not finish within [CustomLoginGate.restoreWaitTimeout].
+class CustomLoginBusyException implements Exception {
+  CustomLoginBusyException(this.sourceName);
+
+  final String sourceName;
+
+  String get message => "$sourceName 正在登录，请稍后再试";
+
+  @override
+  String toString() => message;
+}
+
+/// Coordinates backup restores with in-flight custom JS source logins/re-logins.
+///
+/// Before touching files on disk, a restore queues any newly arriving custom
+/// logins and waits for already-running custom logins to finish (up to
+/// [restoreWaitTimeout]). Once those settle, it enters the swap phase and bumps
+/// [CookieManagerSql.sessionEpoch] so stale non-login responses cannot write
+/// cookies back into the restored session.
+class CustomLoginGate {
+  static final _inLoginZone = Object();
+  static const defaultTimeout = Duration(seconds: 30);
+
+  static Duration restoreWaitTimeout = defaultTimeout;
+
+  static final _activeLogins = <(String, Completer<void>)>[];
+  static Completer<void>? _restoring;
+  static bool _swapping = false;
+
+  static bool get isRestoring => _restoring != null;
+  static bool get isSwapping => _swapping;
+  static bool get inLoginZone => Zone.current[_inLoginZone] == true;
+
+  static Future<void> waitForRestore() async {
+    while (_restoring != null) {
+      await _restoring!.future;
+    }
+  }
+
+  static Future<Res<bool>> runLogin(
+      String key, Future<Res<bool>> Function(ComicSource source) action) async {
+    if (inLoginZone) {
+      final source = ComicSource.find(key);
+      if (source == null) return const Res.error('Comic source unavailable');
+      return action(source);
+    }
+    await waitForRestore();
+    final source = ComicSource.find(key);
+    if (source == null) return const Res.error('Comic source unavailable');
+    final entry = (source.name, Completer<void>());
+    _activeLogins.add(entry);
+    try {
+      return await runZoned(() => action(source),
+          zoneValues: {_inLoginZone: true});
+    } finally {
+      _activeLogins.remove(entry);
+      if (!entry.$2.isCompleted) entry.$2.complete();
+    }
+  }
+
+  static Future<void Function()> beginRestore() async {
+    while (_restoring != null) {
+      await _restoring!.future;
+    }
+    final gate = Completer<void>();
+    _restoring = gate;
+    var released = false;
+    void release() {
+      if (released) return;
+      released = true;
+      _swapping = false;
+      if (identical(_restoring, gate)) _restoring = null;
+      if (!gate.isCompleted) gate.complete();
+    }
+
+    final deadline = DateTime.now().add(restoreWaitTimeout);
+    while (_activeLogins.isNotEmpty) {
+      final pending = _activeLogins.map((e) => e.$2.future).toList();
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        final name = _activeLogins.first.$1;
+        release();
+        throw CustomLoginBusyException(name);
+      }
+      try {
+        await Future.wait(pending).timeout(remaining);
+      } on TimeoutException {
+        if (_activeLogins.isNotEmpty) {
+          final name = _activeLogins.first.$1;
+          release();
+          throw CustomLoginBusyException(name);
+        }
+      }
+    }
+
+    _swapping = true;
+    CookieManagerSql.bumpSessionEpoch();
+    return release;
+  }
+}
+
 class ComicSource {
+  static int _nextJsInstanceId = 0;
+  static int nextJsInstanceId() => ++_nextJsInstanceId;
+
   static final builtIn = [picacg, ehentai, jm, hitomi, htManga, nhentai];
 
   static List<ComicSource> sources = [];
@@ -195,6 +301,7 @@ class ComicSource {
   static final _loginScope = Object();
   Object? _attempt;
   Map<String, dynamic> _data = {};
+  int? jsInstanceId;
 
   bool get loginIsCurrent {
     final request = Zone.current[_loginScope] as (String, Object)?;
@@ -224,6 +331,14 @@ class ComicSource {
   }
 
   Future<Res<bool>> login(String username, String password) async {
+    if (!isBuiltIn &&
+        CustomLoginGate.isRestoring &&
+        !CustomLoginGate.inLoginZone) {
+      await CustomLoginGate.waitForRestore();
+      final current = ComicSource.find(key);
+      if (current == null) return const Res.error('Comic source unavailable');
+      return current.login(username, password);
+    }
     final attempt = _attempt = Object();
     try {
       final result = await runZoned(() => account!.login!(username, password),
@@ -326,6 +441,14 @@ class ComicSource {
           current[1] == saved[1]);
 
   Future<bool> reLogin() async {
+    if (!isBuiltIn &&
+        CustomLoginGate.isRestoring &&
+        !CustomLoginGate.inLoginZone) {
+      await CustomLoginGate.waitForRestore();
+      final current = ComicSource.find(key);
+      if (current == null) return false;
+      return current.reLogin();
+    }
     final saved = data['account'];
     if (account?.login == null || account?.allowReLogin != true ||
         saved is! List || saved.length != 2 ||

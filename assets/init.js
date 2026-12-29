@@ -554,7 +554,8 @@ class ComicSource {
             method: 'save_data',
             key: this.key,
             data_key: dataKey,
-            data: data
+            data: data,
+            instance_id: this._instanceId
         })
     }
 
@@ -567,6 +568,7 @@ class ComicSource {
             method: 'delete_data',
             key: this.key,
             data_key: dataKey,
+            instance_id: this._instanceId
         })
     }
 

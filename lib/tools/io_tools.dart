@@ -1204,6 +1204,7 @@ Future<bool> importData(
     Log.error("importData", "$e\n$s");
     importMessage = switch (e) {
       _ImportRollbackPreserved() => e.message,
+      CustomLoginBusyException() => e.message,
       UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
       FormatException() => "文件已损坏, 当前的数据未改动".tl,
       StateError() => e.message,
@@ -1258,6 +1259,7 @@ Future<Map<String, dynamic>> importBackup(String file,
   void Function()? undoCookies;
   void Function()? undoSources;
   void Function(bool rollback)? finishJmSession;
+  void Function()? endRestore;
   var willTouchSessions = false;
   final previousHtBaseUrl = HtmangaNetwork.baseUrl;
   var keepStaging = false;
@@ -1367,6 +1369,7 @@ Future<Map<String, dynamic>> importBackup(String file,
         (!keepSettings && version > int.parse(appdata.settings[46]));
     willTouchSessions = useSettings;
     if (willTouchSessions) {
+      endRestore = await CustomLoginGate.beginRestore();
       ComicSource.cancelAllLogins();
       EhNetwork.cancelPending();
       finishJmSession = JmNetwork.suspendSessions();
@@ -1464,8 +1467,11 @@ Future<Map<String, dynamic>> importBackup(String file,
       finishJmSession(!sourcesUndoFailed);
       finishJmSession = null;
     }
-    if (willTouchSessions) {
+    if (willTouchSessions && endRestore != null) {
       await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
+    }
+    if (err is CustomLoginBusyException) {
+      importMessage = err.message;
     }
     if (cookiesUndoFailed || sourcesUndoFailed) {
       final preserved = _preserveFailedRollback(
@@ -1484,6 +1490,7 @@ Future<Map<String, dynamic>> importBackup(String file,
     }
     rethrow;
   } finally {
+    endRestore?.call();
     await finishLibrary?.call(false);
     if (!keepStaging) {
       await Directory(staging).deleteIgnoreError(recursive: true);
