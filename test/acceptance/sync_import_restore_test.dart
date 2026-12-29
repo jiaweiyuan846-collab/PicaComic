@@ -624,6 +624,18 @@ void main() {
       expect(result.errorMessage, isNotEmpty);
     });
 
+    test('reading a favorite changes only that source with the same id', () {
+      final fav = LocalFavoritesManager();
+      final folder = fav.createFolderWith('Read order', [
+        makeFavorite('same'),
+        makeFavorite('same', type: 2),
+      ]);
+      fav.onReadEnd('same', FavoriteType.picacg);
+      expect(fav.getComic(folder, 'same', FavoriteType.jm).time, '2024-01-01 00:00:00');
+      expect(fav.getComic(folder, 'same', FavoriteType.picacg).time,
+          isNot('2024-01-01 00:00:00'));
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();

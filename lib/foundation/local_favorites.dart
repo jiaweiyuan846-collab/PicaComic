@@ -1332,12 +1332,10 @@ class LocalFavoritesManager {
             updateLocationSql = "display_order = ${minValue(folder) - 1},";
           }
           _db.execute("""
-            UPDATE "$folder"
-            SET 
-              $updateLocationSql
-              time = '$newTime'
-            WHERE target == '${target.toParam}';
-          """);
+            UPDATE "${folder.replaceAll('"', '""')}"
+            SET $updateLocationSql time = ?
+            WHERE target = ? AND type = ?;
+          """, [newTime, target, type.key]);
         }
       });
       _modifiedAfterLastCache = true;
