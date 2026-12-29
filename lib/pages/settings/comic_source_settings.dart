@@ -152,9 +152,13 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   }
 
   void delete(ComicSource source) {
-    showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () {
-      var file = File(source.filePath);
-      file.delete();
+    showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () async {
+      try {
+        await File(source.filePath).delete();
+      } on FileSystemException {
+        showToast(message: "删除失败".tl);
+        return;
+      }
       ComicSource.sources.remove(source);
       _validatePages();
       MyApp.updater?.call();
