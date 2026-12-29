@@ -78,4 +78,28 @@ void main() {
     expect(result.subData, 5);
     expect(result.data.single.lang, 'Unknown');
   });
+
+  for (final add in [false, true]) {
+    test('NH favorite rejects login redirects and unconfirmed data ($add)',
+        () async {
+      var step = 0;
+      server.listen((request) async {
+        await request.drain<void>();
+        if (step == 0) {
+          request.response
+            ..statusCode = 302
+            ..headers.set('location', '/login/');
+        } else {
+          request.response.write(step == 1 ? '{}' : '{"favorite":$add}');
+        }
+        await request.response.close();
+      });
+      for (; step <= 2; step++) {
+        final result = await (add
+            ? client.favoriteComic('1', 'sample')
+            : client.unfavoriteComic('1', 'sample'));
+        expect(result.error, step != 2);
+      }
+    });
+  }
 }

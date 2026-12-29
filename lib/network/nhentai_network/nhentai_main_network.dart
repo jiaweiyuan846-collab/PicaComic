@@ -90,7 +90,11 @@ class NhentaiNetwork {
       await init();
     }
     try {
-      var res = await dio.post<String>(url, data: data, options: Options(headers: headers));
+      final res = await dio.post<String>(url, data: data,
+          options: Options(headers: headers, followRedirects: false));
+      if (res.statusCode != 200 || res.data == null || res.data!.isEmpty) {
+        return const Res.error('Favorite change was not confirmed');
+      }
       return Res(res.data);
     } catch (e) {
       return Res(null, errorMessage: e.toString());
@@ -390,30 +394,27 @@ class NhentaiNetwork {
     }
   }
 
-  Future<Res<bool>> favoriteComic(String id, String token) async {
-    var res = await post("$baseUrl/api/gallery/$id/favorite", null, {
-      "Referer": "$baseUrl/g/$id",
-      "X-Csrftoken": token,
-      "X-Requested-With": "XMLHttpRequest"
-    });
-    if (res.error) {
-      return Res.fromErrorRes(res);
-    } else {
-      return const Res(true);
-    }
-  }
+  Future<Res<bool>> favoriteComic(String id, String token) =>
+      _changeFavorite(id, token, true);
 
-  Future<Res<bool>> unfavoriteComic(String id, String token) async {
-    var res = await post("$baseUrl/api/gallery/$id/unfavorite", null, {
+  Future<Res<bool>> unfavoriteComic(String id, String token) =>
+      _changeFavorite(id, token, false);
+
+  Future<Res<bool>> _changeFavorite(String id, String token, bool add) async {
+    final action = add ? 'favorite' : 'unfavorite';
+    final res = await post("$baseUrl/api/gallery/$id/$action", null, {
       "Referer": "$baseUrl/g/$id",
       "X-Csrftoken": token,
       "X-Requested-With": "XMLHttpRequest"
     });
-    if (res.error) {
-      return Res.fromErrorRes(res);
-    } else {
-      return const Res(true);
+    if (res.error) return Res.fromErrorRes(res);
+    try {
+      final data = jsonDecode(res.data);
+      if (data is Map && data['favorite'] == add) return const Res(true);
+    } on FormatException {
+      // A login page can also arrive as a successful HTTP response.
     }
+    return const Res.error('Favorite change was not confirmed');
   }
 
   Future<Res<List<NhentaiComicBrief>>> getCategoryComics(
