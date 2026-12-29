@@ -193,6 +193,18 @@ void main() {
       expect(Directory('${dir.path}/.pica-hd-work').existsSync(), isFalse);
     });
 
+    test('R09 a later page changed in place is never sent', () async {
+      final sent = <int>[];
+      await expectLater(replace((data, c) {
+        sent.add(data.first);
+        final before = pages[1].lastModifiedSync();
+        pages[1]..writeAsBytesSync([44])..setLastModifiedSync(before);
+        return enhance(data, c);
+      }), throwsA(isA<HdError>()));
+      expect(sent, [0]);
+      expect(pages[1].readAsBytesSync(), [44]);
+    });
+
     test('R10 changing the page while marking prevents the final rename', () async {
       (lib.marks as Marks).beforeAdd = () => pages.first.writeAsBytesSync([77]);
       await expectLater(replace(enhance), throwsA(isA<HdError>()));

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/hd/client.dart';
+import 'package:pica_comic/hd/library.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
@@ -18,6 +20,14 @@ import 'package:pica_comic/tools/ios_files_backup.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'sync_harness.dart';
+
+class _Marks implements HdMarks {
+  final added = <String>[];
+  @override
+  bool contains(String digest) => false;
+  @override
+  void add(String digest) => added.add(digest);
+}
 
 void main() {
   final manager = DownloadManager();
@@ -325,6 +335,38 @@ void main() {
     await copyBooks();
     expectDirBytesEqual(folder, before);
   });
+
+  for (final switchRoot in [false, true]) {
+    test('R09 replacing the book with identical first page stops HD (switchRoot=$switchRoot)', () async {
+      record('original', 'shared');
+      page('shared', 1).writeAsBytesSync([...png, 1]);
+      final first = page('shared');
+      final second = page('shared', 1);
+      final marks = _Marks();
+      final lib = HdLibrary(scratch, scratch, () async => 1024 * mib, marks);
+      final sent = <int>[];
+      await expectLater(lib.batch(manager.path!, {'src-original': 'shared'},
+          (bytes, _) async {
+        sent.add(bytes.last);
+        if (sent.length == 1) {
+          if (switchRoot) {
+            await openLibrary();
+          } else {
+            final db = sqlite3.open('${manager.path}/download.db');
+            db.execute('DELETE FROM download');
+            db.dispose();
+          }
+          record('replacement', 'shared');
+          page('shared', 1).writeAsBytesSync([...png, 44]);
+        }
+        return Uint8List.fromList([...png, 55]);
+      }, HdCancel(), (_, __, ___, ____) {}, replace: true), throwsA(isA<HdError>()));
+      expect(sent, [0]);
+      expect(first.readAsBytesSync(), [...png, 0]);
+      expect(second.readAsBytesSync(), [...png, switchRoot ? 1 : 44]);
+      expect(marks.added, isEmpty);
+    });
+  }
 
   test('R09 HD size completion cannot resurrect a removed book', () async {
     record('gone');

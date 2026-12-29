@@ -1298,6 +1298,23 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool isQueued(String id) =>
       _finishing.followedBy(downloading).any((e) => e.id == id);
 
+  /// Pin the database instance and each selected record for a long-running
+  /// operation. A library restore may reuse a directory and even a book id.
+  bool Function(String id) captureBooks(String root, Map<String, String> books) {
+    final db = _db;
+    if (db == null || root != path || _changingPath) return (_) => false;
+    (String, int, String)? read(String id) {
+      final row = db.select(
+          'SELECT directory, time, json FROM download WHERE id = ?', [id]).firstOrNull;
+      if (row == null || sanitizeFileName(row['directory']) != books[id]) return null;
+      return (row['directory'] as String, row['time'] as int, row['json'] as String);
+    }
+
+    final before = {for (final id in books.keys) id: read(id)};
+    return (id) => identical(db, _db) && path == root && !_changingPath &&
+        before[id] != null && read(id) == before[id] && !isQueued(id);
+  }
+
   /// Capture the books before the first asynchronous step of a batch.
   Future<void> Function() preparePagesReplaced(Iterable<String> ids) {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);

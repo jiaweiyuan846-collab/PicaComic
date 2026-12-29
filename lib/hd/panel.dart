@@ -113,6 +113,7 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
     }
     final root = dm.path!;
     final folders = {for (final id in widget.books) id: dm.getDirectory(id)};
+    final current = dm.captureBooks(root, folders);
     final finish = replace ? dm.preparePagesReplaced(folders.keys) : null;
     final lib = await HdLibrary.local;
     if (dm.path != root) throw const HdError('下载目录已更改');
@@ -135,7 +136,7 @@ class _HdPanelState extends State<HdPanel> with WidgetsBindingObserver {
             message = s;
           });
         }
-      }, replace: replace);
+      }, replace: replace, current: current);
     } finally {
       cancelKeepScreenOn();
       try {
