@@ -740,18 +740,18 @@ class EhNetwork {
   Set<String> loadingReaderLinks = {};
 
   Future<Res<String>> getReaderLink(String gLink, int page) async {
-    var res = await _getReaderLinks(gLink, 1);
-    if (page <= res.data.length) {
-      return Res(res.data[page - 1]);
-    }
-    var urlsOnePage = res.data.length;
-
-    final shouldLoadPage = (page - 1) ~/ urlsOnePage + 1;
-    final urlsRes = (await _getReaderLinks(gLink, shouldLoadPage));
-    if (urlsRes.error) {
-      return Res.fromErrorRes(urlsRes);
-    }
-    return Res(urlsRes.data[(page - 1) % urlsOnePage]);
+    if (page < 1) return const Res.error('Invalid page');
+    final first = await _getReaderLinks(gLink, 1);
+    if (first.error) return Res.fromErrorRes(first);
+    final size = first.data.length;
+    if (size == 0) return const Res.error('No reader links');
+    final urls = page <= size
+        ? first
+        : await _getReaderLinks(gLink, (page - 1) ~/ size + 1);
+    if (urls.error) return Res.fromErrorRes(urls);
+    final link = urls.data.elementAtOrNull((page - 1) % size);
+    if (link == null || link.isEmpty) return const Res.error('No reader link');
+    return Res(link);
   }
 
   /// page starts from 1
@@ -764,12 +764,9 @@ class EhNetwork {
       await Future.delayed(const Duration(milliseconds: 200));
     }
     loadingReaderLinks.add(url);
-    var res = await request(url);
-    loadingReaderLinks.remove(url);
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
     try {
+      final res = await request(url);
+      if (res.error) return Res.fromErrorRes(res);
       var urls_ = <String>[];
       var temp = parse(res.data);
       var links = temp.querySelectorAll("div#gdt > a");
@@ -780,6 +777,8 @@ class EhNetwork {
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
       return Res(null, errorMessage: e.toString());
+    } finally {
+      loadingReaderLinks.remove(url);
     }
   }
 

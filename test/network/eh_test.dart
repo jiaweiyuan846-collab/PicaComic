@@ -1,0 +1,63 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/network/cache_network.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/eh_network/eh_main_network.dart';
+import 'package:pica_comic/network/res.dart';
+
+import '../fake_webdav.dart';
+
+class _Eh extends EhNetwork {
+  _Eh() : super.create();
+
+  final pages = <String, Res<String>>{};
+  bool failOnce = false;
+
+  @override
+  Future<Res<String>> request(String url,
+      {Map<String, String>? headers,
+      CacheExpiredTime expiredTime = CacheExpiredTime.short,
+      bool setNW = true}) async {
+    if (failOnce) {
+      failOnce = false;
+      throw StateError('read failed');
+    }
+    return pages[url] ?? const Res.error('offline');
+  }
+}
+
+void main() {
+  late _Eh source;
+  setUpAll(() async {
+    final root = await initTestApp();
+    SingleInstanceCookieJar(':memory:');
+    addTearDown(() {
+      SingleInstanceCookieJar.instance!.dispose();
+      root.deleteSync(recursive: true);
+    });
+  });
+  setUp(() => source = _Eh());
+
+  test('reader link lookup handles failed, empty and out-of-range pages',
+      () async {
+    expect((await source.getReaderLink('book', 1)).errorMessage, 'offline');
+    source.pages['book'] = const Res('<div id="gdt"></div>');
+    expect((await source.getReaderLink('book', 1)).error, isTrue);
+    source.pages['book'] = const Res(
+        '<div id="gdt"><a href="one"></a><a href="two"></a></div>');
+    source.pages['book?p=1'] = const Res('<div id="gdt"><a href="three"></a></div>');
+    expect((await source.getReaderLink('book', 3)).data, 'three');
+    expect((await source.getReaderLink('book', 4)).error, isTrue);
+    expect((await source.getReaderLink('book', 0)).error, isTrue);
+  });
+
+  test('an exception cannot leave reader requests waiting forever', () async {
+    source.failOnce = true;
+    try {
+      await source.getReaderLink('book', 1);
+    } on StateError {
+      // The request failed before it could produce a result.
+    }
+    expect(source.loadingReaderLinks, isEmpty);
+    expect((await source.getReaderLink('book', 1)).errorMessage, 'offline');
+  });
+}
