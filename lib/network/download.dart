@@ -613,7 +613,8 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
       // Only these, the user can have a folder with such a name as well.
       for (final row in _db!.select("SELECT staged FROM pending_delete")) {
-        owned.add(row["staged"]);
+        final staged = row["staged"];
+        if (staged is String && _isStagedName(staged)) owned.add(staged);
       }
       final names = {for (final item in incoming.listSync()) item.name};
       // An empty incoming index must never replace the user's books. Bring
@@ -638,7 +639,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         for (final task in queue) {
           final folder = task.directory;
           if (folder == null) continue;
-          if (folder == '.' || folder == '..' || folder.isEmpty ||
+          if (!isLibraryFolderName(folder) ||
               sanitizeFileName(folder) != folder ||
               FileSystemEntity.typeSync("$root/$folder", followLinks: false) !=
                   FileSystemEntityType.notFound) {
@@ -1171,6 +1172,11 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   static const _pendingDeletePrefix = '.pica-del-';
 
+  static bool _isStagedName(String name) =>
+      name.startsWith(_pendingDeletePrefix) &&
+      name.length > _pendingDeletePrefix.length &&
+      isLibraryFolderName(name);
+
   /// Atomically rename [source] into a `.pica-del-*` directory at the library
   /// root after recording the intent in `pending_delete`. If renaming fails
   /// (e.g. a file is locked on Windows), cleans up the intent row and rethrows
@@ -1241,6 +1247,14 @@ class DownloadManager with _DownloadDb implements Listenable {
       final target = row['target'] as String;
       final id = row['id'] as String;
       final ep = row['ep'] as int?;
+      final parts = target.split('/');
+      if (!_isStagedName(staged) ||
+          !isLibraryFolderName(parts.first) ||
+          (ep == null
+              ? parts.length != 1
+              : ep < 0 || parts.length != 2 || parts.last != '${ep + 1}')) {
+        continue;
+      }
       final stagedDir = Directory('$path/$staged');
       final origDir = Directory('$path/$target');
 

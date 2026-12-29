@@ -97,12 +97,16 @@ extension DirectoryExtension on Directory{
   }
 }
 
+bool isLibraryFolderName(String name) =>
+    name.trim().replaceAll('.', '').isNotEmpty &&
+    !RegExp(r'[/\\:\x00-\x1f]').hasMatch(name);
+
 String sanitizeFileName(String fileName) {
   const maxLength = 255;
   final invalidChars = RegExp(r'[<>:"/\\|?*]');
   final sanitizedFileName = fileName.replaceAll(invalidChars, ' ');
   var trimmedFileName = sanitizedFileName.trim();
-  if (trimmedFileName.isEmpty) {
+  if (trimmedFileName.replaceAll('.', '').isEmpty) {
     throw Exception('Invalid File Name: Empty length.');
   }
   while(true){

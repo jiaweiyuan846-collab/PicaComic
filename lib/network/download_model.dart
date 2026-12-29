@@ -523,6 +523,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       });
     }
     directory = map["directory"];
+    if (directory != null && !isLibraryFolderName(directory!)) {
+      throw const FormatException("Invalid download folder");
+    }
     final finishing = map["finishingAt"];
     finishingAt = finishing is int ? finishing : null;
   }

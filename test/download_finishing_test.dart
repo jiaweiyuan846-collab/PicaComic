@@ -290,6 +290,26 @@ void main() {
     expect(out.readAsBytesSync().take(4), '%PDF'.codeUnits);
   });
 
+  test('stale deletion metadata cannot remove a normal book directory', () async {
+    addComic().onFinish!();
+    await settle();
+    manager.dispose();
+    final db = sqlite3.open('${manager.path}/download.db');
+    db.execute("INSERT INTO pending_delete VALUES ('Finishing','Old','old',NULL)");
+    db.dispose();
+    await manager.init();
+    expect(manager.getImage('Ht201', 0, 0).readAsBytesSync(), png);
+  });
+
+  test('a restored task directory must be a single library folder', () async {
+    final map = addComic().toMap();
+    for (final name in ['.', '..', 'Book/chapter', 'Book\\chapter', '']) {
+      map['directory'] = name;
+      expect(() => downloadingItemFromMap(map, () {}, () {}, () async {}),
+          throwsFormatException);
+    }
+  });
+
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
     await settle();
