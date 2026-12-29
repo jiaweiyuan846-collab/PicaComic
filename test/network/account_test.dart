@@ -100,4 +100,27 @@ void main() {
     expect(result.error, isTrue);
     expect(htManga.isLogin, isFalse);
   });
+
+  test('missing or invalid stored account cannot start re-login', () async {
+    for (final value in ['ok', [], ['sample'], ['sample', null]]) {
+      final source = ComicSource.named(
+        name: 'fake',
+        key: 'fake',
+        filePath: 'test',
+        account: AccountConfig.named(
+          logout: () {},
+          login: (name, input) async => const Res(true),
+        ),
+      );
+      source.data['account'] = value;
+      expect(await source.reLogin(), isFalse);
+    }
+  });
+
+  test('reloading after source data disappears clears the old session', () async {
+    final source = ComicSource.named(name: 'fake', key: 'fake', filePath: 'test');
+    source.data['account'] = 'ok';
+    await source.loadData();
+    expect(source.isLogin, isFalse);
+  });
 }

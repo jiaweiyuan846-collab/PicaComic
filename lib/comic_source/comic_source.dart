@@ -163,6 +163,9 @@ class ComicSource {
     var file = File("${App.dataPath}/comic_source/$key.data");
     if (await file.exists()) {
       data = Map.from(jsonDecode(await file.readAsString()));
+    } else {
+      // The same built-in instance is reused after a restore.
+      data = {};
     }
   }
 
@@ -175,15 +178,18 @@ class ComicSource {
   }
 
   Future<bool> reLogin() async {
-    if (data["account"] == null) {
+    final saved = data['account'];
+    final login = account?.login;
+    if (login == null || account?.allowReLogin != true ||
+        saved is! List || saved.length != 2 ||
+        saved[0] is! String || saved[1] is! String) {
       return false;
     }
-    final List accountData = data["account"];
-    var res = await account!.login!(accountData[0], accountData[1]);
+    final res = await login(saved[0], saved[1]);
     if (res.error) {
-      Log.error("Failed to re-login", res.errorMessage ?? "Error");
+      Log.error("Failed to re-login", "Login rejected");
     }
-    return !res.error;
+    return res.success && res.dataOrNull == true;
   }
 
   // only for built-in comic sources
