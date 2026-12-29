@@ -196,16 +196,13 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     final Response<Uint8List> res;
     final dio = logDio();
     try {
-      res = await dio
-          .get<Uint8List>(cover,
-              options: Options(responseType: ResponseType.bytes, headers: headers))
-          .timeout(const Duration(seconds: 10));
+      // logDio limits connection and idle time. A slow response can still
+      // make progress beyond a fixed wall-clock deadline.
+      res = await dio.get<Uint8List>(cover,
+          options: Options(responseType: ResponseType.bytes, headers: headers));
     } on DioException catch (e) {
       LogManager.addLog(LogLevel.warning, "Download",
           "There is no cover (${e.response?.statusCode ?? e.type.name})");
-      return;
-    } on TimeoutException {
-      LogManager.addLog(LogLevel.warning, "Download", "Cover request timed out");
       return;
     } finally {
       dio.close(force: true);

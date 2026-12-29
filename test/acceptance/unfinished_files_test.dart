@@ -415,6 +415,23 @@ void main() {
       }
     });
 
+    test('R13 a slow but progressing cover still reaches disk', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final response = request.response;
+        response.contentLength = png.length;
+        response.add(png.take(10).toList());
+        await response.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 11300));
+        response.add(png.skip(10).toList());
+        await response.close();
+      });
+      final item = _Item('slow', cover: 'http://127.0.0.1:${server.port}/cover');
+      await item.downloadCover();
+      expect(File('${item.path}/cover.jpg').readAsBytesSync(), png);
+    });
+
     test('a disconnected cover server does not abort the download', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
