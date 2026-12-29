@@ -9,6 +9,25 @@ import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
 
 import '../fake_webdav.dart';
 
+class _Offline extends Fake implements HttpClient {
+  int calls = 0;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  set idleTimeout(Duration value) {}
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    calls++;
+    throw const SocketException('offline');
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   setUpAll(() async {
     final root = await initTestApp();
@@ -59,4 +78,20 @@ void main() {
     await htManga.loadData();
     expect(htManga.data['name'] == 'sample', isTrue);
   });
+
+  for (final folder in [false, true]) {
+    test('HT delete is not retried after a connection error (folder=$folder)',
+        () async {
+      final offline = _Offline();
+      appdata.settings[31] = 'https://example.invalid';
+      await HttpOverrides.runZoned(() async {
+        if (folder) {
+          expect(await HtmangaNetwork().deleteFolder('1'), isFalse);
+        } else {
+          expect((await HtmangaNetwork().delFavorite('1')).error, isTrue);
+        }
+      }, createHttpClient: (_) => offline);
+      expect(offline.calls, 1);
+    });
+  }
 }

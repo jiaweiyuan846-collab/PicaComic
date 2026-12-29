@@ -31,12 +31,12 @@ class HtmangaNetwork {
 
   ///基本的Get请求
   Future<Res<String>> get(String url,
-      {bool cache = true, Map<String, String>? headers}) async {
+      {bool cache = true, bool retry = true, Map<String, String>? headers}) async {
     var dio = CachedNetwork();
     try {
       var res = await dio.get(
           url,
-          BaseOptions(headers: {
+          BaseOptions(extra: {if (!retry) AppHttpAdapter.noRetry: true}, headers: {
             "User-Agent": webUA,
             if (headers != null) ...headers
           }),
@@ -396,7 +396,7 @@ class HtmangaNetwork {
   Future<bool> deleteFolder(String id) async => !(await get(
           "$baseUrl/users-favclass_del-id-$id.html"
           "?ajax=true&_t=${Random.secure().nextDouble()}",
-          cache: false))
+          cache: false, retry: false))
       .error;
 
   Future<Res<bool>> addFavorite(String comicId, String folderId) async {
@@ -412,7 +412,7 @@ class HtmangaNetwork {
     var res = await get(
       "$baseUrl/users-fav_del-id-$favoriteId.html?"
       "ajax=true&_t=${Random.secure().nextDouble()}",
-      cache: false,
+      cache: false, retry: false,
     );
     if (res.error) {
       return Res(null, errorMessage: res.errorMessage);

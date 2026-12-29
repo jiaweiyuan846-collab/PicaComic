@@ -86,6 +86,9 @@ class AppHttpAdapter implements HttpClientAdapter{
   /// 收到过的回应的数量, 包含错误的状态码. 请求失败时不变则没有连上服务器
   static int responses = 0;
 
+  /// A few source APIs perform a write with GET.
+  static const noRetry = 'pica.noRetry';
+
   static Future<HttpClientAdapter> createAdapter(bool http2) async{
     return http2 ? Http2Adapter(ConnectionManager(
       idleTimeout: const Duration(seconds: 15),
@@ -161,7 +164,7 @@ class AppHttpAdapter implements HttpClientAdapter{
                   DioExceptionType.receiveTimeout,
                   DioExceptionType.connectionError,
                 }.contains(e.type);
-        if (!transient || attempt > 0 ||
+        if (!transient || attempt > 0 || o.extra[noRetry] == true ||
             requestStream != null ||
             (o.method != 'GET' && o.method != 'HEAD')) {
           rethrow;
