@@ -245,7 +245,7 @@ class JmNetwork {
       {Map<String, String>? header,
       CacheExpiredTime expiredTime = CacheExpiredTime.long,
       bool isRetry = false}) async {
-    while (_performingLogin) {
+    while (_performingLogin && !isRetry) {
       await Future.delayed(const Duration(milliseconds: 100));
     }
 
@@ -334,23 +334,23 @@ class JmNetwork {
   }
 
   Future<void> updateImgUrl(int index) async {
+    final previous = appdata.settings[86];
     try {
-      var res = await get(
-          "$baseUrl/setting?app_img_shunt=$index"
-      );
-      var url = res.data["img_host"];
-      appdata.settings[86] = url;
-      appdata.updateSettings();
-      LogManager.addLog(LogLevel.info, "Network", "Updated JM Image URL: $url");
-    } on DioException catch (e) {
-      if (kDebugMode) {
-        print(e);
+      // This request already follows a login. A second refusal is final.
+      final res = await get("$baseUrl/setting?app_img_shunt=$index",
+          isRetry: _performingLogin);
+      final data = res.dataOrNull;
+      final host = data is Map ? data['img_host'] : null;
+      if (res.error || host is! String || host.trim().isEmpty) {
+        throw StateError('Invalid image settings');
       }
-    } catch (e, s) {
-      if (kDebugMode) {
-        print(e);
-      }
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      appdata.settings[86] = host;
+      await appdata.updateSettings();
+    } catch (e) {
+      appdata.settings[86] = previous;
+      if (_performingLogin) rethrow;
+      LogManager.addLog(LogLevel.error, "Network",
+          "Failed to update image settings (${e.runtimeType})");
     }
   }
 
@@ -735,6 +735,7 @@ class JmNetwork {
 
   Future<Res<bool>> login(String account, String pwd) async {
 
+    final previous = appdata.settings[17];
     if (appdata.settings[15] == "1") {
       var i = await selectDomain();
       if (i != null) {
@@ -743,6 +744,7 @@ class JmNetwork {
       }
     }
     _performingLogin = true;
+    var confirmed = false;
     try {
       var res = await post("$baseUrl/login",
           "username=${Uri.encodeComponent(account)}&password=${Uri.encodeComponent(pwd)}");
@@ -757,15 +759,18 @@ class JmNetwork {
           (int.tryParse('$uid') ?? 0) <= 0) {
         return const Res.error("Invalid login response");
       }
+      await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+      confirmed = true;
       jm.data['name'] = name;
       jm.data['id'] = uid;
-      appdata.writeData();
+    } catch (_) {
+      return const Res.error("Failed to confirm login");
     } finally {
+      if (!confirmed) appdata.settings[17] = previous;
       _performingLogin = false;
     }
-    await updateImgUrl(int.parse(appdata.settings[37]) + 1);
     if (appdata.settings[88] == "1") {
-      var res = await dailyChk();
+      var res = await dailyChk(afterLogin: true);
       LogManager.addLog(
           res.error ? LogLevel.error : LogLevel.info,
           "Network",
@@ -1042,10 +1047,10 @@ class JmNetwork {
     }
   }
 
-  Future<Res<bool>> dailyChk() async {
+  Future<Res<bool>> dailyChk({bool afterLogin = false}) async {
     try {
       var res = await get(
-          "$baseUrl/daily?user_id=${jm.data['id']}");
+          "$baseUrl/daily?user_id=${jm.data['id']}", isRetry: afterLogin);
       var dailyId = res.data['daily_id'];
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);

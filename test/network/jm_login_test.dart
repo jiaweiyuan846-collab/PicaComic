@@ -28,6 +28,20 @@ class _Login extends JmNetwork {
   Future<void> updateImgUrl(int index) async {}
 }
 
+class _RejectedSettings extends JmNetwork {
+  _RejectedSettings(this.baseUrl) : super.create();
+
+  @override
+  final String baseUrl;
+  int attempts = 0;
+
+  @override
+  Future<Res<dynamic>> post(String url, String data) async {
+    if (++attempts >= 4) return const Res.error('test stop');
+    return const Res({'username': 'sample', 'uid': 2});
+  }
+}
+
 void main() {
   final original = jmNetwork;
   setUpAll(() async {
@@ -66,5 +80,23 @@ void main() {
       expect(jm.data['id'] == before['id'], isTrue);
       expect(identical(jm.data['account'], before['account']), isTrue);
     }
+  });
+
+  test('persistent denial after JM sign-in stops at one refresh', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final client = _RejectedSettings('http://127.0.0.1:${server.port}');
+    jmNetwork = client;
+    server.listen((request) async {
+      request.response
+        ..headers.contentType = ContentType.json
+        ..statusCode = 401
+        ..write('{"errorMsg":"請先登入會員"}');
+      await request.response.close();
+    });
+    final result = await client.get('${client.baseUrl}/read');
+    expect(result.error, isTrue);
+    expect(client.attempts, 1);
+    expect(jm.data['name'] == 'before', isTrue);
   });
 }
