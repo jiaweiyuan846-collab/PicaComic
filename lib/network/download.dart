@@ -337,12 +337,28 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  static List<DownloadingItem> _backupQueue(Directory staged) {
+    final file = File("${staged.path}/newDownload.json");
+    if (!file.existsSync()) return const [];
+    try {
+      final tasks = jsonDecode(file.readAsStringSync())["downloading"] as List;
+      return [
+        for (final task in tasks)
+          downloadingItemFromMap(task, () {}, () {}, () async {})
+      ];
+    } on FileSystemException {
+      rethrow;
+    } catch (_) {
+      throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+    }
+  }
+
   /// Open the unpacked library in [staged] like [init] does, and check that
   /// every finished comic can be read. Throws an [UnusableLibrary] if not, or
   /// an [IncompleteLibrary] if that is only because some have missing pages.
   ///
   /// Libraries of old versions without a database get one here.
-  /// Returns false if there are no finished comics.
+  /// Returns false if neither finished comics nor queued downloads exist.
   static Future<bool> checkLibrary(Directory staged) async {
     final hadIndex = File("${staged.path}/download.db").existsSync();
     final manager = DownloadManager._create()..path = staged.path;
@@ -367,6 +383,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (isDeviceError(e)) rethrow;
         throw UnusableLibrary("备份的下载索引无法打开".tl);
       }
+      final queued = rows.isEmpty && _backupQueue(staged).isNotEmpty;
       if (!hadIndex) {
         // Left there because it could not be read.
         for (final item in staged.listSync().whereType<Directory>()) {
@@ -374,7 +391,7 @@ class DownloadManager with _DownloadDb implements Listenable {
             throw UnusableLibrary("${"备份中有无法识别的下载记录".tl}: ${item.name}");
           }
         }
-        if (rows.isEmpty) {
+        if (rows.isEmpty && !queued) {
           throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
         }
       }
@@ -443,7 +460,7 @@ class DownloadManager with _DownloadDb implements Listenable {
             ], ", ")}",
             {for (final i in comics) rows[i]["id"]: specs[i].$1});
       }
-      return rows.isNotEmpty;
+      return rows.isNotEmpty || queued;
     } finally {
       manager._db?.dispose();
     }
@@ -519,7 +536,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           directory.deleteSync(recursive: true);
         }
       }
-      return left.isNotEmpty;
+      return left.isNotEmpty || _backupQueue(staged).isNotEmpty;
     } finally {
       db.dispose();
     }
@@ -598,9 +615,42 @@ class DownloadManager with _DownloadDb implements Listenable {
       for (final row in _db!.select("SELECT staged FROM pending_delete")) {
         owned.add(row["staged"]);
       }
-      final names = [for (final item in incoming.listSync()) item.name];
+      final names = {for (final item in incoming.listSync()) item.name};
+      // An empty incoming index must never replace the user's books. Bring
+      // over only the queue and its partial folders, or refuse a collision.
+      var queueOnly = false;
+      if (names.contains("newDownload.json")) {
+        final db = sqlite3.open("${incoming.path}/download.db");
+        try {
+          queueOnly = db.select("SELECT id FROM download LIMIT 1").isEmpty;
+        } finally {
+          db.dispose();
+        }
+      }
+      if (queueOnly) {
+        final queue = _backupQueue(incoming);
+        if (queue.isEmpty || downloading.isNotEmpty || _finishing.isNotEmpty ||
+            queue.any((item) => isExists(item.id))) {
+          throw StateError("请在下载任务完成后进行操作".tl);
+        }
+        owned.retainAll({"newDownload.json"});
+        names.retainAll({"newDownload.json"});
+        for (final task in queue) {
+          final folder = task.directory;
+          if (folder == null) continue;
+          if (folder == '.' || folder == '..' || folder.isEmpty ||
+              sanitizeFileName(folder) != folder ||
+              FileSystemEntity.typeSync("$root/$folder", followLinks: false) !=
+                  FileSystemEntityType.notFound) {
+            throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+          }
+          if (Directory("${incoming.path}/$folder").existsSync()) {
+            names.add(folder);
+          }
+        }
+      }
       final comics = [
-        for (final id in keep)
+        for (final id in queueOnly ? const <String>[] : keep)
           ..._db!.select("SELECT * FROM download WHERE id = ?", [id])
       ];
       final series = seriesNames;
@@ -611,7 +661,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       closed = true;
       dispose();
       await idle;
-      for (final name in {...owned, ...names}) {
+      for (final name in queueOnly ? owned : {...owned, ...names}) {
         if (moveItem("$root/$name", "${previous.path}/$name")) moved.add(name);
       }
       // The backup can use the folder of a comic that is kept for another one.

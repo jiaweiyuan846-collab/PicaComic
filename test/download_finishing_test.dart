@@ -200,6 +200,41 @@ void main() {
     expect(manager.isQueued(task.id), isTrue);
   });
 
+  test('queue-only restore refuses to overwrite a local folder', () async {
+    addComic();
+    await settle();
+    final backup = await exportDataToFile(true, '${root.path}/collision.picadata');
+    manager.dispose();
+    appdata.settings[22] = createLibrary().path;
+    await manager.init();
+    final local = write('Finishing/private.txt')..writeAsBytesSync([9]);
+    await expectLater(importBackup(backup, manual: true), throwsA(anything));
+    expect(local.readAsBytesSync(), [9]);
+    expect(manager.downloading, isEmpty);
+  }, skip: zipMissing);
+
+  test('a queue-only backup restores partial pages and keeps local books', () async {
+    addComic();
+    await settle();
+    final backup = await exportDataToFile(true, '${root.path}/queued.picadata');
+    manager.dispose();
+    appdata.settings[22] = createLibrary().path;
+    await manager.init();
+    addComic('202', 'Local').onFinish!();
+    await settle();
+    final notices = <String>[];
+    await importBackup(backup, manual: true, onNotice: notices.add);
+    expect(manager.isQueued('Ht201'), isTrue);
+    expect(notices, isEmpty);
+    expect(manager.getImage('Ht202', 0, 0).readAsBytesSync(), png);
+    manager.dispose();
+    await manager.init();
+    expect(manager.downloading.single.id, 'Ht201');
+    await resume();
+    expect(manager.getImage('Ht201', 0, 0).readAsBytesSync(), png);
+    expect(manager.total, 2);
+  }, skip: zipMissing);
+
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
     await settle();
