@@ -92,18 +92,6 @@ class ImageManager {
       final savePath = cachingFile.file.path;
       yield DownloadProgress(0, 100, url, savePath);
       final realUrl = ehCoverUrl(url);
-      headers = {...?headers};
-      headers.removeWhere((name, value) {
-        final key = name.toLowerCase();
-        if (url != realUrl && (key == 'authorization' || key == 'cookie')) {
-          return true;
-        }
-        if (key != 'cookie' || isEhSite(realUrl)) return false;
-        final siteData = EhNetwork().cookiesStr;
-        return siteData.isNotEmpty && value.contains(siteData);
-      });
-      headers["User-Agent"] ??= webUA;
-      headers["Connection"] = "Keep-Alive";
       if (Uri.tryParse(realUrl)?.host == "ehgt.org") {
         while (ehgtLoading > 2) {
           await Future.delayed(const Duration(milliseconds: 50));
@@ -111,6 +99,17 @@ class ImageManager {
         ehgtLoading++;
         limited = true;
       }
+      // An unscoped thumbnail may have waited in a provider across sign-out
+      // or a site change. Never forward a login snapshot supplied by it.
+      headers = {...?headers}
+        ..removeWhere((name, _) =>
+            name.toLowerCase() == 'cookie' ||
+            name.toLowerCase() == 'authorization');
+      if (isEhSite(realUrl) && EhNetwork().cookiesStr.isNotEmpty) {
+        headers['Cookie'] = EhNetwork().cookiesStr;
+      }
+      headers["User-Agent"] ??= webUA;
+      headers["Connection"] = "Keep-Alive";
       var dioRes = await dio.get<ResponseBody>(realUrl,
           options:
               Options(responseType: ResponseType.stream, headers: headers));

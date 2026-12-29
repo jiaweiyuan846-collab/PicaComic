@@ -124,6 +124,28 @@ void main() {
     expect(item.headers.keys.map((k) => k.toLowerCase()), isNot(contains('cookie')));
   });
 
+  test('R16 stale thumbnail headers are dropped after sign-out', () async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final received = <bool>[];
+    server.listen((request) {
+      received.add(request.headers.value(HttpHeaders.cookieHeader) != null);
+      request.response..add(png)..close();
+    });
+    final original = EhNetwork.cache;
+    addTearDown(() => EhNetwork.cache = original);
+    EhNetwork.cache = _GallerySource('', manual: true);
+    final headers = {'cOoKiE': EhNetwork().cookiesStr};
+    expect(headers.values.single, isNotEmpty);
+    EhNetwork.cache = _GallerySource('');
+    await ImageManager().getImage(
+        'http://127.0.0.1:${server.port}/stale', headers).last;
+    expect(received, [false]);
+  });
+
   test('R16 a manual EH header never reaches an unrelated thumbnail URL', () async {
     final previous = HttpOverrides.current;
     HttpOverrides.global = null;
