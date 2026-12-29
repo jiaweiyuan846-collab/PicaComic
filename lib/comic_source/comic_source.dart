@@ -297,6 +297,13 @@ class ComicSource {
     return LoginAttempt._(this);
   }
 
+  static bool _sameAccount(Object? current, List saved) =>
+      identical(current, saved) ||
+      (current is List &&
+          current.length == 2 &&
+          current[0] == saved[0] &&
+          current[1] == saved[1]);
+
   Future<bool> reLogin() async {
     final saved = data['account'];
     if (account?.login == null || account?.allowReLogin != true ||
@@ -310,7 +317,7 @@ class ComicSource {
     final result = login(saved[0], saved[1]).then((res) {
       if (res.error) Log.error("Failed to re-login", "Login rejected");
       return res.success && res.dataOrNull == true &&
-          identical(data['account'], saved);
+          _sameAccount(data['account'], saved);
     });
     _refresh = (saved, result);
     try {
