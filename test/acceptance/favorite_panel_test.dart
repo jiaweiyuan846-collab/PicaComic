@@ -125,6 +125,7 @@ void main() {
       havePlatformFavorite: true,
       needLoadFolderData: false,
       initialFolder: '1',
+      folders: const {'1': 'remote'},
       localFavoriteItem: makeFavorite('one'),
       setFavorite: (_) {},
       selectFolderCallback: (_, __) async => throw StateError('offline'),
