@@ -930,6 +930,8 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   void dispose() {
     _runInit = false;
+    _DownloadDb._cache.clear();
+    _downloadedFileName.clear();
     _retryRead?.cancel();
     _retryRead = null;
     queueNotice = null;
@@ -1284,19 +1286,41 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool isQueued(String id) =>
       _finishing.followedBy(downloading).any((e) => e.id == id);
 
-  /// 高清版本已覆盖原图, 重新统计大小并丢弃旧图片的缓存
-  Future<void> pagesReplaced(Iterable<String> ids) async {
+  /// Capture the books before the first asynchronous step of a batch.
+  Future<void> Function() preparePagesReplaced(Iterable<String> ids) {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
-    for (var id in ids) {
-      var comic = _getComicWithDb(id);
-      if (comic == null) continue;
-      comic.comicSize = await getFolderSize(
-          Directory("$path/${getDirectory(id)}"));
-      _addToDb(comic, comic.directory!, comic.time);
-    }
-    PaintingBinding.instance.imageCache.clear();
-    libraryChanged();
+    final db = _db!;
+    final root = path!;
+    final rows = [
+      for (final id in ids)
+        ...db.select('SELECT * FROM download WHERE id = ?', [id])
+    ];
+    bool current() => !_changingPath && identical(db, _db) && root == path;
+    return () async {
+      for (final row in rows) {
+        if (!current()) return;
+        final comic = _DownloadDb._fromRow(row);
+        if (comic == null) continue;
+        final folder = sanitizeFileName(row['directory']);
+        comic.comicSize = await getFolderSize(Directory('$root/$folder'));
+        if (!current()) return;
+        // A removal or a replacement can race the size calculation. Never
+        // insert a missing row or change the current book's directory.
+        db.execute(
+            'UPDATE download SET size = ?, json = ? '
+            'WHERE id = ? AND directory = ? AND time = ? AND json = ?', [
+          comic.comicSize, jsonEncode(comic.toJson()), row['id'],
+          row['directory'], row['time'], row['json']
+        ]);
+      }
+      if (!current()) return;
+      PaintingBinding.instance.imageCache.clear();
+      libraryChanged();
+    };
   }
+
+  Future<void> pagesReplaced(Iterable<String> ids) =>
+      preparePagesReplaced(ids)();
 
   Future<DownloadedItem?> getComicOrNull(String id) async {
     return _getComicWithDb(id);

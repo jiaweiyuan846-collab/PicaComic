@@ -325,4 +325,38 @@ void main() {
     await copyBooks();
     expectDirBytesEqual(folder, before);
   });
+
+  test('R09 HD size completion cannot resurrect a removed book', () async {
+    record('gone');
+    final pending = manager.pagesReplaced(['src-gone']);
+    final db = sqlite3.open('${manager.path}/download.db');
+    db.execute("DELETE FROM download WHERE id = 'src-gone'");
+    db.dispose();
+    await pending;
+    expect(manager.isExists('src-gone'), isFalse);
+  });
+
+  test('R09 HD size completion cannot redirect a replacement book', () async {
+    record('same', 'old');
+    final pending = manager.pagesReplaced(['src-same']);
+    page('new').parent.createSync();
+    page('new').writeAsBytesSync([...png, 1]);
+    final db = sqlite3.open('${manager.path}/download.db');
+    db.execute("UPDATE download SET directory='new' WHERE id='src-same'");
+    db.dispose();
+    await pending;
+    expect(manager.getDirectory('src-same'), 'new');
+    expect(manager.getImage('src-same', 0, 0).readAsBytesSync(), [...png, 1]);
+  });
+
+  test('R09 a batch cannot update the same id in another library', () async {
+    record('same', 'first');
+    expect(manager.getDirectory('src-same'), 'first');
+    final finish = manager.preparePagesReplaced(['src-same']);
+    await openLibrary();
+    record('same', 'second');
+    await finish();
+    expect(manager.getDirectory('src-same'), 'second');
+    expect((await manager.getComicOrNull('src-same'))!.comicSize, 1.0);
+  });
 }
