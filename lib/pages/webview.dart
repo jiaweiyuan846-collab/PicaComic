@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/tools/extensions.dart';
@@ -262,26 +263,36 @@ class DesktopWebview {
     });
   }
 
-  void open() async {
-    _webview = await WebviewWindow.create(configuration: CreateConfiguration(
-      useWindowPositionAndSize: true,
-      userDataFolderWindows: "${App.dataPath}\\webview",
-      title: "webview",
-      proxy: proxyHttpOverrides?.proxyStr,
-    ));
-    _webview!.addOnWebMessageReceivedCallback(onMessage);
-    _webview!.setOnNavigation((s) => onNavigation?.call(s, this));
-    _webview!.launch(initialUrl, triggerOnUrlRequestEvent: false);
-    _runTimer();
-    _webview!.onClose.then((value) {
+  Future<bool> open() async {
+    try {
+      _webview = await WebviewWindow.create(configuration: CreateConfiguration(
+        useWindowPositionAndSize: true,
+        userDataFolderWindows: "${App.dataPath}\\webview",
+        title: "webview",
+        proxy: proxyHttpOverrides?.proxyStr,
+      ));
+      _webview!.addOnWebMessageReceivedCallback(onMessage);
+      _webview!.setOnNavigation((s) => onNavigation?.call(s, this));
+      _webview!.launch(initialUrl, triggerOnUrlRequestEvent: false);
+      _runTimer();
+      _webview!.onClose.then((value) {
+        _webview = null;
+        timer?.cancel();
+        timer = null;
+        onClose?.call();
+      });
+      Future.delayed(const Duration(milliseconds: 200), () {
+        onStarted?.call(this);
+      });
+      return true;
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "Webview", "$e\n$s");
       _webview = null;
       timer?.cancel();
       timer = null;
       onClose?.call();
-    });
-    Future.delayed(const Duration(milliseconds: 200), () {
-      onStarted?.call(this);
-    });
+      return false;
+    }
   }
 
   Future<String?> evaluateJavascript(String source) {
@@ -322,6 +333,8 @@ class DesktopWebview {
   }
 
   void close() {
+    timer?.cancel();
+    timer = null;
     _webview?.close();
     _webview = null;
   }

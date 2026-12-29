@@ -15,7 +15,6 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
-import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/pages/accounts_page.dart';
 import 'package:pica_comic/tools/io_tools.dart';
@@ -332,7 +331,7 @@ class CustAuthSource extends ComicSource {
     expect(current.data['token'], 'tok_A');
   });
 
-  test('Restore times out when custom login hangs, leaving disk untouched and retrying cleanly later',
+  test('Restore completes immediately without waiting on hung custom login, and late login fails cleanly',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -343,7 +342,9 @@ class CustAuthSource extends ComicSource {
       await req.drain<void>();
       if (!loginStarted.isCompleted) loginStarted.complete();
       await loginRelease.future;
-      req.response.write(jsonEncode({'token': 'tok_B_done'}));
+      req.response
+        ..cookies.add(Cookie('sid', 'sess_B_late'))
+        ..write(jsonEncode({'token': 'tok_B_done'}));
       await req.response.close();
     });
 
@@ -353,7 +354,7 @@ class CustAuthSource extends ComicSource {
     File('${App.dataPath}/comic_source/cust_auth.data').writeAsStringSync(
         jsonEncode({'account': ['A', 'passA'], 'token': 'tok_A'}));
     jar.saveFromResponse(Uri.parse(origin), [Cookie('sid', 'sess_A')]);
-    final backupA = '${root.path}/timeout_a.picadata';
+    final backupA = '${root.path}/nowait_a.picadata';
     await exportDataToFile(false, backupA, version: 5);
 
     resetSync();
@@ -366,41 +367,34 @@ class CustAuthSource extends ComicSource {
     final dataFile = File('${App.dataPath}/comic_source/cust_auth.data');
     dataFile.writeAsStringSync(
         jsonEncode({'account': ['B', 'passB'], 'token': 'tok_B'}));
-    final beforeBytes = dataFile.readAsBytesSync();
     jar.deleteAll();
     jar.saveFromResponse(Uri.parse(origin), [Cookie('sid', 'sess_B')]);
     appdata.settings[46] = '1';
     await ComicSource.reload();
 
-    final prevTimeout = SessionGate.restoreWaitTimeout;
-    SessionGate.restoreWaitTimeout = const Duration(milliseconds: 120);
-    addTearDown(() => SessionGate.restoreWaitTimeout = prevTimeout);
-
     // Hang B's login.
-    final loginFuture = ComicSource.find('cust_auth')!.reLogin();
+    final loginFuture = ComicSource.find('cust_auth')!.login('B', 'passB');
     await loginStarted.future;
 
-    // 1. Manual importData aborts without touching disk and sets user-facing message.
-    final manualOk = await importData(backupA, true);
-    expect(manualOk, isFalse);
-    expect(importMessage, contains('CustAuth'));
-    expect(importMessage, contains('正在登录，请稍后再试'));
-    expect(dataFile.readAsBytesSync(), beforeBytes);
-    expect(jar.loadForRequest(Uri.parse(origin)).single.value, 'sess_B');
-
-    // 2. Background WebDAV restore fails normally without touching disk.
-    final davOk = await Webdav.downloadData(dav.config);
-    expect(davOk, isFalse);
-    expect(dataFile.readAsBytesSync(), beforeBytes);
-
-    // 3. Once B's login finishes, the next WebDAV sync succeeds cleanly with A.
-    loginRelease.complete();
-    await loginFuture;
-    final retryOk = await Webdav.downloadData(dav.config);
-    expect(retryOk, isTrue);
+    // Background WebDAV restore completes immediately without waiting on B.
+    final davOk = await Webdav.downloadData(dav.config)
+        .timeout(const Duration(seconds: 5));
+    expect(davOk, isTrue);
     expect(ComicSource.find('cust_auth')!.data['account'], ['A', 'passA']);
     expect(ComicSource.find('cust_auth')!.data['token'], 'tok_A');
     expect(jar.loadForRequest(Uri.parse(origin)).single.value, 'sess_A');
+
+    // Late B login returns restoredRetryMessage and does not overwrite A.
+    loginRelease.complete();
+    final lateRes = await loginFuture.timeout(const Duration(seconds: 5));
+    expect(lateRes.error, isTrue);
+    expect(lateRes.errorMessage, SessionGate.restoredRetryMessage);
+    expect(ComicSource.find('cust_auth')!.data['account'], ['A', 'passA']);
+    expect(ComicSource.find('cust_auth')!.data['token'], 'tok_A');
+    expect(jar.loadForRequest(Uri.parse(origin)).single.value, 'sess_A');
+    final disk = jsonDecode(dataFile.readAsStringSync());
+    expect(disk['account'], ['A', 'passA']);
+    expect(disk['token'], 'tok_A');
   });
 
   test('New reLogin arriving during restore fails immediately without replaying after restore',
@@ -433,8 +427,14 @@ class CustAuthSource extends ComicSource {
         jsonEncode({'account': ['B', 'passB'], 'token': 'tok_B'}));
     await ComicSource.reload();
 
-    // Hold the restore gate, fire reLogin and login on B -> both fail immediately.
-    final gate = await SessionGate.beginRestore();
+    // Hold the exclusive swap window, fire reLogin and login on B -> both fail immediately.
+    final swapEntered = Completer<void>();
+    final swapRelease = Completer<void>();
+    final swapFuture = SessionGate.runRestore(() async {
+      swapEntered.complete();
+      await swapRelease.future;
+    });
+    await swapEntered.future;
     try {
       final oldSource = ComicSource.find('cust_auth')!;
       expect(await oldSource.reLogin().timeout(const Duration(seconds: 2)),
@@ -446,7 +446,8 @@ class CustAuthSource extends ComicSource {
       expect(loginRes.errorMessage, SessionGate.restoringMessage);
       expect(loginAccounts, isEmpty);
     } finally {
-      gate();
+      swapRelease.complete();
+      await swapFuture;
     }
 
     // Subsequent restore completes cleanly and no queued login replays.
@@ -457,7 +458,7 @@ class CustAuthSource extends ComicSource {
   });
 
   group('Deadlock safety', () {
-    test('re-entrant login inside login completes without deadlock', () async {
+    test('concurrent login and reLogin complete without deadlock', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       final origin = 'http://127.0.0.1:${server.port}';
@@ -474,12 +475,7 @@ class CustAuthSource extends ComicSource {
       await ComicSource.reload();
       final source = ComicSource.find('cust_auth')!;
 
-      // Nested login invoked inside SessionGate.run must not deadlock.
-      final res = await SessionGate.run(
-        source.name,
-        () => source.login('A', 'passA'),
-        onRestoring: () => const Res.error(SessionGate.restoringMessage),
-      ).timeout(const Duration(seconds: 5));
+      final res = await source.login('A', 'passA').timeout(const Duration(seconds: 5));
       expect(res.error, isFalse, reason: res.errorMessage);
       expect(calls, 1);
       expect(source.isLogin, isTrue);

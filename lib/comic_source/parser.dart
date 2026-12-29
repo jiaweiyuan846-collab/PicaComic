@@ -47,17 +47,18 @@ class ComicSourceParser {
     }
     var className = line1.split("class")[1].split("extends ComicSource").first;
     className = className.trim();
+    final instanceId = ComicSource.nextJsInstanceId();
     JsEngine().runCode("""
-      (() => {
+      (function(Network) {
         $js
         this['temp'] = new $className()
-      }).call()
+        this['temp']._instanceId = $instanceId
+      }).call(globalThis, _createScopedNetwork($instanceId))
     """);
     late final String key;
     late final String? version;
     late final String? url;
     late final String? matchBriefIdRegex;
-    late final int instanceId;
     try {
       _name = JsEngine().runCode("this['temp'].name")
           ?? (throw ComicSourceParseException('name is required'));
@@ -82,10 +83,8 @@ class ComicSourceParser {
       _key = key;
       _checkKeyValidation();
 
-      instanceId = ComicSource.nextJsInstanceId();
       JsEngine().runCode("""
         // Do not return the whole source and its function handles to Dart.
-        this['temp']._instanceId = $instanceId;
         void (ComicSource.sources.$_key = this['temp']);
       """);
     } finally {
@@ -163,28 +162,24 @@ class ComicSourceParser {
       return null;
     }
 
-    Future<Res<bool>> login(account, pwd) {
-      return SessionGate.run(
-        _name ?? _key!,
-        () async {
-          final source = ComicSource.find(_key!);
-          if (source == null) {
-            return const Res.error('Comic source unavailable');
-          }
-          try {
-            final attempt = source.beginLogin();
-            await JsEngine().runCode("""
-              ComicSource.sources.$_key.account.login(${jsonEncode(account)},
-              ${jsonEncode(pwd)})
-            """);
-            return await attempt.save(account, pwd);
-          } catch (e) {
-            log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
-            return const Res.error("Login failed");
-          }
-        },
-        onRestoring: () => const Res.error(SessionGate.restoringMessage),
-      );
+    Future<Res<bool>> login(account, pwd) async {
+      if (SessionGate.isBlocked) {
+        return const Res.error(SessionGate.restoringMessage);
+      }
+      final source = ComicSource.find(_key!);
+      if (source == null) return const Res.error('Comic source unavailable');
+      final attempt = source.beginLogin();
+      try {
+        await JsEngine().runCode("""
+          ComicSource.sources.$_key.account.login(${jsonEncode(account)},
+          ${jsonEncode(pwd)})
+        """);
+        return await attempt.save(account, pwd);
+      } catch (e) {
+        if (attempt.isRestored) return attempt.invalidResult;
+        log("Login failed (${e.runtimeType})", "Network", LogLevel.error);
+        return const Res.error("Login failed");
+      }
     }
 
     void logout() {
@@ -469,7 +464,7 @@ class ComicSourceParser {
         );
 
     Res<T> switchedOrUnavailable() {
-      if (SessionGate.isRestoring ||
+      if (SessionGate.isSwapping ||
           SessionGate.epoch != epoch ||
           ComicSource.find(sourceKey) != null) {
         return const Res.error("账号已切换，请重试");

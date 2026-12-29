@@ -144,7 +144,7 @@ final ComicSource ehentai = ComicSource.named(
   account: AccountConfig.named(
     allowReLogin: false,
     onLogin: (BuildContext context) async {
-      if (SessionGate.isRestoring) {
+      if (SessionGate.isBlocked) {
         showToast(message: SessionGate.restoringMessage);
         return;
       }

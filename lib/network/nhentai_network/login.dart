@@ -27,12 +27,13 @@ void nhLogin(void Function() onFinished) async {
   final login = "${home}login/?next=/";
 
   bool saveSession(Map<String, String> fields, String? userAgent) {
-    if (finished ||
-        version != nhentai.loginVersion ||
-        !SessionGate.canWrite(epoch) ||
-        !SessionGate.canMutate ||
-        fields['sessionid']?.trim().isNotEmpty != true) {
+    if (finished || fields['sessionid']?.trim().isNotEmpty != true) {
       return false;
+    }
+    if (version != nhentai.loginVersion || !SessionGate.canWrite(epoch)) {
+      finish();
+      showToast(message: SessionGate.restoredRetryMessage);
+      return true;
     }
     final jar = client.cookieJar ?? SingleInstanceCookieJar.instance;
     if (jar == null) return false;
@@ -64,7 +65,9 @@ void nhLogin(void Function() onFinished) async {
         if (saveSession(fields, controller.userAgent)) controller.close();
       },
     );
-    webview.open();
+    if (!await webview.open()) {
+      showToast(message: "登录失败".tl);
+    }
   } else if (App.isMobile) {
     await App.globalTo(() => AppWebview(
       initialUrl: login,

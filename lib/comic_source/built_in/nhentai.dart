@@ -76,30 +76,26 @@ final nhentai = ComicSource.named(
     ],
   ),
   account: AccountConfig.named(
-    onLogin: (context) {
-      return SessionGate.run(
-        'nhentai',
-        () async {
-          final source = ComicSource.find('nhentai');
-          if (source == null) return;
-          final version = source.loginVersion;
-          final epoch = SessionGate.epoch;
-          var future = Completer<void>();
-          nhLogin(() {
-            if (!future.isCompleted) future.complete();
-          });
-          await future.future;
-          if (version == source.loginVersion &&
-              SessionGate.canWrite(epoch) &&
-              NhentaiNetwork().logged) {
-            final saved = await source.saveLogin({'account': 'ok'});
-            if (saved.error) throw StateError(saved.errorMessageWithoutNull);
-          }
-        },
-        onRestoring: () {
-          showToast(message: SessionGate.restoringMessage);
-        },
-      );
+    onLogin: (context) async {
+      if (SessionGate.isBlocked) {
+        showToast(message: SessionGate.restoringMessage);
+        return;
+      }
+      final source = ComicSource.find('nhentai');
+      if (source == null) return;
+      final version = source.loginVersion;
+      final epoch = SessionGate.epoch;
+      var future = Completer<void>();
+      nhLogin(() {
+        if (!future.isCompleted) future.complete();
+      });
+      await future.future;
+      if (version == source.loginVersion &&
+          SessionGate.canWrite(epoch) &&
+          NhentaiNetwork().logged) {
+        final saved = await source.saveLogin({'account': 'ok'});
+        if (saved.error) throw StateError(saved.errorMessageWithoutNull);
+      }
     },
     logout: () => NhentaiNetwork().logout(),
     allowReLogin: false,

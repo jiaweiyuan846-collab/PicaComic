@@ -1204,7 +1204,6 @@ Future<bool> importData(
     Log.error("importData", "$e\n$s");
     importMessage = switch (e) {
       _ImportRollbackPreserved() => e.message,
-      SessionBusyException() => e.message,
       UnusableLibrary() => "${e.message}\n${"当前的数据未改动".tl}",
       FormatException() => "文件已损坏, 当前的数据未改动".tl,
       StateError() => e.message,
@@ -1260,7 +1259,6 @@ Future<Map<String, dynamic>> importBackup(String file,
   void Function()? undoSources;
   void Function(bool rollback)? finishJmSession;
   var willTouchSessions = false;
-  var enteredRestoreGate = false;
   final previousHtBaseUrl = HtmangaNetwork.baseUrl;
   var keepStaging = false;
   try {
@@ -1368,7 +1366,6 @@ Future<Map<String, dynamic>> importBackup(String file,
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
     final stagedSources = Directory('$staging/comic_source');
-    final willAddSources = !useSettings && _hasMissingSources(stagedSources);
     willTouchSessions = useSettings;
 
     Future<Map<String, dynamic>> applyChanges() async {
@@ -1440,7 +1437,7 @@ Future<Map<String, dynamic>> importBackup(String file,
           await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
         } else if (sourcesChanged) {
           try {
-            await ComicSource.reload();
+            await ComicSource.loadMissing();
           } catch (e, s) {
             Log.error("importData", "$e\n$s");
           }
@@ -1472,7 +1469,7 @@ Future<Map<String, dynamic>> importBackup(String file,
           finishJmSession!(!sourcesUndoFailed);
           finishJmSession = null;
         }
-        if (willTouchSessions && enteredRestoreGate) {
+        if (willTouchSessions) {
           await _syncRestoredSessions(previousHtBaseUrl: previousHtBaseUrl);
         }
         await finishLibrary?.call(false);
@@ -1496,18 +1493,9 @@ Future<Map<String, dynamic>> importBackup(String file,
       }
     }
 
-    if (willTouchSessions || willAddSources) {
-      return await SessionGate.runRestore(() {
-        enteredRestoreGate = true;
-        return applyChanges();
-      });
-    }
-    return await applyChanges();
-  } catch (err) {
-    if (err is SessionBusyException) {
-      importMessage = err.message;
-    }
-    rethrow;
+    return willTouchSessions
+        ? await SessionGate.runRestore(applyChanges)
+        : await applyChanges();
   } finally {
     await finishLibrary?.call(false);
     if (!keepStaging) {
@@ -1518,15 +1506,6 @@ Future<Map<String, dynamic>> importBackup(String file,
 
 Future<void> _extractZipInIsolate(String file, String staging) =>
     Isolate.run(() => extractZip(file, staging));
-
-bool _hasMissingSources(Directory from) {
-  if (!from.existsSync()) return false;
-  final current = Directory('${App.dataPath}/comic_source');
-  for (final file in from.listSync().whereType<File>()) {
-    if (!_exists(File('${current.path}/${file.name}'))) return true;
-  }
-  return false;
-}
 
 /// Sync the in-memory network session of a single built-in source after its
 /// enabled toggle or on-disk data changes.

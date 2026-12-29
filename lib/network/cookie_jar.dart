@@ -275,14 +275,17 @@ class AppCookieManager extends CookieManager implements RedirectSession {
 }
 
 class _SqlRedirectSession implements RedirectSession {
-  _SqlRedirectSession(this.cookieJar, this.epoch);
+  _SqlRedirectSession(this.cookieJar, this.epoch, this.canSave);
 
   final CookieJarSql cookieJar;
   final int epoch;
+  final bool Function()? canSave;
 
   @override
   String forRedirect(Uri from, Uri to, List<String> headers) {
-    if (!SessionGate.canWrite(epoch)) return '';
+    if (!SessionGate.canWrite(epoch) || (canSave != null && !canSave!())) {
+      return '';
+    }
     cookieJar.saveFromResponseCookieHeader(from, headers);
     return cookieJar.loadForRequestCookieHeader(to);
   }
@@ -290,8 +293,9 @@ class _SqlRedirectSession implements RedirectSession {
 
 class CookieManagerSql extends Interceptor implements RedirectSession {
   final CookieJarSql cookieJar;
+  final bool Function(RequestOptions options)? canSave;
 
-  CookieManagerSql(this.cookieJar);
+  CookieManagerSql(this.cookieJar, {this.canSave});
 
   static final _requestEpoch = Expando<int>();
 
@@ -314,7 +318,11 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     final epoch = SessionGate.epoch;
     _requestEpoch[options] = epoch;
-    RedirectSession._requests[options] = _SqlRedirectSession(cookieJar, epoch);
+    RedirectSession._requests[options] = _SqlRedirectSession(
+      cookieJar,
+      epoch,
+      canSave == null ? null : () => canSave!(options),
+    );
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
     if (cookies.isNotEmpty) {
       options.headers["cookie"] = cookies;
@@ -324,7 +332,8 @@ class CookieManagerSql extends Interceptor implements RedirectSession {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (SessionGate.canWrite(_requestEpoch[response.requestOptions])) {
+    if (SessionGate.canWrite(_requestEpoch[response.requestOptions]) &&
+        (canSave == null || canSave!(response.requestOptions))) {
       cookieJar.saveFromResponseCookieHeader(
           response.realUri, response.headers["set-cookie"] ?? []);
     }

@@ -838,25 +838,22 @@ class JmNetwork {
     }
   }
 
-  Future<Res<bool>> login(String account, String pwd) {
-    return SessionGate.run(
-      jm.name,
-      () async {
-        final source = ComicSource.find('jm') ?? jm;
-        final attempt = source.beginLogin();
-        final pending = _PendingLogin();
-        final result = runZoned(
-            () => _login(account, pwd, source, attempt, pending),
-            zoneValues: {_pendingLogin: pending});
-        _signingIn = result;
-        try {
-          return await result;
-        } finally {
-          if (identical(_signingIn, result)) _signingIn = null;
-        }
-      },
-      onRestoring: () => const Res.error(SessionGate.restoringMessage),
-    );
+  Future<Res<bool>> login(String account, String pwd) async {
+    if (SessionGate.isBlocked) {
+      return const Res.error(SessionGate.restoringMessage);
+    }
+    final source = ComicSource.find('jm') ?? jm;
+    final attempt = source.beginLogin();
+    final pending = _PendingLogin();
+    final result = runZoned(
+        () => _login(account, pwd, source, attempt, pending),
+        zoneValues: {_pendingLogin: pending});
+    _signingIn = result;
+    try {
+      return await result;
+    } finally {
+      if (identical(_signingIn, result)) _signingIn = null;
+    }
   }
 
   Future<Res<bool>> _login(String account, String pwd, ComicSource source,
@@ -864,13 +861,12 @@ class JmNetwork {
     try {
       if (appdata.settings[15] == "1") {
         pending.route = await selectDomain();
-        if (!attempt.isCurrent) return LoginAttempt.changed;
+        if (!attempt.isCurrent) return attempt.invalidResult;
       }
       var res = await post("$baseUrl/login",
           "username=${Uri.encodeComponent(account)}&password=${Uri.encodeComponent(pwd)}");
-      if (res.error) {
-        return Res(null, errorMessage: res.errorMessage);
-      }
+      if (attempt.isRestored) return attempt.invalidResult;
+      if (res.error) return Res(null, errorMessage: res.errorMessage);
       final data = res.dataOrNull;
       final name = data is Map ? data['username'] : null;
       final uid = data is Map ? data['uid'] : null;
@@ -879,12 +875,13 @@ class JmNetwork {
           (int.tryParse('$uid') ?? 0) <= 0) {
         return const Res.error("Invalid login response");
       }
-      if (!attempt.isCurrent) return LoginAttempt.changed;
+      if (!attempt.isCurrent) return attempt.invalidResult;
       await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+      if (!attempt.isCurrent) return attempt.invalidResult;
       final before = source.data;
       final saved = await attempt.save(account, pwd, {'name': name, 'id': uid});
       if (saved.error) return saved;
-      if (!attempt.isCurrent) return LoginAttempt.changed;
+      if (!attempt.isCurrent) return attempt.invalidResult;
       final previous = appdata.settings[17];
       final previousImage = appdata.settings[86];
       try {
@@ -900,10 +897,12 @@ class JmNetwork {
         }
         rethrow;
       }
-      if (!attempt.isCurrent) return LoginAttempt.changed;
+      if (!attempt.isCurrent) return attempt.invalidResult;
       _active = pending.cookies;
     } catch (_) {
-      return const Res.error("Failed to confirm login");
+      return attempt.isRestored
+          ? attempt.invalidResult
+          : const Res.error("Failed to confirm login");
     }
     if (appdata.settings[88] == "1") {
       var res = await dailyChk(afterLogin: true);

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -30,6 +29,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
   final c3 = TextEditingController();
   final c4 = TextEditingController();
   bool logging = false;
+  DesktopWebview? _desktopWebview;
   late EhUserCookieParserController cookieParserController;
 
   @override
@@ -40,6 +40,8 @@ class _EhLoginPageState extends State<EhLoginPage> {
 
   @override
   void dispose() {
+    _desktopWebview?.close();
+    _desktopWebview = null;
     c1.dispose();
     c2.dispose();
     c3.dispose();
@@ -228,78 +230,75 @@ class _EhLoginPageState extends State<EhLoginPage> {
     );
   }
 
-  void loginWithWebview() {
-    SessionGate.run(
-      ehentai.name,
-      () async {
-        if (App.isMobile) {
-          Map<String, String>? pendingCookies;
-          await App.globalTo(() => AppWebview(
-                singlePage: true,
-                initialUrl:
-                    "https://forums.e-hentai.org/index.php?act=Login&CODE=00",
-                onTitleChange: (title, controller) async {
-                  if (title == "E-Hentai Forums") {
-                    var ua = await controller.getUA();
-                    if (ua != null) {
-                      appdata.implicitData[3] = ua;
-                      appdata.writeImplicitData();
-                    }
-                    var cookies1 =
-                        await controller.getCookies("https://e-hentai.org") ??
-                            {};
-                    var cookies2 =
-                        await controller.getCookies("https://exhentai.org") ??
-                            {};
-                    pendingCookies = {...cookies1, ...cookies2};
-                    App.globalBack();
-                  }
-                },
-              ));
-          if (pendingCookies != null && mounted) {
-            await loginWithCookies(pendingCookies!);
-          }
-        } else if (App.isDesktop) {
-          if (await DesktopWebview.isAvailable()) {
-            final closed = Completer<void>();
-            Map<String, String>? pendingCookies;
-            var webview = DesktopWebview(
-              initialUrl:
-                  "https://forums.e-hentai.org/index.php?act=Login&CODE=00",
-              onClose: () {
-                if (!closed.isCompleted) closed.complete();
-              },
-              onTitleChange: (url, webview) async {
-                if (url == "E-Hentai Forums") {
-                  var ua = webview.userAgent;
-                  if (ua != null) {
-                    appdata.implicitData[3] = ua;
-                    appdata.writeImplicitData();
-                  }
-                  var cookies1 =
-                      await webview.getCookies("https://e-hentai.org");
-                  var cookies2 =
-                      await webview.getCookies("https://exhentai.org");
-                  pendingCookies = {...cookies1, ...cookies2};
-                  webview.close();
-                  if (!closed.isCompleted) closed.complete();
+  void loginWithWebview() async {
+    if (SessionGate.isBlocked) {
+      showToast(message: SessionGate.restoringMessage);
+      return;
+    }
+    final webviewEpoch = SessionGate.epoch;
+    if (App.isMobile) {
+      Map<String, String>? pendingCookies;
+      await App.globalTo(() => AppWebview(
+            singlePage: true,
+            initialUrl:
+                "https://forums.e-hentai.org/index.php?act=Login&CODE=00",
+            onTitleChange: (title, controller) async {
+              if (title == "E-Hentai Forums") {
+                var ua = await controller.getUA();
+                if (ua != null && SessionGate.canWrite(webviewEpoch)) {
+                  appdata.implicitData[3] = ua;
+                  appdata.writeImplicitData();
                 }
-              },
-            );
-            webview.open();
-            await closed.future;
-            if (pendingCookies != null && mounted) {
-              await loginWithCookies(pendingCookies!);
+                var cookies1 =
+                    await controller.getCookies("https://e-hentai.org") ?? {};
+                var cookies2 =
+                    await controller.getCookies("https://exhentai.org") ?? {};
+                pendingCookies = {...cookies1, ...cookies2};
+                App.globalBack();
+              }
+            },
+          ));
+      if (pendingCookies != null && mounted) {
+        await loginWithCookies(pendingCookies!, initialEpoch: webviewEpoch);
+      }
+    } else if (App.isDesktop) {
+      if (await DesktopWebview.isAvailable()) {
+        _desktopWebview?.close();
+        late final DesktopWebview webview;
+        webview = DesktopWebview(
+          initialUrl: "https://forums.e-hentai.org/index.php?act=Login&CODE=00",
+          onClose: () {
+            if (identical(_desktopWebview, webview)) _desktopWebview = null;
+          },
+          onTitleChange: (url, controller) async {
+            if (url == "E-Hentai Forums") {
+              var ua = controller.userAgent;
+              if (ua != null && SessionGate.canWrite(webviewEpoch)) {
+                appdata.implicitData[3] = ua;
+                appdata.writeImplicitData();
+              }
+              var cookies1 = await controller.getCookies("https://e-hentai.org");
+              var cookies2 = await controller.getCookies("https://exhentai.org");
+              controller.close();
+              if (identical(_desktopWebview, webview)) _desktopWebview = null;
+              if (mounted) {
+                await loginWithCookies(
+                  {...cookies1, ...cookies2},
+                  initialEpoch: webviewEpoch,
+                );
+              }
             }
-          } else {
-            showToast(message: "Unsupported device".tl);
-          }
+          },
+        );
+        _desktopWebview = webview;
+        if (!await webview.open()) {
+          if (identical(_desktopWebview, webview)) _desktopWebview = null;
+          if (mounted) showToast(message: "登录失败".tl);
         }
-      },
-      onRestoring: () {
-        if (mounted) showToast(message: SessionGate.restoringMessage);
-      },
-    );
+      } else {
+        showToast(message: "Unsupported device".tl);
+      }
+    }
   }
 
   void login(String id, String hash, String igneous, String star) {
@@ -311,68 +310,71 @@ class _EhLoginPageState extends State<EhLoginPage> {
     });
   }
 
-  Future<void> loginWithCookies(Map<String, String> cookiesMap) {
-    if (!mounted || logging) return Future.value();
+  Future<void> loginWithCookies(Map<String, String> cookiesMap,
+      {int? initialEpoch}) async {
+    if (!mounted || logging) return;
+    if (SessionGate.isBlocked) {
+      showToast(message: SessionGate.restoringMessage);
+      return;
+    }
+    final epoch = initialEpoch ?? SessionGate.epoch;
+    if (!SessionGate.canWrite(epoch)) {
+      showToast(message: SessionGate.restoredRetryMessage);
+      return;
+    }
     if ((cookiesMap['ipb_member_id'] ?? '').isEmpty ||
         (cookiesMap['ipb_pass_hash'] ?? '').isEmpty) {
       showToast(message: "登录失败".tl);
-      return Future.value();
+      return;
     }
-    return SessionGate.run(
-      ehentai.name,
-      () async {
-        setState(() => logging = true);
-        final route = ModalRoute.of(context);
-        final version = ehentai.loginVersion;
-        final epoch = SessionGate.epoch;
-        _LoginJar? draft;
-        bool saved = false;
-        try {
-          draft = _LoginJar();
-          for (final site in _loginSites) {
-            draft.saveFromResponse(site, [
-              for (final entry in cookiesMap.entries)
-                Cookie(entry.key, entry.value)..domain = '.${site.host}',
-            ]);
-          }
-          final candidate = _LoginNetwork(draft);
-          final verified = await candidate.validateCookies();
-          if (!mounted || route?.isActive == false) return;
-          if (verified &&
-              version == ehentai.loginVersion &&
-              SessionGate.canWrite(epoch)) {
-            await draft.publish(
-                SingleInstanceCookieJar.instance!, version, epoch);
-            saved = true;
-            EhNetwork.cache
-              ?..id = candidate.id
-              ..hash = candidate.hash
-              ..igneous = candidate.igneous
-              ..cookiesStr = candidate.cookiesStr;
-          }
-        } catch (_) {
-          // Invalid input or a failed database write leaves the old session intact.
-        } finally {
-          draft?.dispose();
-          if (mounted) setState(() => logging = false);
-        }
+    setState(() => logging = true);
+    final route = ModalRoute.of(context);
+    final version = ehentai.loginVersion;
+    _LoginJar? draft;
+    bool saved = false;
+    bool restored = false;
+    try {
+      draft = _LoginJar();
+      for (final site in _loginSites) {
+        draft.saveFromResponse(site, [
+          for (final entry in cookiesMap.entries)
+            Cookie(entry.key, entry.value)..domain = '.${site.host}',
+        ]);
+      }
+      final candidate = _LoginNetwork(draft);
+      final verified = await candidate.validateCookies();
+      if (!mounted || route?.isActive == false) return;
+      if (!SessionGate.canWrite(epoch)) {
+        restored = true;
+      } else if (verified && version == ehentai.loginVersion) {
+        await draft.publish(SingleInstanceCookieJar.instance!, version, epoch);
+        saved = true;
+        EhNetwork.cache
+          ?..id = candidate.id
+          ..hash = candidate.hash
+          ..igneous = candidate.igneous
+          ..cookiesStr = candidate.cookiesStr;
+      }
+    } catch (_) {
+      if (!SessionGate.canWrite(epoch)) restored = true;
+      // Invalid input or a failed database write leaves the old session intact.
+    } finally {
+      draft?.dispose();
+      if (mounted) setState(() => logging = false);
+    }
 
-        if (!mounted || route?.isActive == false) return;
-        if (!saved) {
-          showToast(message: "登录失败".tl);
-          return;
-        }
-        if (route != null && !route.isCurrent) {
-          route.navigator!.removeRoute(route);
-        } else {
-          context.pop();
-        }
-        showToast(message: "登录成功".tl);
-      },
-      onRestoring: () {
-        if (mounted) showToast(message: SessionGate.restoringMessage);
-      },
-    );
+    if (!mounted || route?.isActive == false) return;
+    if (!saved) {
+      showToast(
+          message: restored ? SessionGate.restoredRetryMessage : "登录失败".tl);
+      return;
+    }
+    if (route != null && !route.isCurrent) {
+      route.navigator!.removeRoute(route);
+    } else {
+      context.pop();
+    }
+    showToast(message: "登录成功".tl);
   }
 }
 

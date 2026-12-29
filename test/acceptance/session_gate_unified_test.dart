@@ -4,14 +4,15 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/comic_source/built_in/ht_manga.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
+import 'package:pica_comic/comic_source/built_in/nhentai.dart';
 import 'package:pica_comic/comic_source/built_in/picacg.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
@@ -24,6 +25,7 @@ import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
+import 'package:pica_comic/network/nhentai_network/login.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/network/webdav.dart';
@@ -98,16 +100,114 @@ class _RedirectHttpClient implements HttpClient {
   set findProxy(String Function(Uri url)? f) => _inner.findProxy = f;
 }
 
-final class _FailSettingsWriteOverrides extends IOOverrides {
+/// Pauses [importBackup] inside the exclusive swap window during
+/// [ComicSource.reload] (`await Directory('.../comic_source').exists()`).
+/// When [failAfterRelease] is true, fails the `/settings` write first so
+/// the pause happens inside the rollback swap window.
+final class _PauseInSwapOverrides extends IOOverrides {
+  _PauseInSwapOverrides({this.failAfterRelease = false});
+
+  final bool failAfterRelease;
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  bool _triggered = false;
   bool _failed = false;
 
   @override
-  File createFile(String path) => _FailSettingsFile(super.createFile(path), (p) {
-        if (!_failed && p.replaceAll('\\', '/').endsWith('/settings')) {
-          _failed = true;
-          throw const FileSystemException('Simulated settings write failure');
-        }
-      });
+  File createFile(String path) {
+    final raw = super.createFile(path);
+    if (!failAfterRelease) return raw;
+    return _FailSettingsFile(raw, (p) {
+      if (!_failed && SessionGate.isSwapping &&
+          p.replaceAll('\\', '/').endsWith('/settings')) {
+        _failed = true;
+        throw const FileSystemException('Simulated swap failure');
+      }
+    });
+  }
+
+  @override
+  Directory createDirectory(String path) => _PauseDir(
+        super.createDirectory(path),
+        onExists: (p) async {
+          if (!_triggered &&
+              SessionGate.isSwapping &&
+              p.replaceAll('\\', '/').endsWith('/comic_source')) {
+            _triggered = true;
+            if (!entered.isCompleted) entered.complete();
+            await release.future;
+          }
+        },
+      );
+}
+
+class _PauseDir implements Directory {
+  _PauseDir(this._inner, {required this.onExists});
+  final Directory _inner;
+  final Future<void> Function(String path) onExists;
+
+  @override
+  Future<bool> exists() async {
+    await onExists(_inner.path);
+    return _inner.exists();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      Function.apply(_inner.noSuchMethod, [invocation]);
+
+  @override
+  String get path => _inner.path;
+  @override
+  Uri get uri => _inner.uri;
+  @override
+  Directory get absolute => _inner.absolute;
+  @override
+  Directory get parent => _inner.parent;
+  @override
+  bool get isAbsolute => _inner.isAbsolute;
+  @override
+  bool existsSync() => _inner.existsSync();
+  @override
+  void createSync({bool recursive = false}) =>
+      _inner.createSync(recursive: recursive);
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      _inner.create(recursive: recursive);
+  @override
+  Directory createTempSync([String? prefix]) => _inner.createTempSync(prefix);
+  @override
+  Future<Directory> createTemp([String? prefix]) => _inner.createTemp(prefix);
+  @override
+  void deleteSync({bool recursive = false}) =>
+      _inner.deleteSync(recursive: recursive);
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      _inner.delete(recursive: recursive);
+  @override
+  List<FileSystemEntity> listSync(
+          {bool recursive = false, bool followLinks = true}) =>
+      _inner.listSync(recursive: recursive, followLinks: followLinks);
+  @override
+  Stream<FileSystemEntity> list(
+          {bool recursive = false, bool followLinks = true}) =>
+      _inner.list(recursive: recursive, followLinks: followLinks);
+  @override
+  Directory renameSync(String newPath) => _inner.renameSync(newPath);
+  @override
+  Future<Directory> rename(String newPath) => _inner.rename(newPath);
+  @override
+  String resolveSymbolicLinksSync() => _inner.resolveSymbolicLinksSync();
+  @override
+  Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
+  @override
+  FileStat statSync() => _inner.statSync();
+  @override
+  Future<FileStat> stat() => _inner.stat();
+  @override
+  Stream<FileSystemEvent> watch(
+          {int events = FileSystemEvent.all, bool recursive = false}) =>
+      _inner.watch(events: events, recursive: recursive);
 }
 
 class _FailSettingsFile implements File {
@@ -349,23 +449,17 @@ void main() {
   });
 
   group('Pre-audit 5 must-fix + 3 suggestion repros', () {
-    test('Must-Fix 1A: Custom relogin during restore fails immediately and never overwrites restored account',
+    test('Must-Fix 1A: Custom relogin during swap window fails immediately and never overwrites restored account',
         () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       final origin = 'http://127.0.0.1:${server.port}';
-      final busyStarted = Completer<void>();
-      final releaseBusy = Completer<void>();
       final targetLogins = <String>[];
 
       server.listen((req) async {
         final raw = await utf8.decoder.bind(req).join();
         final body = raw.isEmpty ? <String, dynamic>{} : jsonDecode(raw) as Map<String, dynamic>;
-        if (req.uri.path == '/login/s_busy') {
-          if (!busyStarted.isCompleted) busyStarted.complete();
-          await releaseBusy.future;
-          req.response.write(jsonEncode({'token': 'busy_tok'}));
-        } else if (req.uri.path == '/login/s_target') {
+        if (req.uri.path == '/login/s_target') {
           targetLogins.add(body['account'] as String);
           req.response.write(jsonEncode({'token': 'tok_${body['account']}'}));
         } else {
@@ -374,8 +468,6 @@ void main() {
         await req.response.close();
       });
 
-      File('${App.dataPath}/comic_source/s_busy.js')
-          .writeAsStringSync(_customScript(origin, 's_busy', 'SBusy1a'));
       File('${App.dataPath}/comic_source/s_target.js')
           .writeAsStringSync(_customScript(origin, 's_target', 'STarget1a'));
       File('${App.dataPath}/comic_source/s_target.data').writeAsStringSync(
@@ -391,20 +483,25 @@ void main() {
       await appdata.writeData(false);
       await ComicSource.reload();
 
-      final busyFuture = ComicSource.find('s_busy')!.login('u', 'p');
-      await busyStarted.future;
-      final restoreFuture = importBackup(backupA, manual: true);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final target = ComicSource.find('s_target')!;
+      final pause = _PauseInSwapOverrides();
+      addTearDown(() {
+        if (!pause.release.isCompleted) pause.release.complete();
+      });
+      final restoreFuture = IOOverrides.runWithIOOverrides(
+        () => importBackup(backupA, manual: true),
+        pause,
+      );
+      await pause.entered.future;
 
-      // Trigger relogin (same call as AccountsPage "重新登录") during restore.
-      final reloginRes = await ComicSource.find('s_target')!
+      // Trigger relogin (same call as AccountsPage "重新登录") during swap window.
+      final reloginRes = await target
           .login('userB', 'passB')
           .timeout(const Duration(seconds: 2));
       expect(reloginRes.error, isTrue);
       expect(reloginRes.errorMessage, '正在恢复数据，请稍后再试');
 
-      releaseBusy.complete();
-      await busyFuture;
+      pause.release.complete();
       await restoreFuture;
 
       expect(targetLogins, isEmpty);
@@ -415,25 +512,19 @@ void main() {
     });
 
     testWidgets(
-        'Must-Fix 1B: Closing custom login page while restore runs never replays login after restore',
+        'Must-Fix 1B: Closing custom login page while restore swap runs never replays login after restore',
         (tester) async {
       HttpServer? server;
       try {
         await tester.runAsync(() async {
           server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
           final origin = 'http://127.0.0.1:${server!.port}';
-          final busyStarted = Completer<void>();
-          final releaseBusy = Completer<void>();
           final targetLogins = <String>[];
 
           server!.listen((req) async {
             final raw = await utf8.decoder.bind(req).join();
             final body = raw.isEmpty ? <String, dynamic>{} : jsonDecode(raw) as Map<String, dynamic>;
-            if (req.uri.path == '/login/s_busy') {
-              if (!busyStarted.isCompleted) busyStarted.complete();
-              await releaseBusy.future;
-              req.response.write(jsonEncode({'token': 'busy_tok'}));
-            } else if (req.uri.path == '/login/s_target') {
+            if (req.uri.path == '/login/s_target') {
               targetLogins.add(body['account'] as String);
               req.response.write(jsonEncode({'token': 'tok_${body['account']}'}));
             } else {
@@ -442,8 +533,6 @@ void main() {
             await req.response.close();
           });
 
-          File('${App.dataPath}/comic_source/s_busy.js')
-              .writeAsStringSync(_customScript(origin, 's_busy', 'SBusy1b'));
           File('${App.dataPath}/comic_source/s_target.js')
               .writeAsStringSync(_customScript(origin, 's_target', 'STarget1b'));
           File('${App.dataPath}/comic_source/s_target.data').writeAsStringSync(
@@ -456,7 +545,7 @@ void main() {
           File('${App.dataPath}/comic_source/s_target.data').deleteSync();
           await ComicSource.reload();
 
-          // Open login page before restore starts, then start restore before submitting.
+          // Open login page before restore starts, then enter swap window before submitting.
           await tester.pumpWidget(MaterialApp(
               navigatorKey: App.navigatorKey,
               builder: (_, child) => OverlayWidget(child!),
@@ -466,10 +555,15 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 400));
 
-          final busyFuture = ComicSource.find('s_busy')!.login('u', 'p');
-          await busyStarted.future;
-          final restoreFuture = importBackup(backupA, manual: true);
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+          final pause = _PauseInSwapOverrides();
+          addTearDown(() {
+            if (!pause.release.isCompleted) pause.release.complete();
+          });
+          final restoreFuture = IOOverrides.runWithIOOverrides(
+            () => importBackup(backupA, manual: true),
+            pause,
+          );
+          await pause.entered.future;
 
           await tester.enterText(find.byType(TextField).at(0), 'userB');
           await tester.enterText(find.byType(TextField).at(1), 'passB');
@@ -481,8 +575,7 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 400));
 
-          releaseBusy.complete();
-          await busyFuture;
+          pause.release.complete();
           await restoreFuture;
           await Future<void>.delayed(const Duration(milliseconds: 100));
 
@@ -667,59 +760,27 @@ void main() {
       }
     });
 
-    test('Must-Fix 5: Built-in PicACG login and updateProfile during restore fail immediately with restoring message',
+    test('Must-Fix 5: Built-in PicACG/JM/HT login and updateProfile during swap window fail immediately',
         () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
-      final origin = 'http://127.0.0.1:${server.port}';
-      final busyStarted = Completer<void>();
-      final releaseBusy = Completer<void>();
       var picaCalls = 0;
 
       server.listen((req) async {
         await req.drain<void>();
-        if (req.uri.path == '/login/s_busy') {
-          if (!busyStarted.isCompleted) busyStarted.complete();
-          await releaseBusy.future;
-          req.response.write(jsonEncode({'token': 'busy'}));
-        } else if (req.uri.path == '/auth/sign-in') {
+        if (req.uri.path == '/auth/sign-in' || req.uri.path == '/users/profile') {
           picaCalls++;
-          req.response.write(jsonEncode({
-            'code': 200,
-            'message': 'success',
-            'data': {'token': 'tok_new'}
-          }));
-        } else if (req.uri.path == '/users/profile') {
-          picaCalls++;
-          req.response.write(jsonEncode({
-            'code': 200,
-            'message': 'success',
-            'data': {
-              'user': {
-                '_id': '1',
-                'email': 'u@e.com',
-                'exp': 1,
-                'level': 1,
-                'name': 'U',
-                'title': 'T',
-                'isPunched': false,
-                'slogan': '',
-                'character': ''
-              }
-            }
-          }));
-        } else {
-          req.response.statusCode = 404;
         }
+        req.response.statusCode = 404;
         await req.response.close();
       });
 
       await HttpOverrides.runZoned(() async {
-        File('${App.dataPath}/comic_source/s_busy.js')
-            .writeAsStringSync(_customScript(origin, 's_busy', 'SBusy5'));
         appdata.settings[82] = '111111';
         appdata.settings[46] = '10';
         await appdata.writeData(false);
+        File('${App.dataPath}/comic_source/picacg.data')
+            .writeAsStringSync(jsonEncode({'account': null}));
         final backupLoggedOut = '${root.path}/mf5.picadata';
         await exportDataToFile(false, backupLoggedOut);
 
@@ -727,10 +788,15 @@ void main() {
             jsonEncode({'account': ['old', 'p'], 'token': 'tok_old'}));
         await ComicSource.reload();
 
-        final busyFuture = ComicSource.find('s_busy')!.login('u', 'p');
-        await busyStarted.future;
-        final restoreFuture = importBackup(backupLoggedOut, manual: true);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final pause = _PauseInSwapOverrides();
+        addTearDown(() {
+          if (!pause.release.isCompleted) pause.release.complete();
+        });
+        final restoreFuture = IOOverrides.runWithIOOverrides(
+          () => importBackup(backupLoggedOut, manual: true),
+          pause,
+        );
+        await pause.entered.future;
 
         final loginRes = await picacg
             .login('new@e.com', 'pwd')
@@ -755,8 +821,7 @@ void main() {
         expect(htRes.errorMessage, '正在恢复数据，请稍后再试');
         expect(picaCalls, 0);
 
-        releaseBusy.complete();
-        await busyFuture;
+        pause.release.complete();
         await restoreFuture;
         expect(picacg.isLogin, isFalse);
       }, createHttpClient: (ctx) => _RedirectHttpOverrides(server.port).createHttpClient(ctx));
@@ -785,7 +850,7 @@ void main() {
       expect(res.error, isTrue);
     });
 
-    test('Suggestion 2: keepSettings source merge waits on active custom login instead of aborting it mid-flight',
+    test('Suggestion 2: keepSettings source merge completes immediately without bumping epoch or disturbing active login',
         () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
@@ -817,92 +882,74 @@ void main() {
           .writeAsStringSync(_customScript(origin, 's_active', 'SActive2'));
       await ComicSource.reload();
 
-      final loginFuture = ComicSource.find('s_active')!.login('alice', 'secret');
+      final epochBefore = SessionGate.epoch;
+      final activeBefore = ComicSource.find('s_active')!;
+      final loginFuture = activeBefore.login('alice', 'secret');
       await loginStarted.future;
 
-      var importDoneBeforeRelease = false;
-      final importFuture = importBackup(backupExtra, keepSettings: true).then((_) {
-        importDoneBeforeRelease = !releaseLogin.isCompleted;
-      });
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(importDoneBeforeRelease, isFalse);
+      // keepSettings missing-source merge completes immediately without waiting
+      // on s_active's login, without bumping epoch, and without replacing s_active.
+      await importBackup(backupExtra, keepSettings: true)
+          .timeout(const Duration(seconds: 5));
+      expect(SessionGate.epoch, epochBefore);
+      expect(identical(ComicSource.find('s_active'), activeBefore), isTrue);
+      expect(ComicSource.find('s_extra'), isNotNull);
 
       releaseLogin.complete();
-      await importFuture;
-      final loginRes = await loginFuture;
+      final loginRes = await loginFuture.timeout(const Duration(seconds: 5));
 
       expect(loginRes.success, isTrue, reason: loginRes.errorMessage);
       expect(ComicSource.find('s_active')!.isLogin, isTrue);
-      expect(ComicSource.find('s_extra'), isNotNull);
+      expect(ComicSource.find('s_active')!.data['token'], 'tok_ok');
     });
 
     testWidgets(
-        'Suggestion 3: Built-in source toggle is blocked during restore without corrupting settings or locking switch',
+        'Suggestion 3: Built-in source toggle is blocked during swap window without corrupting settings or locking switch',
         (tester) async {
-      HttpServer? server;
-      try {
-        await tester.runAsync(() async {
-          server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-          final origin = 'http://127.0.0.1:${server!.port}';
-          final busyStarted = Completer<void>();
-          final releaseBusy = Completer<void>();
+      await tester.runAsync(() async {
+        appdata.settings[82] = '111111';
+        appdata.settings[46] = '10';
+        await appdata.writeData(false);
+        final backup = '${root.path}/sug3.picadata';
+        await exportDataToFile(false, backup);
+        await ComicSource.reload();
 
-          server!.listen((req) async {
-            await req.drain<void>();
-            if (req.uri.path == '/login/s_busy') {
-              if (!busyStarted.isCompleted) busyStarted.complete();
-              await releaseBusy.future;
-              req.response.write(jsonEncode({'token': 'busy'}));
-            } else {
-              req.response.statusCode = 404;
-            }
-            await req.response.close();
-          });
+        await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (_, child) => OverlayWidget(child!),
+          home: const Scaffold(
+            body: SingleChildScrollView(child: ComicSourceSettings()),
+          ),
+        ));
+        await tester.pump();
 
-          File('${App.dataPath}/comic_source/s_busy.js')
-              .writeAsStringSync(_customScript(origin, 's_busy', 'SBusy3'));
-          appdata.settings[82] = '111111';
-          appdata.settings[46] = '10';
-          await appdata.writeData(false);
-          final backup = '${root.path}/sug3.picadata';
-          await exportDataToFile(false, backup);
-          await ComicSource.reload();
-
-          await tester.pumpWidget(MaterialApp(
-            navigatorKey: App.navigatorKey,
-            builder: (_, child) => OverlayWidget(child!),
-            home: const Scaffold(
-              body: SingleChildScrollView(child: ComicSourceSettings()),
-            ),
-          ));
-          await tester.pump();
-
-          final busyFuture = ComicSource.find('s_busy')!.login('u', 'p');
-          await busyStarted.future;
-          final restoreFuture = importBackup(backup, manual: true);
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-
-          // Tap first built-in switch (picacg) during restore -> must be rejected!
-          await tester.tap(find.byType(Switch).first);
-          await tester.pump();
-          expect(appdata.appSettings.isComicSourceEnabled('picacg'), isTrue);
-          expect(ComicSource.find('picacg'), isNotNull);
-
-          releaseBusy.complete();
-          await busyFuture;
-          await restoreFuture;
-          await tester.pump();
-
-          // Switch must still work after restore completes (not stuck in isLoading).
-          await tester.tap(find.byType(Switch).first);
-          await tester.pump();
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          expect(appdata.appSettings.isComicSourceEnabled('picacg'), isFalse);
-          expect(ComicSource.find('picacg'), isNull);
+        final pause = _PauseInSwapOverrides();
+        addTearDown(() {
+          if (!pause.release.isCompleted) pause.release.complete();
         });
-      } finally {
-        await tester.runAsync(() async => await server?.close(force: true));
-      }
+        final restoreFuture = IOOverrides.runWithIOOverrides(
+          () => importBackup(backup, manual: true),
+          pause,
+        );
+        await pause.entered.future;
+
+        // Tap first built-in switch (picacg) during swap -> must be rejected!
+        await tester.tap(find.byType(Switch).first);
+        await tester.pump();
+        expect(appdata.appSettings.isComicSourceEnabled('picacg'), isTrue);
+        expect(ComicSource.find('picacg'), isNotNull);
+
+        pause.release.complete();
+        await restoreFuture;
+        await tester.pump();
+
+        // Switch must still work after restore completes (not stuck in isLoading).
+        await tester.tap(find.byType(Switch).first);
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(appdata.appSettings.isComicSourceEnabled('picacg'), isFalse);
+        expect(ComicSource.find('picacg'), isNull);
+      });
     });
   });
 
@@ -976,16 +1023,24 @@ void main() {
 
         // Start in-flight login on s_busy (already running before restore)
         // and in-flight loadEp on s_main (non-login).
+        final sMain = ComicSource.find('s_main')!;
         final busyFuture = ComicSource.find('s_busy')!.login('u', 'p');
-        final epFuture = ComicSource.find('s_main')!.loadComicPages!('c1', 'e1');
+        final epFuture = sMain.loadComicPages!('c1', 'e1');
         await busyStarted.future;
         await epStarted.future;
 
-        // Start restore according to mode.
+        // Start restore according to mode and pause inside the short swap window.
+        final pause = _PauseInSwapOverrides(failAfterRelease: mode == 'rollback');
+        addTearDown(() {
+          if (!pause.release.isCompleted) pause.release.complete();
+        });
         FakeWebdav? dav;
         Future<void> restoreFuture;
         if (mode == 'manual') {
-          restoreFuture = importBackup(backupA, manual: true).then((_) {});
+          restoreFuture = IOOverrides.runWithIOOverrides(
+            () => importBackup(backupA, manual: true).then((_) {}),
+            pause,
+          );
         } else if (mode == 'background') {
           resetSync();
           dav = FakeWebdav();
@@ -993,49 +1048,57 @@ void main() {
           addTearDown(dav.stop);
           dav.files['/20.picadata'] = File(backupA).readAsBytesSync();
           appdata.settings[45] = dav.config;
-          restoreFuture = Webdav.downloadData().then((ok) {
-            expect(ok, isTrue);
-          });
+          restoreFuture = IOOverrides.runWithIOOverrides(
+            () => Webdav.downloadData().then((ok) {
+              expect(ok, isTrue);
+            }),
+            pause,
+          );
         } else {
           restoreFuture = IOOverrides.runWithIOOverrides(
             () => importBackup(backupA, manual: true).then(
               (_) => fail('Expected rollback failure'),
               onError: (_) {},
             ),
-            _FailSettingsWriteOverrides(),
+            pause,
           );
         }
 
-        // Wait until restore reaches gate.
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        // Wait until restore enters the exclusive swap window (never waits on s_busy).
+        await pause.entered.future;
 
-        // Fire new operations during restore: login, relogin, fav (401), comment (401).
-        final newLogin = await ComicSource.find('s_main')!
+        // Fire new operations during swap window: login, relogin, fav (401), comment (401).
+        final newLogin = await sMain
             .login('acctC', 'passC')
             .timeout(const Duration(seconds: 2));
         expect(newLogin.error, isTrue);
         expect(newLogin.errorMessage, '正在恢复数据，请稍后再试');
 
-        final newRelogin = await ComicSource.find('s_main')!
+        final newRelogin = await sMain
             .reLogin()
             .timeout(const Duration(seconds: 2));
         expect(newRelogin, isFalse);
 
-        final favRes = await ComicSource.find('s_main')!
+        final favRes = await sMain
             .favoriteData!
             .addOrDelFavorite!('1', '', true)
             .timeout(const Duration(seconds: 2));
         expect(favRes.error, isTrue);
 
-        final commentRes = await ComicSource.find('s_main')!
+        final commentRes = await sMain
             .sendCommentFunc!('1', null, 'hi', null)
             .timeout(const Duration(seconds: 2));
         expect(commentRes.error, isTrue);
 
-        // Release in-flight busy login so restore completes / rolls back.
-        releaseBusy.complete();
-        await busyFuture.timeout(const Duration(seconds: 5));
+        // Release swap window -> restore finishes/rolls back even while s_busy is still hung.
+        pause.release.complete();
         await restoreFuture.timeout(const Duration(seconds: 10));
+
+        // Now release pre-restore s_busy login -> must return restoredRetryMessage!
+        releaseBusy.complete();
+        final lateBusy = await busyFuture.timeout(const Duration(seconds: 5));
+        expect(lateBusy.error, isTrue);
+        expect(lateBusy.errorMessage, SessionGate.restoredRetryMessage);
 
         // Release stale pre-restore loadEp -> must still return images, must NOT write cookie/data!
         releaseEp.complete();
@@ -1064,8 +1127,8 @@ void main() {
         expect(cookieHeader, isNot(contains('stale_ep_cookie')));
 
         // Neither fav nor comment replayed under the new account!
-        expect(favTokens, ['tok_B']);
-        expect(commentTokens, ['tok_B']);
+        expect(favTokens, isEmpty);
+        expect(commentTokens, isEmpty);
       });
 
       test('[$mode] built-in sources: in-flight login, concurrent ops, stale EH favoriteNames & logout maintain consistency',
@@ -1174,7 +1237,7 @@ void main() {
           await ComicSource.reload();
           await NhentaiNetwork.syncSession();
 
-          // Start in-flight PicACG login (holds SessionGate) + in-flight EH favorites fetch.
+          // Start in-flight PicACG login + in-flight EH favorites fetch.
           final picaPending = picacg.reLogin();
           final ehFavFuture = EhNetwork().getGalleries(
               'https://e-hentai.org/favorites.php',
@@ -1182,10 +1245,17 @@ void main() {
           await picaLoginStarted.future;
           await ehFavStarted.future;
 
+          final pause = _PauseInSwapOverrides(failAfterRelease: mode == 'rollback');
+          addTearDown(() {
+            if (!pause.release.isCompleted) pause.release.complete();
+          });
           FakeWebdav? dav;
           Future<void> restoreFuture;
           if (mode == 'manual') {
-            restoreFuture = importBackup(backupA, manual: true).then((_) {});
+            restoreFuture = IOOverrides.runWithIOOverrides(
+              () => importBackup(backupA, manual: true).then((_) {}),
+              pause,
+            );
           } else if (mode == 'background') {
             resetSync();
             dav = FakeWebdav();
@@ -1193,22 +1263,25 @@ void main() {
             addTearDown(dav.stop);
             dav.files['/20.picadata'] = File(backupA).readAsBytesSync();
             appdata.settings[45] = dav.config;
-            restoreFuture = Webdav.downloadData().then((ok) {
-              expect(ok, isTrue);
-            });
+            restoreFuture = IOOverrides.runWithIOOverrides(
+              () => Webdav.downloadData().then((ok) {
+                expect(ok, isTrue);
+              }),
+              pause,
+            );
           } else {
             restoreFuture = IOOverrides.runWithIOOverrides(
               () => importBackup(backupA, manual: true).then(
                 (_) => fail('Expected rollback failure'),
                 onError: (_) {},
               ),
-              _FailSettingsWriteOverrides(),
+              pause,
             );
           }
 
-          await Future<void>.delayed(const Duration(milliseconds: 80));
+          await pause.entered.future;
 
-          // Concurrent new built-in operations must all reject immediately.
+          // Concurrent new built-in operations during swap window must all reject immediately.
           expect((await jm.login('x', 'y')).errorMessage,
               SessionGate.restoringMessage);
           expect((await htManga.login('x', 'y')).errorMessage,
@@ -1217,10 +1290,13 @@ void main() {
               SessionGate.restoringMessage);
           expect(SessionGate.tryRunSync(() {}), isFalse);
 
-          // Release in-flight PicACG login -> restore finishes or rolls back.
-          picaLoginRelease.complete();
-          await picaPending.timeout(const Duration(seconds: 5));
+          // Release swap window -> restore completes/rolls back without waiting on PicACG login.
+          pause.release.complete();
           await restoreFuture.timeout(const Duration(seconds: 10));
+
+          // Now release pre-restore PicACG relogin -> must return false & leave restored session intact.
+          picaLoginRelease.complete();
+          expect(await picaPending.timeout(const Duration(seconds: 5)), isFalse);
 
           // Release stale EH favorites response -> delivers galleries cleanly
           // without overwriting restored favoriteNames.
@@ -1251,77 +1327,545 @@ void main() {
           expect(ehDisk['name'], ehentai.data['name']);
           expect((ehDisk['favoriteNames'] as List).first,
               expectA ? 'FavA0' : 'FavB0');
-          expect(SessionGate.isRestoring, isFalse);
+          expect(SessionGate.isSwapping, isFalse);
         }, createHttpClient: (ctx) => _RedirectHttpOverrides(server.port).createHttpClient(ctx));
       });
     }
+  });
 
-    test('Built-in login timeout aborts manual restore and background sync without touching disk',
+  group('Pre-audit 2 (4 must-fix + suggestion 3)', () {
+    test('Pre2 Must-Fix 1: Interleaved old/new JS requests with intervening runCode isolate cookies and data by instanceId',
         () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
-      final started = Completer<void>();
-      final release = Completer<void>();
+      final origin = 'http://127.0.0.1:${server.port}';
+      final oldStarted = Completer<void>();
+      final oldRelease = Completer<void>();
+      final newStarted = Completer<void>();
+      final newRelease = Completer<void>();
+      var epCount = 0;
+
       server.listen((req) async {
         await req.drain<void>();
-        if (req.uri.path == '/auth/sign-in') {
-          if (!started.isCompleted) started.complete();
-          await release.future;
-          req.response.write(jsonEncode({
-            'code': 200,
-            'message': 'success',
-            'data': {'token': 'tok_done'}
-          }));
+        if (req.uri.path == '/ep/s_iso') {
+          final n = ++epCount;
+          if (n == 1) {
+            if (!oldStarted.isCompleted) oldStarted.complete();
+            await oldRelease.future;
+            req.response
+              ..cookies.add(Cookie('http_sid', 'stale_old_http')..path = '/')
+              ..write(jsonEncode({
+                'cookie': 'stale_old_js',
+                'tag': 'old_tag',
+                'images': ['$origin/old.png'],
+              }));
+          } else if (n == 2) {
+            if (!newStarted.isCompleted) newStarted.complete();
+            await newRelease.future;
+            req.response
+              ..cookies.add(Cookie('http_sid', 'fresh_new_http')..path = '/')
+              ..write(jsonEncode({
+                'cookie': 'fresh_new_js',
+                'tag': 'new_tag',
+                'images': ['$origin/new.png'],
+              }));
+          } else {
+            // Second HTTP call triggered by old JS instance after restore.
+            req.response
+              ..cookies.add(Cookie('http_sid', 'stale_second_http')..path = '/')
+              ..write(jsonEncode({'ok': true}));
+          }
         } else {
           req.response.statusCode = 404;
         }
         await req.response.close();
       });
 
-      await HttpOverrides.runZoned(() async {
-        appdata.settings[82] = '111111';
-        appdata.settings[46] = '10';
-        await appdata.writeData(false);
-        File('${App.dataPath}/comic_source/picacg.data').writeAsStringSync(
-            jsonEncode({'account': ['picaA', 'passA'], 'token': 'tok_A'}));
-        final backupA = '${root.path}/builtin_timeout.picadata';
-        await exportDataToFile(false, backupA, version: 10);
+      final script = '''
+class SIso extends ComicSource {
+  name = "s_iso";
+  key = "s_iso";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  url = "https://example.invalid/s_iso.js";
+  comic = {
+    loadEp: async (comicId, epId) => {
+      let res = await Network.get("$origin/ep/s_iso");
+      let body = JSON.parse(res.body);
+      await this.saveData("lastEp", body.tag);
+      Network.setCookies("$origin", [Cookie("js_sid", body.cookie)]);
+      if (body.tag === "old_tag") {
+        await Network.get("$origin/ep/s_iso");
+      }
+      return { images: body.images };
+    },
+  };
+}
+''';
 
-        final picaFile = File('${App.dataPath}/comic_source/picacg.data');
-        picaFile.writeAsStringSync(
-            jsonEncode({'account': ['picaB', 'passB'], 'token': 'tok_B'}));
-        final beforeBytes = picaFile.readAsBytesSync();
+      File('${App.dataPath}/comic_source/s_iso.js').writeAsStringSync(script);
+      File('${App.dataPath}/comic_source/s_iso.data')
+          .writeAsStringSync(jsonEncode({'lastEp': 'restored_A'}));
+      jar.saveFromResponse(Uri.parse(origin), [
+        Cookie('http_sid', 'restored_A_http'),
+        Cookie('js_sid', 'restored_A_js'),
+      ]);
+      appdata.settings[46] = '10';
+      await appdata.writeData(false);
+      final backupA = '${root.path}/pre2_mf1.picadata';
+      await exportDataToFile(false, backupA);
+
+      await ComicSource.reload();
+
+      // Start R_old before restore.
+      final oldFuture = ComicSource.find('s_iso')!.loadComicPages!('1', '1');
+      await oldStarted.future;
+
+      // Restore backup A -> new instanceId created for s_iso.
+      await importBackup(backupA, manual: true);
+
+      // Start R_new on the new instance, AND run an unrelated JsEngine.runCode
+      // in between (previously _needsEpochReset wiped _lastHttpEpoch!).
+      final newFuture = ComicSource.find('s_iso')!.loadComicPages!('1', '2');
+      await newStarted.future;
+      expect(JsEngine().runCode('1 + 1'), 2);
+
+      // Release R_new first, then R_old (which also fires a second Network.get
+      // carrying Set-Cookie + Network.setCookies + saveData).
+      newRelease.complete();
+      final newRes = await newFuture.timeout(const Duration(seconds: 5));
+      expect(newRes.error, isFalse, reason: newRes.errorMessage);
+      expect(newRes.data, ['$origin/new.png']);
+
+      oldRelease.complete();
+      final oldRes = await oldFuture.timeout(const Duration(seconds: 5));
+      expect(oldRes.error, isFalse, reason: oldRes.errorMessage);
+      expect(oldRes.data, ['$origin/old.png']);
+
+      // Cookies & data must reflect R_new, never R_old or R_old's 2nd request!
+      final cookies = jar.loadForRequestCookieHeader(Uri.parse(origin));
+      expect(cookies, contains('http_sid=fresh_new_http'));
+      expect(cookies, contains('js_sid=fresh_new_js'));
+      expect(cookies, isNot(contains('stale_old')));
+      expect(cookies, isNot(contains('stale_second')));
+
+      expect(ComicSource.find('s_iso')!.data['lastEp'], 'new_tag');
+      final disk = jsonDecode(
+          File('${App.dataPath}/comic_source/s_iso.data').readAsStringSync());
+      expect(disk['lastEp'], 'new_tag');
+    });
+
+    testWidgets(
+        'Pre2 Must-Fix 2: DesktopWebview.open() throwing PlatformException reports failure cleanly and never breaks restore or login',
+        (tester) async {
+      const channel = MethodChannel('webview_window');
+      const clientChannel = MethodChannel('webview_message/client_channel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isWebviewAvailable') return true;
+        if (call.method == 'create') {
+          throw PlatformException(code: 'WEBVIEW_INIT', message: 'WebView2 missing');
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(clientChannel, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(clientChannel, null);
+      });
+
+      await tester.runAsync(() async {
+        appdata.settings[82] = '111111';
+        await ComicSource.reload();
+
+        await tester.pumpWidget(MaterialApp(
+            navigatorKey: App.navigatorKey,
+            builder: (_, child) => OverlayWidget(child!),
+            home: const EhLoginPage()));
+        await tester.pump();
+
+        // 1. EH desktop webview open() throws -> handled cleanly with toast.
+        await tester.tap(find.text('在Webview中登录'));
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await tester.pump();
+        expect(find.text('登录失败'), findsOneWidget);
+        expect(SessionGate.isSwapping, isFalse);
+
+        // 2. NH desktop webview open() throws -> onFinished still fires cleanly.
+        final nhDone = Completer<void>();
+        nhLogin(() {
+          if (!nhDone.isCompleted) nhDone.complete();
+        });
+        await nhDone.future.timeout(const Duration(seconds: 2));
+        expect(NhentaiNetwork().logged, isFalse);
+
+        // 3. Subsequent backup restore succeeds immediately without blocking.
+        final backup = '${root.path}/pre2_mf2.picadata';
+        await exportDataToFile(false, backup);
+        await importBackup(backup, manual: true)
+            .timeout(const Duration(seconds: 5));
+        expect(SessionGate.isSwapping, isFalse);
+      });
+    });
+
+    testWidgets(
+        'Pre2 Must-Fix 3: NH desktop webview login during keepSettings sync succeeds and during session restore invalidates cleanly',
+        (tester) async {
+      const channel = MethodChannel('webview_window');
+      const clientChannel = MethodChannel('webview_message/client_channel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var nextViewId = 100;
+      final closedIds = <int>[];
+      final openIds = <int>[];
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'isWebviewAvailable':
+            return true;
+          case 'create':
+            final id = ++nextViewId;
+            openIds.add(id);
+            return id;
+          case 'launch':
+          case 'addScriptToExecuteOnDocumentCreated':
+            return null;
+          case 'close':
+            final id = (call.arguments as Map)['viewId'] as int;
+            closedIds.add(id);
+            return null;
+          case 'getAllCookies':
+            return [
+              {
+                'name': 'sessionid',
+                'value': 'nh_webview_tok',
+                'domain': '.nhentai.net',
+                'path': '/',
+                'secure': true,
+                'httpOnly': true,
+                'sessionOnly': true,
+              }
+            ];
+          default:
+            return null;
+        }
+      });
+      messenger.setMockMethodCallHandler(clientChannel, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(clientChannel, null);
+      });
+
+      Future<void> emitWebMessage(int viewId, String title) async {
+        final payload = jsonEncode({
+          'id': 'document_created',
+          'data': {'title': title, 'url': 'https://nhentai.net/', 'ua': 'TestUA'},
+        });
+        await messenger.handlePlatformMessage(
+          'webview_window',
+          const StandardMethodCodec().encodeMethodCall(MethodCall(
+            'onWebMessageReceived',
+            {'id': viewId, 'message': payload},
+          )),
+          (_) {},
+        );
+      }
+
+      await tester.runAsync(() async {
+        appdata.settings[82] = '111111';
         appdata.settings[46] = '5';
         await appdata.writeData(false);
         await ComicSource.reload();
 
-        final prevTimeout = SessionGate.restoreWaitTimeout;
-        SessionGate.restoreWaitTimeout = const Duration(milliseconds: 120);
-        addTearDown(() => SessionGate.restoreWaitTimeout = prevTimeout);
+        await tester.pumpWidget(MaterialApp(
+            navigatorKey: App.navigatorKey,
+            builder: (_, child) => OverlayWidget(child!),
+            home: const Scaffold(body: SizedBox())));
+        await tester.pump();
 
-        final pending = picacg.login('picaB', 'passB');
-        await started.future;
+        // Build a backup with logged-out NH (version 20) for session-changing sync,
+        // and a keepSettings backup (version 5).
+        final backupOut = '${root.path}/pre2_mf3_out.picadata';
+        nhentai.data = {'account': null};
+        await nhentai.saveData();
+        await exportDataToFile(false, backupOut, version: 20);
 
-        final manualOk = await importData(backupA, true);
-        expect(manualOk, isFalse);
-        expect(importMessage, contains('picacg'));
-        expect(importMessage, contains('正在登录，请稍后再试'));
-        expect(picaFile.readAsBytesSync(), beforeBytes);
-        expect(SessionGate.isRestoring, isFalse);
+        // Scenario A: keepSettings background sync during open NH webview login ->
+        // sync does NOT block, and subsequent root-Zone webview submit succeeds!
+        final nhDoneA = Completer<void>();
+        nhLogin(() {
+          if (!nhDoneA.isCompleted) nhDoneA.complete();
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(openIds, hasLength(1));
+        final viewA = openIds.last;
 
+        await importBackup(backupOut, keepSettings: true)
+            .timeout(const Duration(seconds: 5));
+        await emitWebMessage(viewA, 'nhentai: home');
+        await nhDoneA.future.timeout(const Duration(seconds: 2));
+        expect(NhentaiNetwork().logged, isTrue);
+        expect(
+          jar.loadForRequestCookieHeader(Uri.parse('https://nhentai.net')),
+          contains('sessionid=nh_webview_tok'),
+        );
+        expect(closedIds, contains(viewA));
+
+        // Scenario B: session-changing background WebDAV sync during open NH webview
+        // login -> sync completes immediately without waiting, and subsequent webview
+        // submit is invalidated with restoredRetryMessage, closes window, no cookie write!
+        NhentaiNetwork().logout();
+        jar.deleteAll();
+        appdata.settings[46] = '5';
+        await appdata.writeData(false);
         resetSync();
         final dav = FakeWebdav();
         await dav.start();
         addTearDown(dav.stop);
-        dav.files['/10.picadata'] = File(backupA).readAsBytesSync();
-        expect(await Webdav.downloadData(dav.config), isFalse);
-        expect(picaFile.readAsBytesSync(), beforeBytes);
+        dav.files['/20.picadata'] = File(backupOut).readAsBytesSync();
 
-        release.complete();
-        await pending;
-        expect(await Webdav.downloadData(dav.config), isTrue);
-        expect(picacg.data['account'], ['picaA', 'passA']);
-      }, createHttpClient: (ctx) => _RedirectHttpOverrides(server.port).createHttpClient(ctx));
+        final nhDoneB = Completer<void>();
+        nhLogin(() {
+          if (!nhDoneB.isCompleted) nhDoneB.complete();
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final viewB = openIds.last;
+
+        expect(
+          await Webdav.downloadData(dav.config).timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        await emitWebMessage(viewB, 'nhentai: home');
+        await nhDoneB.future.timeout(const Duration(seconds: 2));
+        await tester.pump();
+        expect(NhentaiNetwork().logged, isFalse);
+        expect(
+          jar.loadForRequestCookieHeader(Uri.parse('https://nhentai.net')),
+          isEmpty,
+        );
+        expect(closedIds, contains(viewB));
+        expect(find.text(SessionGate.restoredRetryMessage), findsOneWidget);
+      });
+    });
+
+    testWidgets(
+        'Pre2 Must-Fix 4: Slow cold-start updateProfile and open webview never block other login, settings, 401 relogin, or sync',
+        (tester) async {
+      const channel = MethodChannel('webview_window');
+      const clientChannel = MethodChannel('webview_message/client_channel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isWebviewAvailable') return true;
+        if (call.method == 'create') return 201;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(clientChannel, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(clientChannel, null);
+      });
+
+      HttpServer? server;
+      try {
+        await tester.runAsync(() async {
+          server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final origin = 'http://127.0.0.1:${server!.port}';
+          final profileStarted = Completer<void>();
+          final profileRelease = Completer<void>();
+          var favCount = 0;
+
+          server!.listen((req) async {
+            await req.drain<void>();
+            if (req.uri.path == '/users/profile') {
+              if (!profileStarted.isCompleted) profileStarted.complete();
+              await profileRelease.future;
+              req.response.write(jsonEncode({
+                'code': 200,
+                'message': 'success',
+                'data': {
+                  'user': {
+                    '_id': '1',
+                    'email': 'stale@e.com',
+                    'exp': 1,
+                    'level': 1,
+                    'name': 'StaleProfile',
+                    'title': 'T',
+                    'isPunched': false,
+                    'slogan': '',
+                    'character': ''
+                  }
+                }
+              }));
+            } else if (req.uri.path == '/users-check_login.html') {
+              req.response
+                ..cookies.add(Cookie('ht_sid', 'ht_ok'))
+                ..write(jsonEncode({'html': '登錄成功'}));
+            } else if (req.uri.path == '/favs/s_401') {
+              favCount++;
+              if (favCount == 1) {
+                req.response.statusCode = 401;
+              } else {
+                req.response.write(jsonEncode({'comics': []}));
+              }
+            } else if (req.uri.path == '/login/s_401') {
+              req.response.write(jsonEncode({'token': 'tok_refreshed'}));
+            } else {
+              req.response.statusCode = 404;
+            }
+            await req.response.close();
+          });
+
+          await HttpOverrides.runZoned(() async {
+            appdata.settings[82] = '111111';
+            appdata.settings[31] = origin;
+            appdata.settings[46] = '20';
+            await appdata.writeData(false);
+            File('${App.dataPath}/comic_source/picacg.data').writeAsStringSync(
+                jsonEncode({
+              'account': ['picaA', 'passA'],
+              'token': 'tok_A',
+              'user': Profile('1', '', 'a@e.com', 1, 1, 'RestoredA', 'T', false, '', '').toJson(),
+            }));
+            File('${App.dataPath}/comic_source/s_401.js')
+                .writeAsStringSync(_customScript(origin, 's_401', 'S401Pre2'));
+            final backupA = '${root.path}/pre2_mf4_a.picadata';
+            await exportDataToFile(false, backupA, version: 20);
+
+            File('${App.dataPath}/comic_source/picacg.data').writeAsStringSync(
+                jsonEncode({'account': ['picaB', 'passB'], 'token': 'tok_B'}));
+            File('${App.dataPath}/comic_source/s_401.data').writeAsStringSync(
+                jsonEncode({'account': ['u401', 'p401'], 'token': 'tok_old'}));
+            appdata.settings[46] = '5';
+            await appdata.writeData(false);
+            await ComicSource.reload();
+
+            // 1. Start hanging cold-start updateProfile() AND open NH desktop webview.
+            final slowProfile = PicacgNetwork().updateProfile();
+            await profileStarted.future;
+            nhLogin(() {});
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+
+            // 2. Unrelated login, settings mutation (tryRunSync), and 401 auto-relogin
+            //    all succeed normally while slowProfile & webview are open!
+            final htRes = await htManga
+                .login('htUser', 'htPass')
+                .timeout(const Duration(seconds: 5));
+            expect(htRes.success, isTrue, reason: htRes.errorMessage);
+            expect(SessionGate.tryRunSync(() {}), isTrue);
+            final favRes = await ComicSource.find('s_401')!
+                .favoriteData!
+                .loadComic(1)
+                .timeout(const Duration(seconds: 5));
+            expect(favRes.error, isFalse, reason: favRes.errorMessage);
+            expect(ComicSource.find('s_401')!.data['token'], 'tok_refreshed');
+
+            // 3. Background WebDAV sync also completes immediately without waiting!
+            resetSync();
+            final dav = FakeWebdav();
+            await dav.start();
+            addTearDown(dav.stop);
+            dav.files['/20.picadata'] = File(backupA).readAsBytesSync();
+            expect(
+              await Webdav.downloadData(dav.config)
+                  .timeout(const Duration(seconds: 5)),
+              isTrue,
+            );
+
+            // 4. Releasing stale updateProfile() returns restoredRetryMessage and
+            //    never overwrites RestoredA.
+            profileRelease.complete();
+            final lateProfile =
+                await slowProfile.timeout(const Duration(seconds: 5));
+            expect(lateProfile.error, isTrue);
+            expect(lateProfile.errorMessage, SessionGate.restoredRetryMessage);
+            expect(PicacgNetwork().user?.name, 'RestoredA');
+            expect(picacg.data['account'], ['picaA', 'passA']);
+          }, createHttpClient: (ctx) => _RedirectHttpOverrides(server!.port).createHttpClient(ctx));
+        });
+      } finally {
+        await tester.runAsync(() async => await server?.close(force: true));
+      }
+    });
+
+    testWidgets(
+        'Pre2 Suggestion 3: Closing EhLoginPage closes its DesktopWebview, and edit source during swap shows toast',
+        (tester) async {
+      const channel = MethodChannel('webview_window');
+      const clientChannel = MethodChannel('webview_message/client_channel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final closedIds = <int>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'isWebviewAvailable':
+            return true;
+          case 'create':
+            return 301;
+          case 'close':
+            closedIds.add((call.arguments as Map)['viewId'] as int);
+            return null;
+          default:
+            return null;
+        }
+      });
+      messenger.setMockMethodCallHandler(clientChannel, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(clientChannel, null);
+      });
+
+      await tester.runAsync(() async {
+        appdata.settings[82] = '111111';
+        File('${App.dataPath}/comic_source/s_edit.js').writeAsStringSync(
+            _customScript('http://127.0.0.1:1', 's_edit', 'SEdit3'));
+        await ComicSource.reload();
+
+        // Part A: Opening DesktopWebview on EhLoginPage then disposing page closes webview.
+        await tester.pumpWidget(MaterialApp(
+            navigatorKey: App.navigatorKey,
+            builder: (_, child) => OverlayWidget(child!),
+            home: const EhLoginPage()));
+        await tester.pump();
+        await tester.tap(find.text('在Webview中登录'));
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(closedIds, isEmpty);
+
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+        await tester.pump();
+        expect(closedIds, contains(301));
+
+        // Part B: Tapping edit source during swap window shows restoringMessage toast.
+        await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (_, child) => OverlayWidget(child!),
+          home: const Scaffold(
+            body: SingleChildScrollView(child: ComicSourceSettings()),
+          ),
+        ));
+        await tester.pump();
+
+        final swapEntered = Completer<void>();
+        final swapRelease = Completer<void>();
+        final swapFuture = SessionGate.runRestore(() async {
+          swapEntered.complete();
+          await swapRelease.future;
+        });
+        await swapEntered.future;
+        try {
+          await tester.ensureVisible(find.byIcon(Icons.edit_note));
+          await tester.pump();
+          await tester.tap(find.byIcon(Icons.edit_note));
+          await tester.pump();
+          expect(find.text(SessionGate.restoringMessage), findsOneWidget);
+        } finally {
+          swapRelease.complete();
+          await swapFuture;
+        }
+      });
     });
   });
 }

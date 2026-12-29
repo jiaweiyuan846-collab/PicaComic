@@ -293,45 +293,46 @@ class PicacgNetwork {
     }
   }
 
-  Future<Res<bool>> updateProfile() {
-    if (!appdata.appSettings.isComicSourceEnabled('picacg') || token == "") {
-      return Future.value(const Res(true));
+  Future<Res<bool>> updateProfile() async {
+    if (SessionGate.isBlocked) {
+      return const Res.error(SessionGate.restoringMessage);
     }
-    return SessionGate.run(
-      'picacg',
-      () async {
-        final epoch = SessionGate.epoch;
-        final version = picacg.loginVersion;
-        final account = picacg.data['account'];
-        final current = token;
-        final res = await getProfile();
-        if (res.error) return Res.fromErrorRes(res);
-        if (!SessionGate.canWrite(epoch) ||
-            !identical(account, picacg.data['account'])) {
-          return const Res.error('Login changed');
-        }
-        // Renewing the same account already saved its verified profile. Do not
-        // overwrite it with a response from before the renewal.
-        if (current != token) {
-          return token.isNotEmpty && user != null
-              ? const Res(true)
-              : const Res.error('Login changed');
-        }
-        if (version != picacg.loginVersion) {
-          return const Res.error('Login changed');
-        }
-        final saved = await picacg.saveLogin({'user': res.data.toJson()});
-        if (saved.success &&
-            SessionGate.canWrite(epoch) &&
-            version == picacg.loginVersion &&
-            current == token &&
-            identical(account, picacg.data['account'])) {
-          user = res.data;
-        }
-        return saved;
-      },
-      onRestoring: () => const Res.error(SessionGate.restoringMessage),
-    );
+    if (!appdata.appSettings.isComicSourceEnabled('picacg') || token == "") {
+      return const Res(true);
+    }
+    final epoch = SessionGate.epoch;
+    final version = picacg.loginVersion;
+    final account = picacg.data['account'];
+    final current = token;
+    final res = await getProfile();
+    if (res.error) return Res.fromErrorRes(res);
+    if (!SessionGate.canWrite(epoch)) {
+      return const Res.error(SessionGate.restoredRetryMessage);
+    }
+    if (!identical(account, picacg.data['account'])) {
+      return const Res.error('Login changed');
+    }
+    // Renewing the same account already saved its verified profile. Do not
+    // overwrite it with a response from before the renewal.
+    if (current != token) {
+      return token.isNotEmpty && user != null
+          ? const Res(true)
+          : const Res.error('Login changed');
+    }
+    if (version != picacg.loginVersion) {
+      return const Res.error('Login changed');
+    }
+    final saved = await picacg.saveLogin({'user': res.data.toJson()});
+    if (!SessionGate.canWrite(epoch)) {
+      return const Res.error(SessionGate.restoredRetryMessage);
+    }
+    if (saved.success &&
+        version == picacg.loginVersion &&
+        current == token &&
+        identical(account, picacg.data['account'])) {
+      user = res.data;
+    }
+    return saved;
   }
 
   Future<Res<List<String>>> getHotTags() async {

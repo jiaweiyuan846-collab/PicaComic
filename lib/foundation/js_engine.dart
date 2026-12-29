@@ -50,9 +50,19 @@ class JsEngine with _JSEngineApi{
   FlutterQjs? _engine;
 
   bool _closed = true;
-  bool _needsEpochReset = false;
 
   static bool get isOpen => _cache != null && !_cache!._closed;
+
+  static bool _isCurrentInstance(Object? instanceId, [String? key]) {
+    if (SessionGate.isSwapping) return false;
+    if (instanceId == null) return true;
+    if (key != null) {
+      final source =
+          ComicSource.sources.firstWhereOrNull((element) => element.key == key);
+      return source != null && source.jsInstanceId == instanceId;
+    }
+    return ComicSource.sources.any((s) => s.jsInstanceId == instanceId);
+  }
 
   Dio? _dio;
 
@@ -90,7 +100,10 @@ class JsEngine with _JSEngineApi{
       _dio ??= logDio(BaseOptions(
           responseType: ResponseType.plain, validateStatus: (status) => true));
       _cookieJar ??= SingleInstanceCookieJar.instance!;
-      _dio!.interceptors.add(CookieManagerSql(_cookieJar!));
+      _dio!.interceptors.add(CookieManagerSql(
+        _cookieJar!,
+        canSave: (o) => _isCurrentInstance(o.extra['jsInstanceId']),
+      ));
       _dio!.interceptors.add(CloudflareInterceptor());
       _closed = false;
       _engine = FlutterQjs();
@@ -136,16 +149,13 @@ class JsEngine with _JSEngineApi{
           case 'save_data':
           case 'delete_data':
             {
-              if (SessionGate.isSwapping) return null;
               String key = message["key"];
               String dataKey = message["data_key"];
               var instanceId = message["instance_id"];
+              if (!_isCurrentInstance(instanceId, key)) return null;
               var source = ComicSource.sources
                   .firstWhereOrNull((element) => element.key == key);
               if (source == null) return null;
-              if (instanceId != null && source.jsInstanceId != instanceId) {
-                return null;
-              }
               if (method == 'save_data') {
                 source.data[dataKey] = message["data"];
               } else {
@@ -187,7 +197,6 @@ class JsEngine with _JSEngineApi{
   }
 
   Future<Map<String, dynamic>> _http(Map<String, dynamic> req) async{
-    final startEpoch = SessionGate.epoch;
     Response? response;
     String? error;
 
@@ -196,17 +205,15 @@ class JsEngine with _JSEngineApi{
       if(headers["user-agent"] == null && headers["User-Agent"] == null){
         headers["User-Agent"] = webUA;
       }
+      final instanceId = req["instance_id"];
       response = await _dio!.request(req["url"], data: req["data"], options: Options(
         method: req['http_method'],
         responseType: req["bytes"] == true ? ResponseType.bytes : ResponseType.plain,
-        headers: headers
+        headers: headers,
+        extra: {if (instanceId != null) 'jsInstanceId': instanceId},
       ));
     } catch (e) {
       error = e.toString();
-    }
-
-    if (startEpoch != SessionGate.epoch) {
-      _needsEpochReset = true;
     }
 
     Map<String, String> headers = {};
@@ -223,16 +230,11 @@ class JsEngine with _JSEngineApi{
       "headers": headers,
       "body": body,
       "error": error,
-      "_sessionEpoch": startEpoch,
     };
   }
 
   dynamic runCode(String js, [String? name]) {
     if (_closed) throw StateError('JS engine closed');
-    if (_needsEpochReset) {
-      _needsEpochReset = false;
-      _engine!.evaluate("_lastHttpEpoch = null;");
-    }
     return _engine!.evaluate(js, name: name);
   }
 
@@ -300,10 +302,10 @@ mixin class _JSEngineApi{
   }
 
   dynamic handleCookieCallback(Map<String, dynamic> data) {
-    final epoch = data["epoch"] as int?;
+    final instanceId = data["instance_id"];
     switch (data["function"]) {
       case "set":
-        if (!SessionGate.canWrite(epoch)) return null;
+        if (!JsEngine._isCurrentInstance(instanceId)) return null;
         _cookieJar!.saveFromResponse(
             Uri.parse(data["url"]),
             (data["cookies"] as List).map((e) {
@@ -328,7 +330,7 @@ mixin class _JSEngineApi{
           "session": e.expires == null,
         }).toList();
       case "delete":
-        if (!SessionGate.canWrite(epoch)) return null;
+        if (!JsEngine._isCurrentInstance(instanceId)) return null;
         clearCookies([data["url"]]);
         return null;
     }

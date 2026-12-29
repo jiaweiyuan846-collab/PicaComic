@@ -59,7 +59,7 @@ final ComicSource picacg = ComicSource.named(
 
       final res = await network.login(account, pwd);
       if (res.error) return Res.fromErrorRes(res);
-      if (!attempt.isCurrent) return LoginAttempt.changed;
+      if (!attempt.isCurrent) return attempt.invalidResult;
       final profile = await network.getProfile(true, res.data);
       if (profile.error) return Res.fromErrorRes(profile);
       final saved = await attempt.save(account, pwd, {
@@ -67,7 +67,7 @@ final ComicSource picacg = ComicSource.named(
         'user': profile.data.toJson(),
       });
       if (saved.error) return saved;
-      if (!attempt.isCurrent) return LoginAttempt.changed;
+      if (!attempt.isCurrent) return attempt.invalidResult;
       network.user = profile.data;
       return saved;
     },

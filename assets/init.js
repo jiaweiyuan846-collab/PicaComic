@@ -214,8 +214,6 @@ function Cookie(name, value, domain = null) {
     return obj;
 }
 
-let _lastHttpEpoch = null;
-
 /**
  * Network object for sending HTTP requests and managing cookies.
  * @namespace Network
@@ -229,7 +227,7 @@ let Network = {
      * @param data - The data to send with the request.
      * @returns {Promise<ArrayBuffer>} The response from the request.
      */
-    async fetchBytes(method, url, headers, data) {
+    async fetchBytes(method, url, headers, data, instanceId = null) {
         let result = await sendMessage({
             method: 'http',
             http_method: method,
@@ -237,9 +235,8 @@ let Network = {
             url: url,
             headers: headers,
             data: data,
+            instance_id: instanceId,
         });
-        _lastHttpEpoch = result._sessionEpoch ?? null;
-        delete result._sessionEpoch;
 
         if (result.error) {
             throw result.error;
@@ -256,16 +253,15 @@ let Network = {
      * @param data - The data to send with the request.
      * @returns {Promise<Object>} The response from the request.
      */
-    async sendRequest(method, url, headers, data) {
+    async sendRequest(method, url, headers, data, instanceId = null) {
         let result = await sendMessage({
             method: 'http',
             http_method: method,
             url: url,
             headers: headers,
             data: data,
+            instance_id: instanceId,
         });
-        _lastHttpEpoch = result._sessionEpoch ?? null;
-        delete result._sessionEpoch;
 
         if (result.error) {
             throw result.error;
@@ -332,13 +328,13 @@ let Network = {
      * @param {string} url - The URL to set the cookies for.
      * @param {Cookie[]} cookies - The cookies to set.
      */
-    setCookies(url, cookies) {
+    setCookies(url, cookies, instanceId = null) {
         sendMessage({
             method: 'cookie',
             function: 'set',
             url: url,
             cookies: cookies,
-            epoch: _lastHttpEpoch,
+            instance_id: instanceId,
         });
     },
 
@@ -359,15 +355,33 @@ let Network = {
      * Deletes cookies for a specific URL.
      * @param {string} url - The URL to delete the cookies from.
      */
-    deleteCookies(url) {
+    deleteCookies(url, instanceId = null) {
         sendMessage({
             method: 'cookie',
             function: 'delete',
             url: url,
-            epoch: _lastHttpEpoch,
+            instance_id: instanceId,
         });
     },
 };
+
+function _createScopedNetwork(instanceId) {
+    return {
+        __proto__: Network,
+        fetchBytes(method, url, headers, data) {
+            return Network.fetchBytes(method, url, headers, data, instanceId);
+        },
+        sendRequest(method, url, headers, data) {
+            return Network.sendRequest(method, url, headers, data, instanceId);
+        },
+        setCookies(url, cookies) {
+            return Network.setCookies(url, cookies, instanceId);
+        },
+        deleteCookies(url) {
+            return Network.deleteCookies(url, instanceId);
+        },
+    };
+}
 
 /**
  * HtmlDocument class for parsing HTML and querying elements.
