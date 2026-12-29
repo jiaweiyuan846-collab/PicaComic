@@ -240,12 +240,31 @@ class ImageManager {
 
       yield DownloadProgress(0, 100, cacheKey, savePath);
 
-      Response<ResponseBody>? res;
-
       var imgKey = readerLink.split('/')[4];
+      final data = BytesBuilder(copy: false);
 
-      int totalBytes = 0;
-      var data = BytesBuilder(copy: false);
+      Stream<DownloadProgress> readPage(String image) async* {
+        if (image.isEmpty) throw "empty url";
+        data.clear();
+        cachingFile.reset();
+        final response = await dio.get<ResponseBody>(image,
+            options: Options(responseType: ResponseType.stream));
+        final body = response.data!;
+        if (response.headers.value("content-type")?.startsWith("text/html") ==
+            true) {
+          throw ImageExceedError();
+        }
+        final expected = int.tryParse(response.headers.value("content-length") ?? "");
+        await for (final chunk in body.stream) {
+          await cachingFile.writeBytes(chunk);
+          data.add(chunk);
+          final progress = DownloadProgress(
+              data.length, max(expected ?? 0, data.length) + 1, cacheKey, savePath);
+          loadingItems[cacheKey] = progress;
+          yield progress;
+        }
+        if (data.isEmpty) throw const FormatException("Empty image response");
+      }
 
       if (gallery.auth?["mpvKey"] != null) {
         Future<(String image, String nl)> getImageFromApi([String? nl]) async {
@@ -263,19 +282,10 @@ class ImageManager {
 
         var (image, nl) = await getImageFromApi();
         int retryTimes = 0;
-        while (res == null) {
+        while (true) {
           try {
-            if (image == "") {
-              throw "empty url";
-            }
-            res = await dio.get<ResponseBody>(image,
-                options: Options(responseType: ResponseType.stream));
-            if (res.data!.headers["Content-Type"]?[0] ==
-                    "text/html; charset=UTF-8" ||
-                res.data!.headers["content-type"]?[0] ==
-                    "text/html; charset=UTF-8") {
-              throw ImageExceedError();
-            }
+            yield* readPage(image);
+            break;
           } catch (e) {
             retryTimes++;
             if (retryTimes == 4) {
@@ -359,49 +369,9 @@ class ImageManager {
         }
 
         int retryTimes = 0;
-        var currentBytes = 0;
-
         while (true) {
           try {
-            data.clear();
-            cachingFile.reset();
-            if (image == "") {
-              throw "empty url";
-            }
-            res = await dio.get<ResponseBody>(image,
-                options: Options(responseType: ResponseType.stream));
-            if (res.data!.headers["Content-Type"]?[0] ==
-                    "text/html; charset=UTF-8" ||
-                res.data!.headers["content-type"]?[0] ==
-                    "text/html; charset=UTF-8") {
-              throw ImageExceedError();
-            }
-            var stream = res.data!.stream;
-            int? expectedBytes;
-            try {
-              expectedBytes =
-                  int.parse(res.data!.headers["Content-Length"]![0]);
-            } catch (e) {
-              try {
-                expectedBytes =
-                    int.parse(res.data!.headers["content-length"]![0]);
-              } finally {}
-            }
-
-            await for (var b in stream) {
-              await cachingFile.writeBytes(b);
-              currentBytes += b.length;
-              data.add(b);
-              var progress = DownloadProgress(
-                currentBytes,
-                expectedBytes + 1,
-                cacheKey,
-                savePath,
-              );
-              yield progress;
-              loadingItems[cacheKey] = progress;
-            }
-            totalBytes = currentBytes;
+            yield* readPage(image);
             break;
           } catch (e) {
             retryTimes++;
@@ -429,8 +399,8 @@ class ImageManager {
       var ext = detectFileType(result).ext.replaceFirst(('.'), '');
       CacheManager().setType(key, ext);
       yield DownloadProgress(
-        totalBytes,
-        totalBytes,
+        result.length,
+        result.length,
         cacheKey,
         savePath,
         result,

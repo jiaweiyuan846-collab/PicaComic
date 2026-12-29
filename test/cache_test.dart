@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -8,7 +9,37 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/eh_network/eh_main_network.dart';
+import 'package:pica_comic/network/eh_network/eh_models.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:sqlite3/open.dart';
+
+import 'fake_webdav.dart' show png;
+
+class _GallerySource implements EhNetwork {
+  _GallerySource(this.host);
+  final String host;
+
+  @override
+  String get cookiesStr => '';
+
+  @override
+  Future<Res<String>> getReaderLink(String gLink, int page) async =>
+      Res('$host/s/first/1-1');
+
+  @override
+  Future<Res<String>> apiRequest(Map<String, dynamic> data,
+          {Map<String, String>? headers}) async =>
+      Res(jsonEncode({
+        'i': '$host/0.png',
+        's': '',
+        'i6': '',
+        'i3': '<img src="$host/0.png" style="">',
+      }));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +57,43 @@ void main() {
     await App.init();
     SingleInstanceCookieJar('${root.path}/cookies.db');
   });
+
+  for (final multi in [false, true]) {
+    test('EH saves the full chunked response (multi-viewer: $multi)', () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) {
+        request.response
+          ..headers.contentType = ContentType('image', 'png')
+          ..add(png)
+          ..close();
+      });
+      final host = 'http://127.0.0.1:${server.port}';
+      final original = EhNetwork.cache;
+      addTearDown(() => EhNetwork.cache = original);
+      EhNetwork.cache = _GallerySource(host);
+      final gallery = Gallery.fromJson({
+        'title': 'test',
+        'type': '',
+        'time': '',
+        'uploader': '',
+        'stars': 0.0,
+        'coverPath': '',
+        'favorite': false,
+        'link': '$host/g/1/a/',
+        'maxPage': '1',
+        'tags': <String, dynamic>{},
+        'auth': multi ? {'mpvKey': '', 'imgKey': ''} : {'showKey': ''},
+      });
+      final page = await ImageManager().getEhImageNew(gallery, 1).last;
+      expect(page.data, png);
+      expect(page.getFile().readAsBytesSync(), png);
+      expect(page.currentBytes, png.length);
+    });
+  }
 
   test('waiting for an image neither delays the first nor lets two in',
       () async {
