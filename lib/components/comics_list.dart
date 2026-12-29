@@ -209,21 +209,15 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 )
               ],
             );
-          } else if (logic.message != null) {
+          } else if (logic.message != null &&
+              (logic.comics == null || appdata.settings[25] != "0")) {
             return Column(
               children: [
                 removeSliver(header) ?? const SizedBox(),
                 Expanded(
                     child: NetworkError(
                   message: logic.message ?? "Network Error",
-                  retry: () {
-                    if (logic.comics != null && appdata.settings[25] == "0") {
-                      logic.message = null;
-                      logic.loadNextPage(getComics);
-                    } else {
-                      logic.refresh();
-                    }
-                  },
+                  retry: logic.refresh,
                   withAppbar: title != null,
                 ))
               ],
@@ -267,15 +261,25 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                   SliverGrid(
                     delegate: SliverChildBuilderDelegate(
                         childCount: comics.length, (context, i) {
-                      if (i == comics.length - 1) {
+                      if (i == comics.length - 1 && logic.message == null) {
                         logic.loadNextPage(getComics);
                       }
                       return buildItem(context, comics[i]);
                     }),
                     gridDelegate: SliverGridDelegateWithComics(),
                   ),
-                  if (logic.current < (logic.maxPage ?? 114514) &&
-                      logic.loadingData)
+                  if (logic.message != null)
+                    SliverToBoxAdapter(
+                      child: NetworkError(
+                        message: logic.message!,
+                        withAppbar: false,
+                        retry: () {
+                          logic.message = null;
+                          logic.loadNextPage(getComics);
+                        },
+                      ),
+                    )
+                  else if (logic.loadingData)
                     const SliverToBoxAdapter(
                       child: ListLoadingIndicator(),
                     )

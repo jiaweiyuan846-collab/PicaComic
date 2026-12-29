@@ -1,14 +1,66 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/res.dart';
 
 import 'sync_harness.dart';
 
+class _ListPage extends ComicsPage<CustomComic> {
+  const _ListPage(this.requests, this.onTap);
+
+  final List<int> requests;
+  final VoidCallback onTap;
+
+  @override
+  String get sourceKey => 'example';
+  @override
+  String? get title => null;
+  @override
+  String get tag => 'test';
+
+  @override
+  Future<Res<List<CustomComic>>> getComics(int i) async {
+    requests.add(i);
+    if (requests.length == 2) return const Res.error('offline');
+    return Res([CustomComic('row $i', '', '', '$i', const [], '', sourceKey)],
+        subData: 2);
+  }
+
+  @override
+  Widget buildItem(BuildContext context, CustomComic item) =>
+      TextButton(onPressed: onTap, child: Text(item.title));
+}
+
 void main() {
   setUpAll(() async {
     await initTestApp();
+  });
+
+  testWidgets('a failed continuation keeps existing rows usable until retry',
+      (tester) async {
+    final mode = appdata.settings[25];
+    addTearDown(() => appdata.settings[25] = mode);
+    appdata.settings[25] = '0';
+    final requests = <int>[];
+    var tapped = false;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: _ListPage(requests, () => tapped = true))));
+    await tester.pumpAndSettle();
+    expect(requests, [1, 2]);
+    expect(find.text('row 1'), findsOneWidget);
+    await tester.tap(find.text('row 1'));
+    expect(tapped, isTrue);
+    expect(find.text('offline'), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(requests, [1, 2, 2]);
+    expect(find.text('row 1'), findsOneWidget);
+    expect(find.text('row 2'), findsOneWidget);
+    expect(find.text('offline'), findsNothing);
   });
 
   testWidgets('a refresh invalidates pending pages and resets pagination',
