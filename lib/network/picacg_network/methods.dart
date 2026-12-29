@@ -409,52 +409,47 @@ class PicacgNetwork {
 
   ///获取漫画的章节信息
   Future<Res<List<String>>> getEps(String id) async {
-    var eps = <String>[];
-    int i = 0;
-    bool flag = true;
-    try {
-      while (flag) {
-        i++;
-        var res = await get("$apiUrl/comics/$id/eps?page=$i",
-            expiredTime: CacheExpiredTime.no);
-        if (res.error) {
-          return Res(null, errorMessage: res.errorMessage);
-        } else if (res.data["data"]["eps"]["pages"] == i) {
-          flag = false;
-        }
-        for (int j = 0; j < res.data["data"]["eps"]["docs"].length; j++) {
-          eps.add(res.data["data"]["eps"]["docs"][j]["title"]);
-        }
-      }
-    } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Data Analyse", "$s\n$s");
-      return Res(null, errorMessage: e.toString());
-    }
-    return Res(eps.reversed.toList());
+    return _loadPages("$apiUrl/comics/$id/eps", "eps",
+        (doc) => doc["title"] as String, reverse: true);
   }
 
   /// 获取漫画章节的图片链接
-  Future<Res<List<String>>> getComicContent(String id, int order) async {
-    var imageUrls = <String>[];
-    int i = 0;
-    bool flag = true;
-    while (flag) {
-      i++;
-      var res = await get("$apiUrl/comics/$id/order/$order/pages?page=$i",
-          expiredTime: CacheExpiredTime.no);
-      if (res.error) {
-        return Res(null, errorMessage: res.errorMessage);
-      } else if (res.data["data"]["pages"]["pages"] == i) {
-        flag = false;
+  Future<Res<List<String>>> getComicContent(String id, int order) {
+    return _loadPages("$apiUrl/comics/$id/order/$order/pages", "pages", (doc) {
+      final media = doc["media"];
+      final server = media["fileServer"] as String;
+      final path = media["path"] as String;
+      if (server.isEmpty || path.isEmpty) throw const FormatException();
+      return "$server/static/$path";
+    });
+  }
+
+  Future<Res<List<String>>> _loadPages(
+      String url, String key, String Function(Map) parse,
+      {bool reverse = false}) async {
+    final items = <String>[];
+    int? total;
+    try {
+      for (var page = 1; ; page++) {
+        final response = await get("$url?page=$page",
+            expiredTime: CacheExpiredTime.no);
+        if (response.error) return Res.fromErrorRes(response);
+        final batch = response.data["data"][key];
+        final count = int.tryParse('${batch["pages"]}');
+        final docs = batch["docs"];
+        if (count == null || count < page || (total != null && total != count) ||
+            docs is! List || docs.isEmpty) {
+          return const Res.error("Invalid pagination");
+        }
+        total = count;
+        for (final doc in docs) {
+          items.add(parse(doc));
+        }
+        if (page == total) return Res(reverse ? items.reversed.toList() : items);
       }
-      for (int j = 0; j < res.data["data"]["pages"]["docs"].length; j++) {
-        imageUrls.add(res.data["data"]["pages"]["docs"][j]["media"]
-                ["fileServer"] +
-            "/static/" +
-            res.data["data"]["pages"]["docs"][j]["media"]["path"]);
-      }
+    } catch (_) {
+      return const Res.error("Invalid page data");
     }
-    return Res(imageUrls);
   }
 
   Future<Res<bool>> loadMoreCommends(Comments c,
