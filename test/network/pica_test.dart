@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/picacg.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 
 import '../fake_webdav.dart';
@@ -93,6 +95,18 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Malformed extends _Response {
+  _Malformed() : super(200, {});
+
+  @override
+  StreamSubscription<List<int>> listen(void Function(List<int>)? onData,
+      {Function? onError, void Function()? onDone, bool? cancelOnError}) {
+    final data = Uint8List.fromList(utf8.encode('private-marker{'));
+    return Stream<List<int>>.value(data).listen(onData,
+        onError: onError, onDone: onDone, cancelOnError: cancelOnError);
+  }
 }
 
 Future<T> _withResponses<T>(
@@ -245,6 +259,20 @@ void main() {
         expect(calls, 2);
         if (!duplicate) expect(result.data, hasLength(2));
       }
+    });
+  }
+
+  for (final method in ['get', 'post']) {
+    test('malformed $method body is absent from logs and user errors', () async {
+      LogManager.clear();
+      final result = await _withResponses((_) => _Malformed(), () =>
+          method == 'get'
+              ? network.get('https://example.invalid/api', expiredTime: CacheExpiredTime.no)
+              : network.post('https://example.invalid/api', null));
+      expect(result.error, isTrue);
+      expect(LogManager.logs.any((e) => e.content.contains('private-marker')),
+          isFalse);
+      expect(result.errorMessage!.contains('private-marker'), isFalse);
     });
   }
 }
