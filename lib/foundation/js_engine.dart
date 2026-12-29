@@ -53,10 +53,30 @@ class JsEngine with _JSEngineApi{
 
   Dio? _dio;
 
-  static void reset(){
-    _cache = null;
-    _cache?.dispose();
-    JsEngine().init();
+  final _writes = <Future<void>>{};
+  static Future<void>? _resetting;
+
+  static Future<void> reset() =>
+      _resetting ??= _reset().whenComplete(() {
+        _resetting = null;
+      });
+
+  static Future<void> _reset() async {
+    final previous = _cache;
+    if (previous != null) {
+      while (previous._writes.isNotEmpty) {
+        await Future.wait(previous._writes.toList());
+      }
+      previous.dispose();
+    }
+    await JsEngine().init();
+  }
+
+  Future<void> _save(ComicSource source) {
+    late final Future<void> write;
+    write = source.saveData().whenComplete(() => _writes.remove(write));
+    _writes.add(write);
+    return write;
   }
 
   Future<void> init() async{
@@ -118,7 +138,7 @@ class JsEngine with _JSEngineApi{
               var source = ComicSource.sources
                   .firstWhere((element) => element.key == key);
               source.data[dataKey] = data;
-              source.saveData();
+              return _save(source);
             }
           case 'delete_data':
             {
@@ -126,8 +146,9 @@ class JsEngine with _JSEngineApi{
               String dataKey = message["data_key"];
               var source = ComicSource.sources
                   .firstWhereOrNull((element) => element.key == key);
-              source?.data.remove(dataKey);
-              source?.saveData();
+              if (source == null) return null;
+              source.data.remove(dataKey);
+              return _save(source);
             }
           case 'http':
             {
@@ -194,14 +215,19 @@ class JsEngine with _JSEngineApi{
   }
 
   dynamic runCode(String js, [String? name]) {
+    if (_closed) throw StateError('JS engine closed');
     return _engine!.evaluate(js, name: name);
   }
 
   void dispose() {
-    _cache = null;
+    if (identical(_cache, this)) _cache = null;
+    if (_closed) return;
     _closed = true;
+    _dio?.close(force: true);
+    _dio = null;
     _engine?.close();
     _engine?.port.close();
+    _engine = null;
   }
 }
 
