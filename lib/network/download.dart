@@ -11,6 +11,7 @@ import 'dart:math';
 import 'package:flutter/widgets.dart' hide Row;
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -233,6 +234,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///更换下载目录
   Future<String> updatePath(String newPath, {bool transform = true}) async {
+    if (!_retryQueue()) return queueNotice ?? '下载队列暂时无法读取';
     if (_changingPath ||
         _finishing.isNotEmpty ||
         downloading.isNotEmpty ||
@@ -293,7 +295,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           _db = sqlite3.open("$path/download.db");
           _db!.select("SELECT id FROM download LIMIT 1");
         } else {
-          await _getInfo();
+          _getInfo();
           await _initDb();
         }
         if (App.isAndroid) File("$path/.nomedia").createSync();
@@ -565,6 +567,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Calling it with false puts everything back.
   Future<Future<void> Function(bool success)> replaceLibrary(Directory staged,
       {Iterable<String> keep = const [], LibraryContents? checked}) async {
+    if (!_retryQueue()) throw FileSystemException(queueNotice ?? '下载队列暂时无法读取');
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final root = path!;
     if (overlapsAppData(root)) {
@@ -760,34 +763,85 @@ class DownloadManager with _DownloadDb implements Listenable {
     };
   }
 
-  ///读取数据, 获取未完成的下载和已下载的漫画ID
-  Future<void> _getInfo() async {
-    //读取数据
-    var file = File("$path${pathSep}newDownload.json");
-    if (!file.existsSync()) {
-      await _saveInfo();
-    } else {
-      try {
-        var json = const JsonDecoder().convert(file.readAsStringSync());
-        for (var item in json["downloading"]) {
-          try {
-            downloading.add(
-                downloadingItemFromMap(item, _onFinish, _onError, _saveInfo));
-          } catch (e, s) {
-            // 单个任务损坏或其漫画源已移除时, 保留其它任务
-            LogManager.addLog(LogLevel.error, "IO",
-                "Failed to restore a download task\n$e\n$s");
+  Timer? _retryRead;
+  String? queueNotice;
+
+  @override
+  Future<List<DownloadedItem>> loadAll(
+      [String order = 'time', String direction = 'desc']) async {
+    final items = await super.loadAll(order, direction);
+    final notice = queueNotice;
+    if (notice != null && App.globalContext != null) {
+      queueNotice = null;
+      showToast(message: notice);
+    }
+    return items;
+  }
+
+  // Decode separately from the file read. Invalid UTF-8 is damaged content,
+  // but a sharing violation is temporary and must block all queue writes.
+  void _getInfo() {
+    _retryRead?.cancel();
+    _retryRead = null;
+    final file = File("$path/newDownload.json");
+    final recovery = File("${file.path}.recovery");
+    try {
+      for (final input in [recovery, file]) {
+        if (!input.existsSync()) continue;
+        final bytes = input.readAsBytesSync();
+        final loaded = <DownloadingItem>[];
+        var damaged = false;
+        try {
+          final tasks = jsonDecode(utf8.decode(bytes))["downloading"] as List;
+          for (final task in tasks) {
+            try {
+              loaded.add(downloadingItemFromMap(
+                  task, _onFinish, _onError, _saveInfo));
+            } catch (_) {
+              damaged = true;
+            }
           }
+        } catch (_) {
+          damaged = true;
         }
-      } on FileSystemException {
-        // A locked or temporarily inaccessible queue may be perfectly valid.
-        rethrow;
-      } catch (e, s) {
-        LogManager.addLog(LogLevel.error, "IO",
-            "Failed to read downloaded information\n$e\n$s");
-        file.renameSync('${file.path}.${DateTime.now().microsecondsSinceEpoch}.bad');
-        await _saveInfo();
+        if (damaged) {
+          final saved = File('${input.path}.${DateTime.now().microsecondsSinceEpoch}.bad');
+          saved.createSync(exclusive: true);
+          saved.writeAsBytesSync(bytes, flush: true);
+          queueNotice = '部分下载任务无法读取，原队列已保留';
+          if (input == recovery && loaded.isEmpty) {
+            recovery.deleteSync();
+            continue;
+          }
+        } else if (input == recovery) {
+          queueNotice = '已恢复上次未能保存的下载队列';
+        }
+        downloading.addAll(loaded);
+        if (damaged || input == recovery) _saveInfo();
+        return;
       }
+      _saveInfo();
+    } on FileSystemException {
+      if (_changingPath) rethrow;
+      queueNotice = '下载队列暂时无法读取，稍后自动重试';
+      _retryRead = Timer(const Duration(seconds: 2), _retryQueue);
+    }
+  }
+
+  bool _retryQueue() {
+    if (_retryRead == null) return true;
+    queueNotice = null;
+    _getInfo();
+    if (_retryRead != null) return false;
+    _reconcileQueue();
+    notifyListeners();
+    return true;
+  }
+
+  void _reconcileQueue() {
+    downloading.removeWhere(_isRecorded);
+    for (final item in downloading) {
+      item.finishingAt = null;
     }
   }
 
@@ -845,6 +899,9 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   void dispose() {
     _runInit = false;
+    _retryRead?.cancel();
+    _retryRead = null;
+    queueNotice = null;
     // A new empty library also schedules a timer, but has no changes to save.
     final pendingProgress = _saveTimer != null &&
         (_finishing.isNotEmpty || downloading.isNotEmpty);
@@ -869,18 +926,17 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///初始化下载管理器
   Future<void> init() async {
-    if (_runInit) return;
+    if (_runInit) {
+      _retryQueue();
+      return;
+    }
     _runInit = true;
     try {
       await _writing;
       await _getPath();
-      await _getInfo();
+      _getInfo();
       await _initDb();
-      // Only drop tasks recorded at or after their finishing mark.
-      downloading.removeWhere(_isRecorded);
-      for (final item in downloading) {
-        item.finishingAt = null;
-      }
+      _reconcileQueue();
     } catch (_) {
       _db?.dispose();
       _db = null;
@@ -909,6 +965,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Returns the folders of the finished comics that no download is changing,
   /// and those of their chapters.
   Set<String> copyIndex(Directory target) {
+    if (!_retryQueue()) throw FileSystemException(queueNotice ?? '下载队列暂时无法读取');
     final index = File("$path/download.db");
     if (index.existsSync()) index.copySync("${target.path}/download.db");
     final queue = File("${target.path}/newDownload.json");
@@ -968,6 +1025,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// 依次写入, 并且先写入临时文件, 避免中断后留下损坏的队列
   Future<bool> _writeInfo({bool closing = false}) {
+    if (_retryRead != null) return Future.value(false);
     // [dispose] can replace all of them before it is written.
     final finishing = _finishing;
     final queue = downloading;
@@ -994,7 +1052,14 @@ class DownloadManager with _DownloadDb implements Listenable {
         final temp = reserved ?? File("$file.tmp");
         await temp.writeAsString(_encodeQueue(finishing.followedBy(queue)),
             flush: true);
-        await temp.rename(file);
+        try {
+          await temp.rename(file);
+          await File('$file.recovery').deleteIgnoreError();
+        } on FileSystemException {
+          if (!closing) rethrow;
+          // The fully flushed snapshot can survive a locked destination.
+          await temp.rename('$file.recovery');
+        }
         saved = true;
       } catch (e, s) {
         LogManager.addLog(
@@ -1539,6 +1604,10 @@ DownloadingItem downloadingItemFromMap(
 extension AddDownloadExt on DownloadManager {
   void _enqueue(DownloadingItem item) {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
+    if (!_retryQueue()) {
+      _onError();
+      return;
+    }
     // Already complete, only more chapters can be added.
     if (!item.haveEps && _finishing.contains(item)) return;
     downloading.addLast(item);

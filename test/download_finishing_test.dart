@@ -319,7 +319,8 @@ void main() {
     final lock = file.openSync(mode: FileMode.append)
       ..lockSync(FileLock.blockingExclusive);
     try {
-      await expectLater(manager.init(), throwsA(isA<FileSystemException>()));
+      await manager.init();
+      expect(manager.queueNotice, isNotNull);
     } finally {
       lock.closeSync();
     }

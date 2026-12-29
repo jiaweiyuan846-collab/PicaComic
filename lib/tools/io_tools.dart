@@ -277,7 +277,7 @@ bool _isUnfinished(FileSystemEntity entry) => entry is Directory
     ? entry.name == '.archive' ||
         entry.name == '.pica-hd-work' ||
         entry.name.startsWith('.pica-del-')
-    : RegExp(r'^(\.\d+-\d+\.part|cover\.jpg\.tmp|newDownload\.json(\.\d+)?\.(tmp|bad)|'
+    : RegExp(r'^(\.\d+-\d+\.part|cover\.jpg\.tmp|newDownload\.json(\.recovery)?(\.\d+)?\.(tmp|bad)|newDownload\.json\.recovery|'
             r'temp\.zip(\.part|\.download|\.download\.tmp)?)$')
         .hasMatch(entry.name);
 

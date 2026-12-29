@@ -116,4 +116,71 @@ void main() {
     expect(manager.isExists('src-local'), isTrue);
     expect(page('local').readAsBytesSync(), [...png, 0]);
   });
+
+  File queueFile() => File('${manager.path}/newDownload.json');
+
+  test('R02 an incomplete UTF8 character never blocks opening books', () async {
+    record('readable');
+    manager.dispose();
+    await manager.idle;
+    final bytes = utf8.encode('{"downloading":[{"title":"新').toList()..removeLast();
+    queueFile().writeAsBytesSync(bytes);
+    for (var i = 0; i < 2; i++) {
+      await manager.init();
+      expect(manager.isExists('src-readable'), isTrue);
+      manager.dispose();
+      await manager.idle;
+    }
+  });
+
+  test('R02 unreadable queue entries are preserved before saving others', () async {
+    manager.dispose();
+    await manager.idle;
+    final bytes = utf8.encode(jsonEncode({'downloading': [task('11', 'a'), {'type': 66}]}));
+    queueFile().writeAsBytesSync(bytes);
+    await manager.init();
+    expect(manager.isQueued('Ht11'), isTrue);
+    manager.isDownloading = true;
+    manager.addHtDownload(HtComicInfo('12', '', 'b', 'cat', 1, const {}, '', 'u', '', 0, const []));
+    await manager.idle;
+    expect(Directory(manager.path!).listSync().whereType<File>()
+        .where((f) => f.path.endsWith('.bad')).map((f) => f.readAsBytesSync()),
+        contains(equals(bytes)));
+  });
+
+  test('R02 unlocking before adding a task restores the previous queue', () async {
+    manager.dispose();
+    await manager.idle;
+    queueFile().writeAsStringSync(jsonEncode({'downloading': [task('11', 'a')]}));
+    final lock = queueFile().openSync(mode: FileMode.append)
+      ..lockSync(FileLock.blockingExclusive);
+    try {
+      try {
+        await manager.init();
+      } on FileSystemException {
+        // Startup may report a temporary lock.
+      }
+    } finally {
+      lock.closeSync();
+    }
+    manager.isDownloading = true;
+    manager.addHtDownload(HtComicInfo('12', '', 'b', 'cat', 1, const {}, '', 'u', '', 0, const []));
+    await manager.idle;
+    manager.dispose();
+    await manager.idle;
+    await manager.init();
+    expect(manager.downloading.map((d) => d.id), ['Ht11', 'Ht12']);
+  }, skip: !Platform.isWindows);
+
+  test('S01 closing with a blocked rename keeps a recoverable queue', () async {
+    final blocked = Directory(queueFile().path)..createSync();
+    manager.isDownloading = true;
+    manager.addHtDownload(HtComicInfo('12', '', 'b', 'cat', 1, const {}, '', 'u', '', 0, const []));
+    await manager.idle;
+    manager.dispose();
+    await manager.idle;
+    blocked.deleteSync();
+    await manager.init();
+    expect(manager.isQueued('Ht12'), isTrue);
+  });
 }
