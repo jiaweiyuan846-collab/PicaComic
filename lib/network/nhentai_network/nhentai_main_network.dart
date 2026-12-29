@@ -35,11 +35,8 @@ class NhentaiNetwork {
 
   Future<void> init() async {
     cookieJar = SingleInstanceCookieJar.instance;
-    for (var cookie in cookieJar!.loadForRequest(Uri.parse(baseUrl))) {
-      if (cookie.name == "sessionid") {
-        logged = true;
-      }
-    }
+    logged = cookieJar!.loadForRequest(Uri.parse(baseUrl))
+        .any((cookie) => cookie.name == 'sessionid');
     dio = logDio(BaseOptions(
       headers: {
         "Accept":
@@ -53,7 +50,7 @@ class NhentaiNetwork {
     dio.interceptors.add(CloudflareInterceptor());
   }
 
-  void logout() async {
+  void logout() {
     logged = false;
     cookieJar!.delete(Uri.parse(baseUrl), "sessionid");
   }

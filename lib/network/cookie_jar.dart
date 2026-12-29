@@ -194,7 +194,7 @@ class CookieJarSql {
       _db.execute('''
         DELETE FROM cookies
         WHERE name = ? AND domain = ? AND path = ?;
-      ''', [name, domain, uri.path]);
+      ''', [name, domain, uri.path.isEmpty ? '/' : uri.path]);
     }
   }
 

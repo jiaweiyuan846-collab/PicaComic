@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 
+import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+
 import '../fake_webdav.dart';
 
 void main() {
@@ -65,5 +67,22 @@ void main() {
         ..maxAge = 0,
     ]);
     expect(jar.loadForRequest(site), isEmpty);
+  });
+
+  test('logout clears the root session even with no explicit path', () async {
+    final instance = SingleInstanceCookieJar(':memory:');
+    final network = NhentaiNetwork()..baseUrl = 'https://example.invalid';
+    addTearDown(() {
+      instance.dispose();
+      SingleInstanceCookieJar.instance = null;
+    });
+    final origin = Uri.parse(network.baseUrl);
+    instance.saveFromResponse(origin, [Cookie('sessionid', 'a')]);
+    await network.init();
+    expect(network.logged, isTrue);
+    network.logout();
+    expect(instance.loadForRequest(origin), isEmpty);
+    await network.init();
+    expect(network.logged, isFalse);
   });
 }
