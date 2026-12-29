@@ -110,9 +110,15 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
       return;
     }
     inProgress = true;
-    var res =
-        await LocalAuthentication().authenticate(localizedReason: "需要身份验证".tl);
-    inProgress = false;
+    bool res;
+    try {
+      res = await LocalAuthentication().authenticate(localizedReason: "需要身份验证".tl);
+    } catch (_) {
+      // The platform may be unavailable. Keep the lock and allow another tap.
+      return;
+    } finally {
+      inProgress = false;
+    }
     if (res && mounted) {
       _unlocked = true;
       AuthPage.lock = false;

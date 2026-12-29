@@ -73,6 +73,27 @@ void main() {
     expect(find.text(page), findsOneWidget);
   }
 
+  testWidgets('a platform authentication error keeps the lock retryable',
+      (tester) async {
+    await start(tester);
+    var attempts = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/local_auth'), (call) async {
+      if (++attempts == 1) throw PlatformException(code: 'not_available');
+      return answer.future;
+    });
+    AuthPage.show();
+    await settle(tester);
+    if (attempts == 0) {
+      await tester.tap(lock);
+      await settle(tester);
+    }
+    expect(tester.takeException(), isNull);
+    expect(attempts, 1);
+    await unlock(tester, 'settings');
+    expect(attempts, 2);
+  });
+
   testWidgets('a sync that ends closes its form and not the lock',
       (tester) async {
     final server = FakeWebdav();
