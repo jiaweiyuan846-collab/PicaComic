@@ -538,11 +538,12 @@ void main() {
     /// Until some of it has arrived.
     Future<Directory> startArchive() async {
       final folder = Directory('${manager.path}/book1')..createSync();
-      File('${folder.path}/cover.jpg').writeAsBytesSync(png);
+      final cover = File('${folder.path}/cover.jpg')..writeAsBytesSync(png);
       result = Completer<bool>();
       item = createItem('1', onEnd: (value) {
         if (!result.isCompleted) result.complete(value);
       });
+      item.trackCreatedFile(cover);
       manager.downloading.add(item);
       manager.start();
       await until(() => item.downloadedPages > 0);
@@ -556,6 +557,15 @@ void main() {
       await until(() => error != null || !folder.existsSync());
       return (error, folder.existsSync());
     }
+
+    test('R03 cancelling an EH archive removes only its own files', () async {
+      final folder = await startArchive();
+      final other = File('${folder.path}/note.txt')..writeAsStringSync('keep');
+      manager.cancel(item.id);
+      await manager.idle;
+      expect(other.readAsStringSync(), 'keep');
+      expect(folder.listSync(), hasLength(1));
+    });
 
     test('nothing is left when one is cancelled after it has failed', () async {
       final folder = await startArchive();

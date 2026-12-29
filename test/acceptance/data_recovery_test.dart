@@ -183,4 +183,23 @@ void main() {
     await manager.init();
     expect(manager.isQueued('Ht12'), isTrue);
   });
+
+  test('R03 a stale task cannot remove another book on cancellation', () async {
+    record('owned');
+    manager.dispose();
+    await manager.idle;
+    queueFile().writeAsStringSync(jsonEncode({'downloading': [task('33', 'owned')]}));
+    await manager.init();
+    manager.cancel('Ht33');
+    await manager.idle;
+    expect(page('owned').readAsBytesSync(), [...png, 0]);
+    expect(manager.isExists('src-owned'), isTrue);
+  });
+
+  test('R03 a shared folder cannot be assigned to two restored books', () async {
+    final path = await package([task('31', 'shared'), task('32', 'shared')]);
+    await expectLater(importBackup(path, manual: true), throwsA(anything));
+    expect(page('local').readAsBytesSync(), [...png, 0]);
+    expect(manager.downloading, isEmpty);
+  });
 }

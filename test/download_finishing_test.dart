@@ -253,7 +253,7 @@ void main() {
     addChapter(1).onFinish!();
     await settle();
     final retry = addChapter(1);
-    write('Series/2/0.png');
+    retry.trackCreatedFile(write('Series/2/0.png'));
     retry.links![2] = ['page'];
     manager.cancel(retry.id);
     await settle();
@@ -513,7 +513,9 @@ void main() {
     expect(manager.downloading, [same(next)], reason: 'shown as finished');
     expect(manager.isQueued('Ht201'), isTrue);
     manager.moveToFirst(task); // A page that was not updated yet.
-    addComic();
+    // A duplicate must not mutate the next task's directory in the fixture.
+    manager.addHtDownload(const HtComicInfo(
+        '201', '', 'Finishing', 'cat', 1, {}, '', 'u', '', 0, []));
     expect(manager.downloading, [same(next)]);
     // The next one waits, only one is written to the library at a time.
     manager.pause();

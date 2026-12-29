@@ -604,7 +604,7 @@ void main() {
       final release = Completer<void>()..complete();
       final item = _HeldSaveItem('other-book',
           onSaveStarted: started, releaseSave: release, directory: 'other-book');
-      write('other-book/0.png');
+      item.trackCreatedFile(write('other-book/0.png'));
       manager.downloading.add(item);
       manager.cancel(item.id);
       await manager.idle;
@@ -651,7 +651,7 @@ void main() {
           onSaveStarted: started,
           releaseSave: release,
           directory: 'clean-cancel');
-      write('clean-cancel/0.png');
+      item.trackCreatedFile(write('clean-cancel/0.png'));
       manager.downloading.add(item);
       manager.start();
       await started.future;

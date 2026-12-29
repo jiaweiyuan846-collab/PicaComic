@@ -163,6 +163,25 @@ class EhDownloadingItem extends DownloadingItem{
   }
 
   _IsolateDownloader? _downloader;
+  final _newArchiveParts = <String>{};
+
+  // Only the archive writer creates these reserved names. Remember which
+  // were absent before it started, including across a pause and resume.
+  void Function() _trackArchiveParts(String root) {
+    for (final suffix in ['', '.part', '.download', '.download.tmp']) {
+      final file = '$root/temp.zip$suffix';
+      if (FileSystemEntity.typeSync(file, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        _newArchiveParts.add(file);
+      }
+    }
+    return () {
+      for (final name in _newArchiveParts) {
+        final file = File(name);
+        if (file.existsSync()) trackCreatedFile(file);
+      }
+    };
+  }
 
   /// Changes with every start, pause and stop, so that an earlier start which
   /// still waits for something does not go on.
@@ -188,7 +207,12 @@ class EhDownloadingItem extends DownloadingItem{
       final run = ++_run;
       // Never two at the same time, they would write to the same file.
       final previous = _downloader?..stop();
-      await onStart();
+      try {
+        await onStart();
+      } catch (_) {
+        if (run == _run) onError?.call();
+        return;
+      }
       await previous?.exited;
       // Paused while the pages were unpacked, wait for that to end.
       final unpacked = await previous?.unpacking ?? await _isUnpacked();
@@ -226,7 +250,8 @@ class EhDownloadingItem extends DownloadingItem{
                 finish();
               }
             },
-            onError!
+            onError!,
+            _trackArchiveParts(path),
         );
         _downloader!.start();
       }
@@ -307,21 +332,7 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _run++;
       _downloader?.stop();
-      if (directory == null || DownloadManager().isExists(id)) return;
-      await FolderWork.add(path, _removeFolder());
-    }
-  }
-
-  Future<void> _removeFolder() async {
-    // It still saves its progress and has the archive open.
-    await FolderWork.of(path);
-    var directory = Directory(path);
-    try {
-      if(await directory.exists()) {
-        await directory.delete(recursive: true);
-      }
-    } catch(e, s) {
-      log("Failed to remove a canceled download\n$e\n$s", "IO", LogLevel.error);
+      cleanCanceledFiles();
     }
   }
 
@@ -431,8 +442,10 @@ class _IsolateDownloader{
 
   final void Function() onError;
 
+  final void Function() onClosed;
+
   _IsolateDownloader(this.url, this.savePath, this.pageCount, this.updateInfo,
-      this.onError);
+      this.onError, this.onClosed);
 
   Isolate? isolate;
 
@@ -475,7 +488,9 @@ class _IsolateDownloader{
     final proxy = await getProxy();
     if (_stopped) return;
     final exit = ReceivePort();
-    exited = FolderWork.add(savePath, exit.first);
+    // Wait for the writer to flush and close the archive before recording
+    // its final size and modification time for cancellation.
+    exited = FolderWork.add(savePath, exit.first.whenComplete(onClosed));
     final spawned = await Isolate.spawn<_DownloadData>(run, _DownloadData(
         port.sendPort, url, savePath, proxy),
         onExit: exit.sendPort);

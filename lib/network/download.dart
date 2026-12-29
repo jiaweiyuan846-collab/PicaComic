@@ -341,15 +341,45 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  static String _folderKey(String name) =>
+      name.replaceFirst(RegExp(r'[. ]+$'), '').toLowerCase();
+
+  // A queue entry is not proof of ownership. Other tasks, including ones
+  // finishing now, and every recorded book have priority over cleanup.
+  bool folderInUse(DownloadingItem task, {bool cleaning = false}) {
+    final folder = task.directory;
+    if (folder == null || _db == null) return true;
+    final key = _folderKey(folder);
+    for (final row in _db!.select("SELECT id, directory FROM download")) {
+      if (_folderKey(row['directory']) == key && row['id'] != task.id) {
+        return true;
+      }
+    }
+    return _finishing.followedBy(downloading).any((other) =>
+        !identical(other, task) &&
+        (cleaning || other.id != task.id) &&
+        other.directory != null &&
+        _folderKey(other.directory!) == key);
+  }
+
   static List<DownloadingItem> _backupQueue(Directory staged) {
     final file = File("${staged.path}/newDownload.json");
     if (!file.existsSync()) return const [];
     try {
       final tasks = jsonDecode(file.readAsStringSync())["downloading"] as List;
-      return [
+      final queue = [
         for (final task in tasks)
           downloadingItemFromMap(task, () {}, () {}, () async {})
       ];
+      final owners = <String, String>{};
+      for (final item in queue) {
+        final folder = item.directory;
+        if (folder == null) continue;
+        if (owners.putIfAbsent(_folderKey(folder), () => item.id) != item.id) {
+          throw const FormatException('Shared download folder');
+        }
+      }
+      return queue;
     } on FileSystemException {
       rethrow;
     } catch (_) {
@@ -623,7 +653,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         owned.add(sanitizeFileName(row["directory"]));
       }
       for (final item in _finishing.followedBy(downloading)) {
-        if (item.directory != null) owned.add(item.directory!);
+        if (!item.restored && item.directory != null) owned.add(item.directory!);
       }
       if (recycleBin.exists) {
         for (final row in recycleBin.entries) {
@@ -796,7 +826,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           for (final task in tasks) {
             try {
               loaded.add(downloadingItemFromMap(
-                  task, _onFinish, _onError, _saveInfo));
+                  task, _onFinish, _onError, _saveInfo)..restored = true);
             } catch (_) {
               damaged = true;
             }
@@ -1108,6 +1138,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     void remove() => finishing.removeWhere((e) => identical(e, task));
     try {
       final dir = task.directory!;
+      if (folderInUse(task)) throw StateError('Download directory in use');
       final existingTime = _dbTime(task.id);
       final now = DateTime.now().millisecondsSinceEpoch;
       final startedAt =
@@ -1144,6 +1175,7 @@ class DownloadManager with _DownloadDb implements Listenable {
                   Directory("$path/$dir/${ep + 1}").existsSync()));
         }
       }
+      if (folderInUse(task)) throw StateError('Download directory in use');
       final recordedAt = max(DateTime.now().millisecondsSinceEpoch, startedAt);
       _addToDb(item, dir, DateTime.fromMillisecondsSinceEpoch(recordedAt));
       task.finishingAt = null;

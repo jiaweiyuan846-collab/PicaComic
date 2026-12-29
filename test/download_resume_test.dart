@@ -121,6 +121,7 @@ void main() {
     final task = _Resume();
     manager.downloading.add(task);
     final file = page(task, '1/1.png');
+    task.trackCreatedFile(file);
     manager.cancel('test');
     await manager.idle;
     expect(file.existsSync(), isFalse);

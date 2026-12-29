@@ -138,6 +138,15 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   String? directory;
 
+  bool restored = false;
+  final _created = <String, FileStat>{};
+
+  // Only files created by this running task are candidates for cancellation.
+  // A restored directory or a requested chapter alone proves no ownership.
+  void trackCreatedFile(File file) {
+    _created[file.path] = file.statSync();
+  }
+
   /// Timestamp (ms since epoch) recorded when this task started finishing.
   /// Saved to the queue before writing to the database so startup dedup only
   /// removes tasks whose DB record was written at or after this mark.
@@ -211,7 +220,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     }
     if (run != currentRun) return;
     file.parent.createSync(recursive: true);
+    final existed = file.existsSync();
     file.replaceSync(data);
+    if (!existed) trackCreatedFile(file);
   }
 
   /// retry when error
@@ -241,6 +252,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     }
     // It may have been canceled and added again, or paused and continued.
     await FolderWork.of(path);
+    if (downloadManager.folderInUse(this)) {
+      throw StateError('Download directory in use');
+    }
   }
 
   final _downloading = <(int, int), _ImageDownloadWrapper>{};
@@ -306,6 +320,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         downloadImage(link),
         downloadTo,
         basename,
+        trackCreatedFile,
         onData,
         () {
           if (key != _runtimeKey) return;
@@ -453,33 +468,54 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     _stopAllTasks();
     notifications.endProgress();
     if (directory == null) return; // It was never started.
+    cleanCanceledFiles();
+  }
+
+  void cleanCanceledFiles() {
+    if (directory == null) return;
     final folder = path;
     FolderWork.add(folder, _removeFolders(folder));
   }
 
   Future<void> _removeFolders(String root) async {
-    // An earlier task can still be writing pages or recording this book.
     final queue = downloadManager.downloading;
     await FolderWork.of(root);
-    if (!identical(queue, downloadManager.downloading)) return;
+    if (!identical(queue, downloadManager.downloading) ||
+        downloadManager.folderInUse(this, cleaning: true)) {
+      return;
+    }
     final recorded = downloadManager.isExists(id);
     final comic = recorded ? await downloadManager.getComicOrNull(id) : null;
     if (recorded && comic == null) return;
-    final folders = comic == null
-        ? [root]
-        : [
-            for (final ep in links?.keys ?? const <int>[])
-              if (!comic.downloadedEps.contains(ep - 1)) "$root/$ep"
-          ];
-    for (var folder in folders) {
+    if (!identical(queue, downloadManager.downloading) ||
+        downloadManager.folderInUse(this, cleaning: true)) {
+      return;
+    }
+    final folders = <String>{
+      if (!recorded) root,
+      for (final ep in links?.keys ?? const <int>[])
+        if (ep > 0 && !(comic?.downloadedEps.contains(ep - 1) ?? false))
+          "$root/$ep"
+    };
+    for (final folder in folders.toList().reversed) {
       try {
-        var directory = Directory(folder);
-        if (await directory.exists()) {
-          await directory.delete(recursive: true);
+        final dir = Directory(folder);
+        if (FileSystemEntity.typeSync(folder, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
         }
-      } catch (e, s) {
+        for (final file in dir.listSync(followLinks: false).whereType<File>()) {
+          final saved = _created['$folder/${file.name}'];
+          if (saved == null) continue;
+          final now = file.statSync();
+          if (saved.size == now.size && saved.modified == now.modified) {
+            file.deleteSync();
+          }
+        }
+        if (dir.listSync(followLinks: false).isEmpty) dir.deleteSync();
+      } on FileSystemException catch (e) {
         LogManager.addLog(LogLevel.error, "IO",
-            "Failed to remove a canceled download\n$e\n$s");
+            "Failed to remove a canceled download: ${e.osError?.errorCode}");
       }
     }
   }
@@ -584,6 +620,7 @@ class _ImageDownloadWrapper {
   final String path;
 
   final String fileBaseName;
+  final void Function(File) created;
 
   final void Function(int length)? onReceiveData;
 
@@ -603,6 +640,7 @@ class _ImageDownloadWrapper {
     this.stream,
     this.path,
     this.fileBaseName,
+    this.created,
     this.onReceiveData,
     this.onFinished,
   ) {
@@ -656,7 +694,9 @@ class _ImageDownloadWrapper {
     try {
       await temp.writeAsBytes(data, flush: true);
       if (_canceled) return false;
+      final existed = file.existsSync();
       temp.renameSync(file.path);
+      if (!existed) created(file);
       await _removeOther(file);
     } finally {
       if (temp.existsSync()) temp.deleteSync();
