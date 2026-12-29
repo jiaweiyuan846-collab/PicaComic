@@ -889,10 +889,10 @@ class LocalFavoriteTile extends ComicTile {
   HistoryType get historyType => comic.type.historyType;
 
   void editTags() {
+    final tags = List.of(comic.tags);
     showDialog(
         context: App.globalContext!,
         builder: (context) {
-          var tags = comic.tags;
           var controller = TextEditingController();
           return SimpleDialog(
             elevation: 1,
@@ -975,8 +975,14 @@ class LocalFavoriteTile extends ComicTile {
                             Center(
                               child: FilledButton(
                                   onPressed: () {
-                                    LocalFavoritesManager().editTags(
-                                        comic.target, folderName, tags);
+                                    try {
+                                      LocalFavoritesManager().editTags(
+                                          comic.target, folderName, tags);
+                                    } catch (_) {
+                                      showToast(message: "更新失败".tl);
+                                      return;
+                                    }
+                                    comic.tags = tags;
                                     App.globalBack();
                                     StateController.findOrNull<
                                             FavoritesPageController>()
