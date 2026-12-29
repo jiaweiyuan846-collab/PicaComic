@@ -1784,7 +1784,10 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
 
   /// network folders that have been added to favorite
   var favoritedFolders = <String>[];
+  bool get _needsFolders =>
+      widget.havePlatformFavorite && widget.needLoadFolderData;
   bool loadedData = false;
+  String? _folderError;
   List<String> addedFolders = [];
   bool isAdding = false;
 
@@ -1801,6 +1804,31 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
     }
     folders = widget.folders;
     super.initState();
+    if (_needsFolders) _loadFolders();
+  }
+
+  Future<void> _loadFolders() async {
+    try {
+      final res = await widget.foldersLoader!();
+      if (!mounted) return;
+      if (res.error) {
+        setState(() => _folderError = res.errorMessage ?? "加载失败".tl);
+        return;
+      }
+      setState(() {
+        folders = res.data;
+        favoritedFolders = res.subData ?? [];
+        loadedData = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _folderError = "加载失败".tl);
+    }
+  }
+
+  void _retryFolders() {
+    if (!mounted || _folderError == null) return;
+    setState(() => _folderError = null);
+    _loadFolders();
   }
 
   Future<void> _cancelFavorite([String? folder]) async {
@@ -1892,6 +1920,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       isLoading: isAdding,
       child: Text("收藏".tl),
       onPressed: () async {
+        if (page == 0 && _needsFolders && !loadedData) return;
         if (!isAdding && selected.isNotEmpty) {
           setState(() {
             isAdding = true;
@@ -1981,23 +2010,14 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
         },
         child: Text("取消收藏".tl),
       );
-    } else if (widget.havePlatformFavorite &&
-        widget.needLoadFolderData &&
-        !loadedData) {
-      widget.foldersLoader!.call().then((res) {
-        if (res.error) {
-          showToast(message: res.errorMessage ?? "Error");
-        } else {
-          setState(() {
-            loadedData = true;
-            folders = res.data;
-            favoritedFolders = res.subData ?? [];
-          });
-        }
-      });
-      platform = const Center(
-        child: CircularProgressIndicator(),
-      );
+    } else if (_needsFolders && !loadedData) {
+      platform = _folderError == null
+          ? const Center(child: CircularProgressIndicator())
+          : NetworkError(
+              message: _folderError!,
+              retry: _retryFolders,
+              withAppbar: false,
+            );
     } else if (page == 0 &&
         selected.length == 1 &&
         favoritedFolders.contains(selected[0])) {

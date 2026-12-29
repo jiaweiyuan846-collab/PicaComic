@@ -27,6 +27,62 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final throws in [false, true]) {
+    testWidgets('folder failure waits for one explicit retry (throws=$throws)',
+        (tester) async {
+      var requests = 0;
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey,
+          builder: (_, child) => OverlayWidget(child!),
+          home: Scaffold(body: FavoriteComicWidget(
+            havePlatformFavorite: true,
+            needLoadFolderData: true,
+            localFavoriteItem: makeFavorite('one'),
+            setFavorite: (_) {},
+            foldersLoader: () async {
+              if (++requests == 1) {
+                if (throws) throw StateError('offline');
+                return const Res.error('offline');
+              }
+              return const Res({'0': 'remote'});
+            },
+          ))));
+      for (var i = 0; i < 9; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      expect(tester.takeException(), isNull);
+      expect(requests, 1);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(requests, 2);
+      expect(find.text('remote'), findsOneWidget);
+    });
+  }
+
+  testWidgets('closing while folders load ignores the late result',
+      (tester) async {
+    final pending = Completer<Res<Map<String, String>>>();
+    var requests = 0;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: FavoriteComicWidget(
+          havePlatformFavorite: true,
+          needLoadFolderData: true,
+          localFavoriteItem: makeFavorite('one'),
+          setFavorite: (_) {},
+          foldersLoader: () {
+            requests++;
+            return pending.future;
+          },
+        ))));
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+    pending.complete(const Res({'0': 'remote'}));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(requests, 1);
+  });
+
   for (final folder in [false, true]) {
     testWidgets('remote removal exceptions release the panel (folder=$folder)',
         (tester) async {
