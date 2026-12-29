@@ -76,7 +76,8 @@ class ComicSourceParser {
     _checkKeyValidation();
 
     JsEngine().runCode("""
-      ComicSource.sources.$_key = this['temp'];
+      // Do not return the whole source and its function handles to Dart.
+      void (ComicSource.sources.$_key = this['temp']);
     """);
 
     final account = _loadAccountConfig();
