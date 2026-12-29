@@ -101,6 +101,68 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  testWidgets('profile write failure keeps both previous sessions and profile',
+      (tester) async {
+    ehentai.data = {'name': 'previous', 'option': 42};
+    await ehentai.saveData();
+    final blocked = Directory('${App.dataPath}/comic_source/ehentai.data.tmp')
+      ..createSync();
+    addTearDown(() => blocked.deleteSync());
+    final client = await start(tester);
+    client.respond(200);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(sites.every(hasMarker), isTrue);
+    expect(find.text('登录成功'), findsNothing);
+    expect(find.text('登录失败'), findsOneWidget);
+    expect(find.byType(EhLoginPage), findsOneWidget);
+    expect(ehentai.data['name'] == 'previous', isTrue);
+    await tester.runAsync(ehentai.loadData);
+    expect(ehentai.data['name'] == 'previous', isTrue);
+    expect(ehentai.data['option'], 42);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a verified login is persisted before its success message',
+      (tester) async {
+    ehentai.data['option'] = 42;
+    final client = await start(tester);
+    client.respond(200);
+    await tester.pumpAndSettle();
+    expect(find.text('登录成功'), findsOneWidget);
+    ehentai.data = {};
+    await tester.runAsync(ehentai.loadData);
+    expect(ehentai.isLogin, isTrue);
+    expect(ehentai.data['option'], 42);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a busy commit restores the profile as well as both sessions',
+      (tester) async {
+    ehentai.data = {'name': 'previous', 'option': 42};
+    await ehentai.saveData();
+    final client = await start(tester);
+    final reader = sqlite3.open(jar.path);
+    try {
+      reader.execute('BEGIN');
+      reader.select('SELECT 1 FROM cookies LIMIT 1');
+      client.respond(200);
+      await tester.pumpAndSettle();
+    } finally {
+      reader.dispose();
+    }
+    expect(tester.takeException(), isNull);
+    expect(sites.every(hasMarker), isTrue);
+    expect(find.text('登录失败'), findsOneWidget);
+    expect(ehentai.isLogin, isFalse);
+    ehentai.data = {};
+    await tester.runAsync(ehentai.loadData);
+    expect(ehentai.isLogin, isFalse);
+    expect(ehentai.data['name'] == 'previous', isTrue);
+    expect(ehentai.data['option'], 42);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('a locked database cannot start an unawaited live write',
       (tester) async {
     final client = await start(tester);

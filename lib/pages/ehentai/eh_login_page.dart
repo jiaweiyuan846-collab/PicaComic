@@ -8,6 +8,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/pages/ehentai/eh_user_cookie_parser.dart';
 import 'package:pica_comic/pages/webview.dart';
+import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -323,7 +324,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
       verified = await candidate.validateCookies();
       if (!mounted || route?.isActive == false) return;
       if (verified) {
-        draft.publish(SingleInstanceCookieJar.instance!);
+        await draft.publish(SingleInstanceCookieJar.instance!);
         saved = true;
         EhNetwork.cache
           ?..id = candidate.id
@@ -380,7 +381,7 @@ class _LoginJar extends CookieJarSql implements SingleInstanceCookieJar {
 
   // A separate connection owns this short transaction. No network request
   // runs under the write lock, and closing it rolls back any partial changes.
-  void publish(SingleInstanceCookieJar active) {
+  Future<void> publish(SingleInstanceCookieJar active) async {
     final db = sqlite3.open(active.path, mode: OpenMode.readWrite);
     try {
       db.execute('BEGIN IMMEDIATE');
@@ -407,7 +408,24 @@ class _LoginJar extends CookieJarSql implements SingleInstanceCookieJar {
           ]);
         }
       }
-      db.execute('COMMIT');
+      // Keep the session transaction open across the local profile write.
+      // Even COMMIT can fail (e.g. a reader holds a shared lock).
+      final profile = File('${App.dataPath}/comic_source/${ehentai.key}.data');
+      final original = profile.existsSync() ? profile.readAsBytesSync() : null;
+      final previous = ehentai.data;
+      final saved = await ehentai.saveLogin({'account': 'ok'});
+      if (saved.error) throw StateError('Failed to save login');
+      try {
+        db.execute('COMMIT');
+      } catch (_) {
+        ehentai.data = previous;
+        if (original != null) {
+          profile.replaceSync(original);
+        } else {
+          profile.deleteSync();
+        }
+        rethrow;
+      }
     } finally {
       db.dispose();
     }

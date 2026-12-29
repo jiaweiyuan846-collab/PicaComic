@@ -145,15 +145,6 @@ final ehentai = ComicSource.named(
     allowReLogin: false,
     onLogin: (BuildContext context) async {
       await context.to(() => const EhLoginPage());
-      var cookies = EhNetwork().cookieJar.loadForRequest(Uri.parse("https://e-hentai.org"));
-      if(!cookies.any((e) => e.name == 'ipb_member_id')) {
-        return;
-      }
-      var ehentai = ComicSource.find('ehentai')!;
-      if (ehentai.data['name'] != null) {
-        ehentai.data['account'] = 'ok';
-      }
-      ehentai.saveData();
     },
     logout: () {
       var ehentai = ComicSource.find('ehentai')!;

@@ -174,6 +174,24 @@ class ComicSource {
     file.replaceWithStringSync(jsonEncode(data));
   }
 
+  /// Called after authentication. Keep the old object intact until the
+  /// replacement succeeds, including when a synchronous write fails.
+  Future<Res<bool>> saveLogin(Map<String, dynamic> fields) async {
+    final previous = data;
+    final candidate = {...previous, ...fields};
+    data = candidate;
+    try {
+      await saveData();
+      if (!identical(data, candidate)) {
+        return const Res.error("Login changed");
+      }
+      return const Res(true);
+    } catch (_) {
+      if (identical(data, candidate)) data = previous;
+      return const Res.error("Failed to save login");
+    }
+  }
+
   Future<bool> reLogin() async {
     if (data["account"] == null) {
       return false;
