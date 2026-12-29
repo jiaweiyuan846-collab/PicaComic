@@ -9,6 +9,18 @@ void main() {
     await initTestApp();
   });
 
+  test('a thrown thumbnail request does not prevent retry', () async {
+    var loads = 0;
+    final thumbnails = ThumbnailsData([], (page) async {
+      if (++loads == 1) throw StateError('offline');
+      return const Res(['page']);
+    }, 2);
+    await thumbnails.get(() {});
+    expect(thumbnails.isGetting, isFalse);
+    await thumbnails.get(() {});
+    expect(thumbnails.thumbnails, ['page']);
+  });
+
   for (final throws in [false, true]) {
     testWidgets('a detail failure finishes without reading a missing id '
         '(throws=$throws)', (tester) async {

@@ -568,7 +568,15 @@ class ThumbnailsData {
       return;
     }
     isGetting = true;
-    var res = await load(current + 1);
+    final Res<List<String>> res;
+    try {
+      res = await load(current + 1);
+    } catch (_) {
+      showToast(message: "加载失败".tl);
+      return;
+    } finally {
+      isGetting = false;
+    }
     if (res.success) {
       thumbnails.addAll(res.data);
       current++;
@@ -576,7 +584,6 @@ class ThumbnailsData {
     } else {
       Log.error("Network", "Failed to load thumbnails: ${res.errorMessage}");
     }
-    isGetting = false;
   }
 
   ThumbnailsData(this.thumbnails, this.load, this.maxPage);
