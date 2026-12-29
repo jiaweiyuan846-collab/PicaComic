@@ -636,6 +636,18 @@ void main() {
           isNot('2024-01-01 00:00:00'));
     });
 
+    test('favorite tags and sync data preserve punctuation', () {
+      final fav = LocalFavoritesManager();
+      final folder = fav.createFolderWith("Owner's", [makeFavorite('tagged')]);
+      fav.editTags('tagged', folder, ["author's"]);
+      fav.addTagTo(folder, 'tagged', "reader's");
+      expect(fav.getComic(folder, 'tagged', FavoriteType.picacg).tags,
+          ["reader's", "author's"]);
+      final data = jsonEncode({'name': "author's"});
+      fav.insertFolderSync(FolderSync(folder, 'src', data));
+      expect(fav.folderSync.singleWhere((item) => item.folderName == folder).syncData, data);
+    });
+
     test('clearIosFilesBackup refuses active download directory and keeps downloads',
         () async {
       final backupRoot = await getIosFilesBackupRoot();

@@ -294,10 +294,6 @@ class FolderSync {
   Map<String, dynamic> get syncDataObj => jsonDecode(syncData);
 }
 
-extension SQL on String {
-  String get toParam => replaceAll('\'', "''").replaceAll('"', "\"\"");
-}
-
 /// Favorites are the same if they are in the same folder, see
 /// [LocalFavoritesManager._foldName].
 typedef FavoriteKey = (String folder, String target, int type);
@@ -849,12 +845,15 @@ class LocalFavoritesManager {
   }
 
   void insertFolderSync(FolderSync folderSync) {
-    // 注意 syncData 不能用 toParam, 否则会没法 jsonDecode
     _db.execute("""
-        insert into folder_sync (folder_name, time, key, sync_data)
-        values ('${folderSync.folderName.toParam}', '${folderSync.time.toParam}', '${folderSync.key.toParam}', 
-          '${folderSync.syncData}');
-      """);
+      insert into folder_sync (folder_name, time, key, sync_data)
+      values (?, ?, ?, ?)
+    """, [
+      folderSync.folderName,
+      folderSync.time,
+      folderSync.key,
+      folderSync.syncData
+    ]);
   }
 
   int count(String folderName) {
@@ -892,10 +891,10 @@ class LocalFavoritesManager {
 
   void addTagTo(String folder, String target, String tag) {
     _db.execute("""
-      update "$folder"
-      set tags = '$tag,' || tags
-      where target == '${target.toParam}'
-    """);
+      update "${folder.replaceAll('"', '""')}"
+      set tags = ? || tags
+      where target = ?
+    """, ['$tag,', target]);
     saveData();
   }
 
@@ -1419,10 +1418,10 @@ class LocalFavoritesManager {
 
   void editTags(String target, String folder, List<String> tags) {
     _db.execute("""
-        update "$folder"
-        set tags = '${tags.join(",")}'
-        where target == '${target.toParam}';
-      """);
+        update "${folder.replaceAll('"', '""')}"
+        set tags = ?
+        where target = ?;
+      """, [tags.join(","), target]);
   }
 
   final _cachedFavoritedTargets = <String, bool>{};
