@@ -1,0 +1,88 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/comic_page.dart';
+
+import 'sync_harness.dart';
+
+void main() {
+  setUpAll(() async {
+    await initTestApp();
+    await HistoryManager().init();
+    await LocalFavoritesManager().init();
+  });
+
+  Future<void> open(WidgetTester tester, FavoriteComicWidget panel) async {
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (_, child) => OverlayWidget(child!),
+        home: const Scaffold()));
+    App.globalTo(() => Scaffold(body: panel));
+    await tester.pumpAndSettle();
+  }
+
+  for (final folder in [false, true]) {
+    testWidgets('remote removal exceptions release the panel (folder=$folder)',
+        (tester) async {
+      bool changed = false;
+      int attempts = 0;
+      Future<Res<bool>> remove() async {
+        attempts++;
+        throw RangeError('offline');
+      }
+
+      await open(tester, FavoriteComicWidget(
+        havePlatformFavorite: true,
+        needLoadFolderData: folder,
+        favoriteOnPlatform: !folder,
+        foldersLoader: () async => const Res({'1': 'folder'}, subData: ['1']),
+        initialFolder: folder ? '1' : null,
+        localFavoriteItem: makeFavorite('one'),
+        setFavorite: (_) => changed = true,
+        cancelPlatformFavorite: remove,
+        cancelPlatformFavoriteWithFolder: (_) => remove(),
+      ));
+      await tester.tap(find.text('取消收藏'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('取消收藏失败'), findsOneWidget);
+      expect(changed, isFalse);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.text('取消收藏'));
+      await tester.pump();
+      expect(attempts, 2);
+      await tester.pump(const Duration(seconds: 3));
+    });
+  }
+
+  testWidgets('closing the panel while removing does not pop the next page',
+      (tester) async {
+    final pending = Completer<Res<bool>>();
+    await open(tester, FavoriteComicWidget(
+      havePlatformFavorite: true,
+      needLoadFolderData: false,
+      favoriteOnPlatform: true,
+      localFavoriteItem: makeFavorite('one'),
+      setFavorite: (_) {},
+      cancelPlatformFavorite: () => pending.future,
+    ));
+    await tester.tap(find.text('取消收藏'));
+    await tester.pump();
+    App.globalBack();
+    await tester.pumpAndSettle();
+    App.globalTo(() => const Scaffold(body: Text('next')));
+    await tester.pumpAndSettle();
+    pending.complete(const Res.error('offline'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('next'), findsOneWidget);
+  });
+}

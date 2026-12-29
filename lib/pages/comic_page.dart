@@ -1793,7 +1793,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
     LocalFavoritesManager()
         .find(widget.localFavoriteItem.target, widget.localFavoriteItem.type)
         .then((folder) {
-      Future.microtask(() => setState(() => addedFolders = folder));
+      if (mounted) setState(() => addedFolders = folder);
     });
     selected = widget.initialFolder != null ? [widget.initialFolder!] : [];
     if (!widget.havePlatformFavorite) {
@@ -1801,6 +1801,28 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
     }
     folders = widget.folders;
     super.initState();
+  }
+
+  Future<void> _cancelFavorite([String? folder]) async {
+    if (isAdding) return;
+    setState(() => isAdding = true);
+    try {
+      final result = folder == null
+          ? await widget.cancelPlatformFavorite!()
+          : await widget.cancelPlatformFavoriteWithFolder!(folder);
+      if (!mounted) return;
+      if (result.error) {
+        showToast(message: result.errorMessage ?? "取消收藏失败".tl);
+        return;
+      }
+      if (folder == null && addedFolders.isEmpty) widget.setFavorite(false);
+      showToast(message: "取消收藏成功".tl);
+      if (mounted) context.pop();
+    } catch (_) {
+      if (mounted) showToast(message: "取消收藏失败".tl);
+    } finally {
+      if (mounted) setState(() => isAdding = false);
+    }
   }
 
   @override
@@ -1919,26 +1941,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       if (page == 0) {
         button = Button.filled(
           isLoading: isAdding,
-          onPressed: () async {
-            setState(() {
-              isAdding = true;
-            });
-            var res = await widget.cancelPlatformFavorite!.call();
-            if (res.success) {
-              if (addedFolders.isEmpty) {
-                widget.setFavorite(false);
-              }
-              showToast(message: "取消收藏成功".tl);
-              if (context.mounted) {
-                context.pop();
-              }
-            } else {
-              setState(() {
-                isAdding = false;
-              });
-              showToast(message: res.errorMessage!);
-            }
-          },
+          onPressed: () => _cancelFavorite(),
           child: Text("取消收藏".tl),
         );
       }
@@ -1993,17 +1996,8 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
         selected.length == 1 &&
         favoritedFolders.contains(selected[0])) {
       button = Button.filled(
-        onPressed: () async {
-          var res = await widget.cancelPlatformFavoriteWithFolder!(selected[0]);
-          if (res.success) {
-            showToast(message: "取消收藏成功".tl);
-            if (context.mounted) {
-              context.pop();
-            }
-          } else {
-            showToast(message: res.errorMessage!);
-          }
-        },
+        isLoading: isAdding,
+        onPressed: () => _cancelFavorite(selected.single),
         child: Text("取消收藏".tl),
       );
     }
