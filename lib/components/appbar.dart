@@ -353,37 +353,41 @@ class _FilledTabBarState extends State<FilledTabBar> {
 
   @override
   void dispose() {
+    _controller.animation?.removeListener(onTabChanged);
+    scrollController.dispose();
     super.dispose();
   }
 
   @override
   void didChangeDependencies() {
-    _controller = widget.controller ?? DefaultTabController.of(context);
-    _controller.animation!.addListener(onTabChanged);
-    initPainter();
     super.didChangeDependencies();
+    initPainter();
   }
 
   @override
   void didUpdateWidget(covariant FilledTabBar oldWidget) {
-    if (widget.controller != oldWidget.controller) {
-      _controller = widget.controller ?? DefaultTabController.of(context);
-      _controller.animation!.addListener(onTabChanged);
-      initPainter();
-    }
     super.didUpdateWidget(oldWidget);
+    if (widget.tabs.length != keys.length) {
+      keys = widget.tabs.map((e) => GlobalKey()).toList();
+      offsets = [];
+    }
+    if (widget.controller != oldWidget.controller) initPainter();
   }
 
   void initPainter() {
-    var old = painter;
+    final old = painter;
+    old?.controller.animation?.removeListener(onTabChanged);
+    _controller = widget.controller ?? DefaultTabController.of(context);
+    _controller.animation?.addListener(onTabChanged);
+    previousIndex = null;
     painter = _IndicatorPainter(
       controller: _controller,
       color: context.colorScheme.primary,
       padding: tabPadding,
       radius: tabRadius,
     );
-    if (old != null) {
-      painter!.update(old.offsets!, old.itemHeight!);
+    if (old != null && old.itemHeight != null && offsets.isNotEmpty) {
+      painter!.update(offsets, old.itemHeight!);
     }
   }
 
@@ -441,7 +445,9 @@ class _FilledTabBarState extends State<FilledTabBar> {
 
   void onTabChanged() {
     final int i = _controller.index;
-    if (i == previousIndex) {
+    if (!scrollController.hasClients ||
+        i + 1 >= offsets.length ||
+        i == previousIndex) {
       return;
     }
     updateScrollOffset(i);
