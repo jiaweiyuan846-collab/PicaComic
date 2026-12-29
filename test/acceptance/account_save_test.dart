@@ -106,6 +106,54 @@ void main() {
     expect(source.saves, 0);
   });
 
+  testWidgets('logout reports a failed save and keeps the account',
+      (tester) async {
+    source.data['account'] = ['a', 'b'];
+    source.blocked = true;
+    await open(tester);
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(source.isLogin, isTrue);
+    expect(find.text('退出登录'), findsOneWidget);
+    expect(find.textContaining('失败'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('failed logout persistence cannot revoke the previous session',
+      (tester) async {
+    var revoked = false;
+    source = _Source(AccountConfig.named(
+        allowReLogin: false, logout: () => revoked = true));
+    source.data['account'] = 'ok';
+    source.blocked = true;
+    await open(tester);
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    expect(revoked, isFalse);
+    expect(source.isLogin, isTrue);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('logout waits for storage before revoking the session once',
+      (tester) async {
+    int revoked = 0;
+    source = _Source(AccountConfig.named(
+        allowReLogin: false, logout: () => revoked++));
+    source.data['account'] = 'ok';
+    final pending = source.pending = Completer<void>();
+    await open(tester);
+    await tester.tap(find.text('退出登录'));
+    await tester.tap(find.text('退出登录'));
+    await tester.pump();
+    expect(revoked, 0);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(revoked, 1);
+    expect(source.isLogin, isFalse);
+    expect(find.text('登录'), findsOneWidget);
+  });
+
   testWidgets('malformed stored account is not submitted', (tester) async {
     source.data['account'] = ['a', 'b', 'extra'];
     await open(tester);

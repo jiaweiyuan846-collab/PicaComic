@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 class AccountsPageLogic extends StateController {
   final _reLogin = <String, bool>{};
+  final _loggingOut = <String>{};
 }
 
 Future<Res<bool>> _loginAndSave(
@@ -132,7 +133,10 @@ class AccountsPage extends StatelessWidget {
                 return;
               }
               final state = logic;
-              if (state._reLogin[element.key] == true) return;
+              if (state._reLogin[element.key] == true ||
+                  state._loggingOut.contains(element.key)) {
+                return;
+              }
               state._reLogin[element.key] = true;
               state.update();
               try {
@@ -158,11 +162,29 @@ class AccountsPage extends StatelessWidget {
         }
         yield ListTile(
           title: Text("退出登录".tl),
-          onTap: () {
-            element.data["account"] = null;
-            element.account?.logout();
-            element.saveData();
-            logic.update();
+          onTap: () async {
+            final state = logic;
+            if (state._reLogin[element.key] == true ||
+                !state._loggingOut.add(element.key)) {
+              return;
+            }
+            final account = element.data["account"];
+            bool saved = false;
+            try {
+              // Providers can erase a session irreversibly. Persist the
+              // sign-out first, then save any changes made by the provider.
+              element.data["account"] = null;
+              await element.saveData();
+              saved = true;
+              element.account?.logout();
+              await element.saveData();
+            } catch (_) {
+              if (!saved) element.data["account"] = account;
+              if (context.mounted) showToast(message: "更新失败".tl);
+            } finally {
+              state._loggingOut.remove(element.key);
+              if (context.mounted) state.update();
+            }
           },
           trailing: const Icon(Icons.logout),
         );
