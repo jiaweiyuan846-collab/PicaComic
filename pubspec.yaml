@@ -140,6 +140,9 @@ flutter:
     - assets/translation.json
     - assets/init.js
     - assets/tags_tw.json
+    - path: fonts/NotoSansSC-Regular.ttf
+      platforms:
+        - windows
   # For details regarding adding assets from package dependencies, see
   # https://flutter.dev/assets-and-images/#from-packages
 
