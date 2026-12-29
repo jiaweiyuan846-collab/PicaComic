@@ -95,6 +95,31 @@ void main() {
     expect(attempts, 2);
   });
 
+  testWidgets('the startup lock survives replacement before authentication',
+      (tester) async {
+    final route = AuthPage.prepareLock(atStartup: true);
+    addTearDown(() {
+      OverlayWidget.lockScreen.value = null;
+      AuthPage.initial = true;
+      AuthPage.lock = false;
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/local_auth'),
+        (call) async => false);
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (_, child) => OverlayWidget(child!),
+        onGenerateInitialRoutes: (_) => [route],
+        onGenerateRoute: (_) => MaterialPageRoute(
+            builder: (_) => const Scaffold(body: Text('home')))));
+    App.offAll(() => const Scaffold(body: Text('late')));
+    await settle(tester);
+    expect(AuthPage.lock, isTrue);
+    expect(lock, findsOneWidget);
+    expect(find.text('late'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final replace in [false, true]) {
     testWidgets('the root lock covers late navigation (replace=$replace)',
         (tester) async {
