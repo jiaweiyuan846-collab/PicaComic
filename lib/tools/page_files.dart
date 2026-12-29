@@ -28,7 +28,7 @@ bool isImageName(String fileName) => _imageName.hasMatch(fileName);
 /// is removed there are two, then the newer one is used.
 Map<int, File> pageFiles(Directory directory) {
   final pages = <int, File>{};
-  for (final file in directory.listSync().whereType<File>()) {
+  for (final file in directory.listSync(followLinks: false).whereType<File>()) {
     final number = pageNumber(file.name);
     if (number == null) continue;
     final other = pages[number];

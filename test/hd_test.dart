@@ -199,6 +199,19 @@ void main() {
       expect(contents(), [77, 1, 2, 3]);
     });
 
+    test('R11 only the page selected by the reader is sent and replaced', () async {
+      final old = pages[1]..setLastModifiedSync(DateTime(2020));
+      final fresh = File('${dir.path}/first/1/1.png')..writeAsBytesSync([9]);
+      final sent = <int>[];
+      await replace((data, c) {
+        sent.add(data.first);
+        return enhance(data, c);
+      });
+      expect(sent, [0, 9, 2]);
+      expect(old.readAsBytesSync(), [1]);
+      expect(fresh.readAsBytesSync().first, 109);
+    });
+
     test('a changed source page is not overwritten by a late result', () async {
       await expectLater(replace((data, c) {
         pages.first.writeAsBytesSync([42]);

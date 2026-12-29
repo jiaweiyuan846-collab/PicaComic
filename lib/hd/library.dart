@@ -293,18 +293,21 @@ class HdLibrary {
     for (final entry in books.entries) {
       final path = childPath(root, entry.value);
       final list = <(int, int, File)>[];
-      await for (final file
-          in Directory(path).list(recursive: true, followLinks: false)) {
+      void collect(Directory dir, int chapter) {
         cancel.check();
-        if (file is! File) continue;
-        final relative =
-            file.path.substring(path.length + 1).replaceAll('\\', '/');
-        final m = RegExp(r'^(?:([1-9]\d*)/)?([^/]+)$').firstMatch(relative);
-        if (m == null) continue;
-        final chapter = int.tryParse(m[1] ?? '0');
-        final number = pageNumber(m[2]!);
-        if (chapter != null && number != null) {
-          list.add((chapter, number, file));
+        for (final page in pageFiles(dir).entries) {
+          list.add((chapter, page.key, page.value));
+        }
+      }
+
+      final book = Directory(path);
+      collect(book, 0);
+      await for (final child in book.list(followLinks: false)) {
+        if (child is! Directory) continue;
+        final name = child.path.substring(path.length + 1);
+        final chapter = int.tryParse(name);
+        if (chapter != null && chapter > 0 && name == '$chapter') {
+          collect(child, chapter);
         }
       }
       if (list.isEmpty) throw const HdError('下载目录没有可读取页面');
