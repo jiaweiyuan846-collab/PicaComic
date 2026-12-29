@@ -98,4 +98,14 @@ void main() {
       expect(client.calls, hasLength(1));
     }
   });
+
+  for (final folder in <String?>[null, '0']) {
+    test('unrecognized favorite result stops before toggling again ($folder)',
+        () async {
+      final client = _Jm([const Res({'type': 'unknown'}), added]);
+      final result = await client.favorite('1', folder);
+      expect(result.error, isTrue);
+      expect(client.calls, hasLength(1));
+    });
+  }
 }

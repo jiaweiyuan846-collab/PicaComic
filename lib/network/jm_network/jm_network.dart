@@ -896,7 +896,7 @@ class JmNetwork {
       if (res.error) return Res.fromErrorRes(res);
       final data = res.dataOrNull;
       final type = data is Map ? data['type'] : null;
-      if (type is! String || type.isEmpty) {
+      if (type != 'add' && type != 'del') {
         return const Res.error("Invalid favorite response");
       }
       if ((type == 'add') != adding) continue;
