@@ -1115,12 +1115,14 @@ class LocalFavoritesManager {
     }
   }
 
+  File _cachedCover(FavoriteItem item) {
+    final hash = md5.convert(utf8.encode(item.coverPath));
+    return File("${App.dataPath}/favoritesCover/$hash.jpg");
+  }
+
   /// get comic cover
   Future<File> getCover(FavoriteItem item) async {
-    var path = "${App.dataPath}/favoritesCover";
-    var hash =
-        md5.convert(const Utf8Encoder().convert(item.coverPath)).toString();
-    var file = File("$path/$hash.jpg");
+    final file = _cachedCover(item);
     if (file.existsSync()) {
       return file;
     }
@@ -1165,9 +1167,20 @@ class LocalFavoritesManager {
     if (keys.isNotEmpty) saveData();
   }
 
-  void checkAndDeleteCover(FavoriteItem item) async {
-    if ((await find(item.target, item.type)).isEmpty) {
-      (await getCover(item)).deleteSync();
+  // The deletion has committed. Never fetch a missing cover for cleanup.
+  void checkAndDeleteCover(FavoriteItem item) {
+    try {
+      final file = _cachedCover(item);
+      if (!file.existsSync()) return;
+      for (final folder in folderNames) {
+        final table = folder.replaceAll('"', '""');
+        if (_db.select('SELECT 1 FROM main."$table" WHERE cover_path = ? LIMIT 1',
+            [item.coverPath]).isNotEmpty) return;
+      }
+      file.deleteSync();
+    } catch (e) {
+      LogManager.addLog(LogLevel.warning, "Favorites",
+          "Could not remove cached cover (${e.runtimeType})");
     }
   }
 
