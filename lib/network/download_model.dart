@@ -150,13 +150,25 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   // their stamps, never interpret names supplied by a queue as paths.
   final _created = <String, List<int>>{};
 
-  void trackCreatedFile(File file) {
+  bool _firstPageSaved = false;
+
+  void trackCreatedFile(File file, {File? pending}) {
     final root = path.replaceAll('\\', '/');
     final filename = file.path.replaceAll('\\', '/');
     if (!filename.startsWith('$root/')) return;
-    final entry = _snapshot(file);
+    final entry = _snapshot(pending ?? file);
     final name = filename.substring(root.length + 1);
     _created[name] = [entry.size, entry.modified];
+  }
+
+  // On each start, publish the first new page only after the queue has
+  // recorded it. A rename preserves the temporary file's stamp.
+  Future<void> _trackPage(File file, File pending) async {
+    trackCreatedFile(file, pending: pending);
+    if (!_firstPageSaved) {
+      await downloadManager.saveDownloadStart(this);
+      _firstPageSaved = true;
+    }
   }
 
   // Archive pages will keep their timestamps when renamed into the book.
@@ -332,7 +344,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         downloadImage(link),
         downloadTo,
         basename,
-        trackCreatedFile,
+        _trackPage,
         onData,
         () {
           if (key != _runtimeKey) return;
@@ -380,6 +392,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       if (_runtimeKey != currentKey) return;
       _stopAllTasks();
       _downloading.clear();
+      _firstPageSaved = false;
       _downloadingEp = index = _downloadedNum = 0;
       if (totalPages == 0 || links!.values.any((urls) => urls.isEmpty)) {
         links = null; // get them again when retrying
@@ -666,7 +679,7 @@ class _ImageDownloadWrapper {
   final String path;
 
   final String fileBaseName;
-  final void Function(File) created;
+  final Future<void> Function(File, File) beforeCreate;
 
   final void Function(int length)? onReceiveData;
 
@@ -687,7 +700,7 @@ class _ImageDownloadWrapper {
     this.stream,
     this.path,
     this.fileBaseName,
-    this.created,
+    this.beforeCreate,
     this.onReceiveData,
     this.onFinished,
   ) {
@@ -741,10 +754,16 @@ class _ImageDownloadWrapper {
     try {
       await temp.writeAsBytes(data, flush: true);
       if (_canceled) return false;
-      final existed = file.existsSync();
+      if (!file.existsSync()) {
+        await beforeCreate(file, temp);
+        if (_canceled) return false;
+        if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          throw const FileSystemException('Page appeared during download');
+        }
+      }
       temp.renameSync(file.path);
       saved = _snapshot(file);
-      if (!existed) created(file);
       await _removeOther(file);
     } finally {
       if (temp.existsSync()) temp.deleteSync();

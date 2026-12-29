@@ -12,6 +12,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -46,6 +47,22 @@ class _CountedDownload extends DownloadingHtComic {
 
   @override
   void start() => starts++;
+}
+
+class _InterruptedDownload extends DownloadingHtComic {
+  _InterruptedDownload(DownloadingHtComic item)
+      : super(item.comic, item.onFinish, item.onError, item.updateInfo, item.id) {
+    directory = item.directory;
+    links = {0: ['first', 'waiting']};
+  }
+
+  final waiting = Completer<void>();
+
+  @override
+  Stream<DownloadProgress> downloadImage(String link) async* {
+    if (link == 'waiting') await waiting.future;
+    yield DownloadProgress(1, 1, link, '', png);
+  }
 }
 
 /// The moment between the last page of a download and its library record.
@@ -289,6 +306,30 @@ void main() {
       expect(created.existsSync(), isFalse);
     });
   }
+
+  test('S03 cancellation after interruption at first page removes that page', () async {
+    final task = _InterruptedDownload(addComic() as DownloadingHtComic);
+    final page = File('${task.path}/0.png')..deleteSync();
+    manager.downloading
+      ..removeLast()
+      ..add(task);
+    task.start();
+    await until(page.existsSync);
+    // Reopen exactly the queue that existed when the new page appeared.
+    final queue = File('${manager.path}/newDownload.json');
+    final atInterruption = queue.readAsBytesSync();
+    manager.pause();
+    task.waiting.complete();
+    await settle();
+    manager.dispose();
+    await manager.idle;
+    queue.writeAsBytesSync(atInterruption);
+    await manager.init();
+    expect(manager.isQueued(task.id), isTrue);
+    manager.cancel(task.id);
+    await settle();
+    expect(page.existsSync(), isFalse);
+  });
 
   test('R03 directory and ownership are durable before the first page', () async {
     final task = addComic();
