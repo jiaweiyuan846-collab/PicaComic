@@ -11,6 +11,8 @@ import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/res.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../fake_webdav.dart';
 
 class _Eh extends EhNetwork {
@@ -116,6 +118,30 @@ void main() {
     expect(source.cookieJar.loadForRequest(origin), isEmpty);
     expect([source.id, source.hash, source.igneous, source.cookiesStr]
         .every((entry) => entry.isEmpty), isTrue);
+  });
+
+  test('EH logout removes legacy sessions migrated to API and forum hosts',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'ehId': 'sample',
+      'ehPassHash': 'sample',
+    });
+    ComicSource.sources = [ehentai];
+    EhNetwork.cache = source;
+    addTearDown(() => EhNetwork.cache = null);
+    ehentai.data['account'] = 'sample';
+    const hosts = ['api.e-hentai.org', 'forums.e-hentai.org'];
+    for (final host in hosts) {
+      await source.getCookies(false, 'https://$host/api.php');
+      expect(source.id.isNotEmpty, isTrue);
+    }
+    ehentai.data['account'] = null;
+    ehentai.account!.logout();
+    for (final host in hosts) {
+      await source.getCookies(false, 'https://$host/api.php');
+      expect(source.id.isEmpty && source.hash.isEmpty, isTrue);
+      expect(source.cookiesStr.contains('sample'), isFalse);
+    }
   });
 
   test('EH empty favorite responses cannot confirm a change', () async {

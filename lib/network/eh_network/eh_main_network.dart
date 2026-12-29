@@ -60,21 +60,25 @@ class EhNetwork {
   String hash = "";
   String igneous = "";
 
+  static const _sessionHosts = {
+    'e-hentai.org', 'exhentai.org', 'api.e-hentai.org', 'forums.e-hentai.org'
+  };
   int _session = 0;
 
   void logout() {
     _session++;
     cookiesStr = id = hash = igneous = '';
-    cookieJar.deleteUri(Uri.parse('https://e-hentai.org'));
-    cookieJar.deleteUri(Uri.parse('https://exhentai.org'));
+    ehentai.data['account'] = null;
+    // Legacy migration could have created host-only records on any of these.
+    for (final host in _sessionHosts) {
+      cookieJar.deleteUri(Uri.https(host));
+    }
   }
 
   ///设置请求cookie
   Future<String> getCookies(bool setNW, [String? url]) async {
     final uri = Uri.parse(url ?? ehBaseUrl);
-    if (uri.scheme != 'https' || !const {
-      'e-hentai.org', 'exhentai.org', 'api.e-hentai.org', 'forums.e-hentai.org'
-    }.contains(uri.host)) {
+    if (uri.scheme != 'https' || !_sessionHosts.contains(uri.host)) {
       return '';
     }
     final session = _session;
