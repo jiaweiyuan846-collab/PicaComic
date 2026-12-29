@@ -411,6 +411,18 @@ void main() {
       }
     });
 
+    test('a disconnected cover server does not abort the download', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+      });
+      final item = _Item('book', cover: 'http://127.0.0.1:${server.port}/cover');
+      await item.downloadCover();
+      expect(File('${item.path}/cover.jpg').existsSync(), isFalse);
+    });
+
     test('a late cover does not bring a canceled download back', () async {
       final requested = Completer<void>(), send = Completer<void>();
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

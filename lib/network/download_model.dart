@@ -185,22 +185,28 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       await file.deleteIgnoreError();
     }
     final Response<Uint8List> res;
+    final dio = logDio();
     try {
-      res = await logDio().get<Uint8List>(cover,
-          options: Options(responseType: ResponseType.bytes, headers: headers));
+      res = await dio
+          .get<Uint8List>(cover,
+              options: Options(responseType: ResponseType.bytes, headers: headers))
+          .timeout(const Duration(seconds: 10));
     } on DioException catch (e) {
-      // Without an answer it is tried again, like the pages.
-      if (e.response == null) rethrow;
       LogManager.addLog(LogLevel.warning, "Download",
-          "There is no cover (${e.response?.statusCode}): $cover");
+          "There is no cover (${e.response?.statusCode ?? e.type.name})");
       return;
+    } on TimeoutException {
+      LogManager.addLog(LogLevel.warning, "Download", "Cover request timed out");
+      return;
+    } finally {
+      dio.close(force: true);
     }
     // The folder of a canceled download must not be created again.
     if (run != currentRun) return;
     final data = res.data;
     if (data == null || !await isUsableImage(data)) {
       LogManager.addLog(
-          LogLevel.warning, "Download", "Invalid cover image: $cover");
+          LogLevel.warning, "Download", "Invalid cover image");
       return;
     }
     if (run != currentRun) return;
