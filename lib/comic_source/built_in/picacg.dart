@@ -17,6 +17,8 @@ import 'package:pica_comic/tools/translations.dart';
 
 import '../comic_source.dart';
 
+int _loginAttempt = 0;
+
 final picacg = ComicSource.named(
   name: "picacg",
   key: "picacg",
@@ -53,28 +55,39 @@ final picacg = ComicSource.named(
   ),
   account: AccountConfig.named(
     login: (account, pwd) async {
-      var picacg = ComicSource.find('picacg')!;
-      var res = await network.login(account, pwd);
-      if (res.error) {
-        return Res.fromErrorRes(res);
-      }
+      final source = ComicSource.find('picacg')!;
+      final attempt = ++_loginAttempt;
+      final previous = source.data;
+      final accountBefore = previous['account'];
+      bool current() => attempt == _loginAttempt &&
+          identical(previous, source.data) &&
+          identical(accountBefore, source.data['account']) &&
+          identical(ComicSource.find('picacg'), source);
+
+      final res = await network.login(account, pwd);
+      if (res.error) return Res.fromErrorRes(res);
+      if (!current()) return const Res.error('Login changed');
       final profile = await network.getProfile(true, res.data);
-      if (profile.error) {
-        return Res.fromErrorRes(profile);
+      if (profile.error) return Res.fromErrorRes(profile);
+      if (!current()) return const Res.error('Login changed');
+      final saved = await source.saveLogin({
+        'account': <String>[account, pwd],
+        'token': res.data,
+        'user': profile.data.toJson(),
+      });
+      if (saved.error) return saved;
+      if (attempt != _loginAttempt || source.data['token'] != res.data) {
+        return const Res.error('Login changed');
       }
-      picacg.data['token'] = res.data;
       network.user = profile.data;
-      picacg.data['user'] = profile.data.toJson();
-      var a = <String>[account, pwd];
-      picacg.data['account'] = a;
-      return const Res(true);
+      return saved;
     },
     logout: () {
-      var picacg = ComicSource.find('picacg')!;
+      _loginAttempt++;
+      final source = ComicSource.find('picacg')!;
+      source.data['user'] = null;
+      source.data['token'] = null;
       PicacgNetwork.cache?.user = null;
-      picacg.data['user'] = null;
-      picacg.data['token'] = null;
-      picacg.saveData();
     },
     infoItems: [
       AccountInfoItem(title: "账号", data: () => network.user?.email ?? ''),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,19 @@ class _Pica extends Fake implements PicacgNetwork {
   @override
   Future<Res<Profile>> getProfile([bool log = true, String? candidate]) async =>
       const Res.error('profile offline');
+}
+
+class _DelayedProfile extends _Pica {
+  final started = Completer<void>();
+  final reply = Completer<Res<Profile>>();
+  @override
+  Profile? user;
+
+  @override
+  Future<Res<Profile>> getProfile([bool log = true, String? candidate]) {
+    started.complete();
+    return reply.future;
+  }
 }
 
 class _Jm extends JmNetwork {
@@ -64,9 +78,15 @@ void main() {
       () async {
     PicacgNetwork.cache = _Pica();
     addTearDown(() => PicacgNetwork.cache = null);
+    final prior = ['before', 'input'];
+    final details = {'name': 'before'};
+    picacg.data['account'] = prior;
+    picacg.data['user'] = details;
     picacg.data['token'] = 'previous';
     final result = await picacg.account!.login!('sample', 'input');
     expect(picacg.data['token'] == 'previous', isTrue);
+    expect(identical(picacg.data['account'], prior), isTrue);
+    expect(identical(picacg.data['user'], details), isTrue);
     expect(result.errorMessage, 'profile offline');
   });
 
@@ -122,5 +142,37 @@ void main() {
     source.data['account'] = 'ok';
     await source.loadData();
     expect(source.isLogin, isFalse);
+  });
+
+  test('a late Pica profile cannot reverse logout during automatic sign-in',
+      () async {
+    final client = _DelayedProfile();
+    PicacgNetwork.cache = client;
+    addTearDown(() => PicacgNetwork.cache = null);
+    picacg.data['account'] = ['before', 'input'];
+    final pending = picacg.reLogin();
+    await client.started.future;
+    picacg.data['account'] = null;
+    picacg.account!.logout();
+    client.reply.complete(Res(Profile(
+        '1', '', '', 1, 1, 'before', '', null, null, null)));
+    expect(await pending, isFalse);
+    expect(picacg.isLogin, isFalse);
+    expect(picacg.data['user'] == null && client.user == null, isTrue);
+  });
+
+  test('cached Pica user tracks a restored account instead of the previous one',
+      () {
+    PicacgNetwork.cache = null;
+    addTearDown(() => PicacgNetwork.cache = null);
+    Map<String, dynamic> restored(String id) => {
+          'account': [id, 'input'],
+          'token': id,
+          'user': Profile(id, '', '', 1, 1, id, '', null, null, null).toJson(),
+        };
+    picacg.data = restored('one');
+    expect(network.user?.name == 'one', isTrue);
+    picacg.data = restored('two');
+    expect(network.user?.name == 'two', isTrue);
   });
 }

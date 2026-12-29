@@ -22,19 +22,36 @@ class PicacgNetwork {
 
   static PicacgNetwork? cache;
 
-  PicacgNetwork._create() {
-    if (picacg.data['user'] != null) {
-      try {
-        user = Profile.fromJson(picacg.data['user']);
-      } finally {}
-    }
-  }
+  PicacgNetwork._create();
 
   final String apiUrl = "https://picaapi.picacomic.com";
 
   String get token => picacg.data['token'] ?? '';
 
-  Profile? user;
+  // A restore replaces the source data but can keep the network singleton.
+  Object? _profileData;
+  Profile? _user;
+
+  Profile? get user {
+    final data = picacg.data['user'];
+    if (!identical(data, _profileData)) {
+      _profileData = data;
+      _user = null;
+      if (data is Map<String, dynamic>) {
+        try {
+          _user = Profile.fromJson(data);
+        } catch (_) {
+          // Never show another account's cached profile.
+        }
+      }
+    }
+    return _user;
+  }
+
+  set user(Profile? value) {
+    _profileData = picacg.data['user'];
+    _user = value;
+  }
 
   Future<Res<Map<String, dynamic>>> get(String url,
       {CacheExpiredTime expiredTime = CacheExpiredTime.short,
@@ -60,7 +77,9 @@ class PicacgNetwork {
         var jsonResponse = convert.jsonDecode(res.data) as Map<String, dynamic>;
         return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        if (!retry || candidate != null) return const Res.error("未登录");
+        if (!retry || candidate != null || token != current) {
+          return const Res.error("未登录");
+        }
         var reLogin = await loginFromAppdata();
         if (reLogin.error) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
@@ -95,8 +114,9 @@ class PicacgNetwork {
       await Future.delayed(const Duration(milliseconds: 500));
       return const Res(null, errorMessage: "未登录");
     }
+    final current = token;
     var dio = logDio();
-    dio.options = getHeaders("post", token, url.replaceAll("$apiUrl/", ""));
+    dio.options = getHeaders("post", current, url.replaceAll("$apiUrl/", ""));
     try {
       await setNetworkProxy();
       var res = await dio.post<String>(url,
@@ -120,7 +140,8 @@ class PicacgNetwork {
             convert.jsonDecode(res.data!) as Map<String, dynamic>;
         return Res.error(jsonResponse["message"]?.toString() ?? "Invalid request");
       } else if (res.statusCode == 401) {
-        if (!retry || url == '$api/auth/sign-in' || url == '$api/auth/register') {
+        if (!retry || token != current ||
+            url == '$api/auth/sign-in' || url == '$api/auth/register') {
           return const Res.error("未登录");
         }
         var reLogin = await loginFromAppdata();
@@ -216,14 +237,16 @@ class PicacgNetwork {
     if (token == "") {
       return const Res(true);
     }
-    var res = await getProfile();
-    if (res.error) {
-      return Res.fromErrorRes(res);
+    final previous = picacg.data;
+    final current = token;
+    final res = await getProfile();
+    if (res.error) return Res.fromErrorRes(res);
+    if (!identical(previous, picacg.data) || current != token) {
+      return const Res.error('Login changed');
     }
-    user = res.data;
-    picacg.data['user'] = user!.toJson();
-    picacg.saveData();
-    return const Res(true);
+    final saved = await picacg.saveLogin({'user': res.data.toJson()});
+    if (saved.success && current == token) user = res.data;
+    return saved;
   }
 
   Future<Res<List<String>>> getHotTags() async {
