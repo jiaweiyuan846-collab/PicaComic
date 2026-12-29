@@ -419,7 +419,10 @@ void main() {
       final body = await utf8.decoder.bind(req).join();
       final cookie = req.headers.value(HttpHeaders.cookieHeader);
       seenCookies.add((req.uri.path, cookie));
-      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final tokenParam = req.headers.value('tokenparam') ?? '';
+      final now = tokenParam.isNotEmpty
+          ? tokenParam.split(',').first
+          : '${DateTime.now().millisecondsSinceEpoch ~/ 1000}';
       if (req.uri.path == '/login') {
         final fields = Uri.splitQueryString(body);
         final user = fields['username']!;
