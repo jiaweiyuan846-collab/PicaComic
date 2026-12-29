@@ -246,7 +246,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
           }
           setState(() {
             _isFirstLoading = false;
-            data = value.data;
+            data = value.data.toList();
           });
         } else {
           setState(() {

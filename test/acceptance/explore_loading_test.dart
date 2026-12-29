@@ -80,7 +80,9 @@ void main() {
       loadMixed: (index) async {
         requests.add(index);
         if (requests.length.isOdd) throw StateError('offline');
-        return Res(<Object>[ExplorePagePart('section $index', [], null)],
+        return Res(List<Object>.unmodifiable([
+          ExplorePagePart('section $index', [], null),
+        ]),
             subData: 2);
       },
     ));
