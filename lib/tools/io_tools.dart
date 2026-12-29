@@ -754,8 +754,8 @@ String? _exportData(String staging, String? library, Set<String> finished,
     for (final entry in Directory(library).listSync()) {
       if (_isUnfinished(entry) || isOwn(entry)) continue;
       // Already there, as they were when the export was started.
-      if (entry.name.startsWith('download.db') ||
-          entry.name == 'newDownload.json') {
+      if (entry.name.toLowerCase().startsWith('download.db') ||
+          entry.name.toLowerCase() == 'newdownload.json') {
         continue;
       }
       if (entry is Directory) {
@@ -1239,12 +1239,12 @@ Future<Map<String, dynamic>> importBackup(String file,
 
     if (again && older) return json;
 
-    var useLibrary = manual && library.existsSync();
+    var contents = LibraryContents.empty;
     var skipped = const <String>[];
-    if (useLibrary) {
+    if (manual && library.existsSync()) {
       try {
-        if (!await DownloadManager.checkLibrary(library)) {
-          useLibrary = false;
+        contents = await DownloadManager.inspectLibrary(library);
+        if (contents == LibraryContents.empty) {
           onNotice?.call("备份中没有已下载的漫画, 已保留当前的下载内容".tl);
         }
       } on IncompleteLibrary catch (e) {
@@ -1252,7 +1252,8 @@ Future<Map<String, dynamic>> importBackup(String file,
         if (onIncomplete == null || !await onIncomplete(names)) rethrow;
         skipped = e.comics.keys.toList();
         // Nothing to replace the downloads with if there is no other comic.
-        useLibrary = DownloadManager.removeFromBackup(library, skipped);
+        DownloadManager.removeFromBackup(library, skipped);
+        contents = await DownloadManager.inspectLibrary(library);
         onNotice?.call(
             "已跳过 @n 本不完整的漫画".tlParams({"n": "${skipped.length}"}));
       }
@@ -1268,8 +1269,9 @@ Future<Map<String, dynamic>> importBackup(String file,
     final useSettings = manual ||
         restore ||
         (!keepSettings && version > int.parse(appdata.settings[46]));
-    if (useLibrary) {
-      finishLibrary = await DownloadManager().replaceLibrary(library, keep: skipped);
+    if (contents != LibraryContents.empty) {
+      finishLibrary = await DownloadManager()
+          .replaceLibrary(library, keep: skipped, checked: contents);
     }
     final (sourcesChanged, revertSources) = _importSources(
         Directory('$staging/comic_source'), staging, useSettings);

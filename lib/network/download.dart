@@ -68,6 +68,8 @@ class IncompleteLibrary extends UnusableLibrary {
       ].join(separator);
 }
 
+enum LibraryContents { empty, queue, books }
+
 class DownloadManager with _DownloadDb implements Listenable {
   static DownloadManager? cache;
 
@@ -359,7 +361,20 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///
   /// Libraries of old versions without a database get one here.
   /// Returns false if neither finished comics nor queued downloads exist.
-  static Future<bool> checkLibrary(Directory staged) async {
+  static Future<bool> checkLibrary(Directory staged) async =>
+      await inspectLibrary(staged) != LibraryContents.empty;
+
+  static Future<LibraryContents> inspectLibrary(Directory staged) async {
+    for (final name in ['download.db', 'newDownload.json']) {
+      final matches = staged.listSync(followLinks: false).where(
+          (entry) => entry.name.toLowerCase() == name.toLowerCase()).toList();
+      if (matches.isEmpty) continue;
+      if (matches.length != 1 || matches.single is! File) {
+        throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+      }
+      final target = File('${staged.path}/$name');
+      if (!target.existsSync()) matches.single.renameSync(target.path);
+    }
     final hadIndex = File("${staged.path}/download.db").existsSync();
     final manager = DownloadManager._create()..path = staged.path;
     try {
@@ -460,7 +475,8 @@ class DownloadManager with _DownloadDb implements Listenable {
             ], ", ")}",
             {for (final i in comics) rows[i]["id"]: specs[i].$1});
       }
-      return rows.isNotEmpty || queued;
+      if (rows.isNotEmpty) return LibraryContents.books;
+      return queued ? LibraryContents.queue : LibraryContents.empty;
     } finally {
       manager._db?.dispose();
     }
@@ -548,7 +564,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Nothing is deleted before the returned function is called with true.
   /// Calling it with false puts everything back.
   Future<Future<void> Function(bool success)> replaceLibrary(Directory staged,
-      {Iterable<String> keep = const []}) async {
+      {Iterable<String> keep = const [], LibraryContents? checked}) async {
     if (_changingPath) throw StateError("请在下载任务完成后进行操作".tl);
     final root = path!;
     if (overlapsAppData(root)) {
@@ -617,13 +633,20 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (staged is String && _isStagedName(staged)) owned.add(staged);
       }
       final names = {for (final item in incoming.listSync()) item.name};
-      // An empty incoming index must never replace the user's books. Bring
-      // over only the queue and its partial folders, or refuse a collision.
-      var queueOnly = false;
-      if (names.contains("newDownload.json")) {
-        final db = sqlite3.open("${incoming.path}/download.db");
+      // Only a checked, nonempty index can authorize moving existing books.
+      // The spelling returned by a case-insensitive filesystem is irrelevant.
+      final contents = checked ?? await inspectLibrary(incoming);
+      if (contents == LibraryContents.empty) {
+        throw UnusableLibrary("备份中没有下载索引, 无法恢复下载内容".tl);
+      }
+      final queueOnly = contents == LibraryContents.queue;
+      if (!queueOnly) {
+        final db = sqlite3.open("${incoming.path}/download.db",
+            mode: OpenMode.readOnly);
         try {
-          queueOnly = db.select("SELECT id FROM download LIMIT 1").isEmpty;
+          if (db.select("SELECT id FROM download LIMIT 1").isEmpty) {
+            throw UnusableLibrary("备份中有无法识别的下载记录".tl);
+          }
         } finally {
           db.dispose();
         }
@@ -635,7 +658,9 @@ class DownloadManager with _DownloadDb implements Listenable {
           throw StateError("请在下载任务完成后进行操作".tl);
         }
         owned.retainAll({"newDownload.json"});
-        names.retainAll({"newDownload.json"});
+        names
+          ..clear()
+          ..add("newDownload.json");
         for (final task in queue) {
           final folder = task.directory;
           if (folder == null) continue;
