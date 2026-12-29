@@ -173,8 +173,12 @@ class JsEngine with _JSEngineApi{
         }
       }
     }
-    catch(e, s){
-      log("Failed to handle message: $message\n$e\n$s", "JsEngine", LogLevel.error);
+    catch(e){
+      // Neither the message nor the exception text is safe to log. Both
+      // may include saved source data or part of a server response.
+      final fields = message is Map ? message.length : 0;
+      log("Failed JS message (${e.runtimeType}, $fields fields)",
+          "JsEngine", LogLevel.error);
       rethrow;
     }
   }

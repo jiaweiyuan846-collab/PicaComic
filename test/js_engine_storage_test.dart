@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 
 import 'fake_webdav.dart';
@@ -24,6 +25,19 @@ void main() {
     final root = await initTestApp();
     SingleInstanceCookieJar('${root.path}/cookies.db');
     await JsEngine().init();
+  });
+
+  test('R17 invalid JS messages never echo their payload to logs', () {
+    LogManager.clear();
+    JsEngine().runCode('''
+      try {
+        sendMessage({method: "save_data", key: "absent", data_key: "item",
+                     data: "fixture_payload"});
+      } catch (_) {}
+    ''');
+    final errors = LogManager.logs.where((log) => log.title == 'JsEngine');
+    expect(errors, isNotEmpty);
+    expect(errors.any((log) => log.content.contains('fixture_payload')), isFalse);
   });
 
   for (final method in ['save_data', 'delete_data']) {
