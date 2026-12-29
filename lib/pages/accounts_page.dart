@@ -66,19 +66,23 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
-            if (element.account!.onLogin != null) {
-              await element.account!.onLogin!(context);
+            final state = logic;
+            try {
+              await element.account!.onLogin?.call(context);
+              if (element.account!.login != null && context.mounted) {
+                await context.to(
+                  () => _LoginPage(
+                    login: element.account!.login!,
+                    registerWebsite: element.account!.registerWebsite,
+                  ),
+                );
+                element.saveData();
+              }
+            } catch (_) {
+              if (context.mounted) showToast(message: "登录失败".tl);
+            } finally {
+              if (context.mounted) state.update();
             }
-            if (element.account!.login != null && context.mounted) {
-              await context.to(
-                () => _LoginPage(
-                  login: element.account!.login!,
-                  registerWebsite: element.account!.registerWebsite,
-                ),
-              );
-              element.saveData();
-            }
-            logic.update();
           },
         );
       }
