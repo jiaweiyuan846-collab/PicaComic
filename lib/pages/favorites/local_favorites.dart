@@ -521,10 +521,7 @@ class LocalFavoriteTile extends ComicTile {
         ),
         DesktopMenuEntry(
           text: "取消收藏".tl,
-          onClick: () {
-            LocalFavoritesManager().deleteComic(folderName, comic);
-            onDelete();
-          },
+          onClick: _removeFavorite,
         ),
         DesktopMenuEntry(
           text: "复制到".tl,
@@ -559,6 +556,16 @@ class LocalFavoriteTile extends ComicTile {
     }
   }
 
+  void _removeFavorite() {
+    try {
+      LocalFavoritesManager().deleteComic(folderName, comic);
+    } catch (_) {
+      showToast(message: "取消收藏失败".tl);
+      return;
+    }
+    onDelete();
+  }
+
   void showMenu() {
     showDialog(
         context: App.globalContext!,
@@ -590,8 +597,7 @@ class LocalFavoriteTile extends ComicTile {
                       title: Text("取消收藏".tl),
                       onTap: () {
                         App.globalBack();
-                        LocalFavoritesManager().deleteComic(folderName, comic);
-                        onDelete();
+                        _removeFavorite();
                       },
                     ),
                     ListTile(

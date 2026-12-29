@@ -127,10 +127,17 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
           PopupMenuItem(
             child: Text("删除".tl),
             onTap: () {
-              for (var comic in controller.selectedComics) {
-                LocalFavoritesManager().deleteComic(controller.current!, comic);
+              final selected = controller.selectedComics;
+              var removed = 0;
+              try {
+                for (final comic in selected) {
+                  LocalFavoritesManager().deleteComic(controller.current!, comic);
+                  removed++;
+                }
+              } catch (_) {
+                showToast(message: "取消收藏失败".tl);
               }
-              controller.selectedComics.clear();
+              selected.removeRange(0, removed);
               controller.update();
             },
           ),
@@ -617,8 +624,12 @@ mixin class _LocalFavoritesManager {
       "此操作无法撤销, 是否继续?".tl,
     ].join("\n");
     showConfirmDialog(App.globalContext!, "确认删除".tl, message, () {
-      App.globalBack();
-      LocalFavoritesManager().deleteFolder(folder);
+      try {
+        LocalFavoritesManager().deleteFolder(folder);
+      } catch (_) {
+        showToast(message: "删除失败".tl);
+        return;
+      }
       final controller = StateController.find<FavoritesPageController>();
       if (controller.current == folder && !controller.isNetwork!) {
         controller.current = null;

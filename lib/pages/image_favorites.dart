@@ -227,7 +227,12 @@ class FavoriteImageTile extends StatelessWidget {
   }
 
   void delete() {
-    ImageFavoriteManager.delete(image);
+    try {
+      ImageFavoriteManager.delete(image);
+    } catch (_) {
+      showToast(message: "删除失败".tl);
+      return;
+    }
     showToast(message: "删除成功".tl);
     StateController.findOrNull(tag: "image_favorites_page")?.update();
   }
