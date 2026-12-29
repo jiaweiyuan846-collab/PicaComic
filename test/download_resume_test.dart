@@ -185,8 +185,11 @@ void main() {
   });
 
   group('pages that were cut off', () {
-    final whole = Uint8List.fromList(
-        [0xff, 0xd8, 0xff, 0xe0, ...List.filled(9000, 7), 0xff, 0xd9]);
+    final source = img.Image(width: 256, height: 256);
+    for (final pixel in source) {
+      pixel.setRgb(pixel.x * 37 % 256, pixel.y * 91 % 256, pixel.x ^ pixel.y);
+    }
+    final whole = img.encodeJpg(source);
     final cut = Uint8List.sublistView(whole, 0, 5000);
 
     test('are downloaded again when resuming', () async {

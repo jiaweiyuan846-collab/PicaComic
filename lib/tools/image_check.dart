@@ -182,7 +182,9 @@ bool? _isWholeTiff(ByteData view) {
 Future<bool> canDecode(Uint8List data) async {
   if (data.isEmpty) return false;
   try {
-    final codec = await ui.instantiateImageCodec(data);
+    // Check one decoded frame without retaining a full-resolution raster.
+    final codec = await ui.instantiateImageCodec(data,
+        targetWidth: 1, targetHeight: 1, allowUpscaling: false);
     try {
       (await codec.getNextFrame()).image.dispose();
       return true;
@@ -195,5 +197,11 @@ Future<bool> canDecode(Uint8List data) async {
 }
 
 /// Whether [data] can be saved as a page.
-Future<bool> isUsableImage(Uint8List data) async =>
-    await Isolate.run<bool?>(() => isWholeImage(data)) ?? await canDecode(data);
+Future<bool> isUsableImage(Uint8List data) async {
+  // A complete container can still have an empty or corrupt payload. Only
+  // offload the scan for large inputs, to avoid spawning an isolate per icon.
+  final whole = data.length < 128 * 1024
+      ? isWholeImage(data)
+      : await Isolate.run<bool?>(() => isWholeImage(data));
+  return whole != false && await canDecode(data);
+}

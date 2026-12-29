@@ -276,34 +276,21 @@ class EhDownloadingItem extends DownloadingItem{
   }
 
   static Future<bool> _checkUnpacked(String folder, int minCount) async {
-    final unclear = await Isolate.run<List<String>?>(() {
-      try {
+    try {
+      final files = await Isolate.run<List<File>?>(() {
         if (File("$folder/temp.zip").existsSync()) return null;
         final dir = Directory(folder);
         if (!dir.existsSync()) return null;
         final pages = pageFiles(dir);
         if (pages.length < minCount) return null;
-        final unclear = <String>[];
         for (int i = 0; i < pages.length; i++) {
-          final file = pages[i];
-          if (file == null) return null;
-          final data = file.readAsBytesSync();
-          if (data.isEmpty) return null;
-          final whole = isWholeImage(data);
-          if (whole == false) return null;
-          if (whole == null) unclear.add(file.path);
+          if (!pages.containsKey(i)) return null;
         }
-        return unclear;
-      } on FileSystemException {
-        return null;
-      }
-    });
-    if (unclear == null) return false;
-    try {
-      for (final filePath in unclear) {
-        if (!await canDecode(await File(filePath).readAsBytes())) {
-          return false;
-        }
+        return pages.values.toList();
+      });
+      if (files == null) return false;
+      for (final file in files) {
+        if (!await isUsableImage(await file.readAsBytes())) return false;
       }
       return true;
     } on FileSystemException {
@@ -360,19 +347,16 @@ class EhDownloadingItem extends DownloadingItem{
 /// has [pageCount] of them, if that is known.
 Future<void> _unpackArchive(String savePath, int? pageCount) async {
   final pages = await Isolate.run(() => _extractPages(savePath, pageCount));
-  for (final (path, whole) in pages) {
-    // Only works here, not in another isolate.
-    if (whole || await canDecode(await File(path).readAsBytes())) continue;
+  for (final path in pages) {
+    if (await isUsableImage(await File(path).readAsBytes())) continue;
     await File("$savePath/temp.zip").delete();
     throw FormatException('Damaged page in the archive: ${File(path).name}');
   }
-  final paths = [for (final (path, _) in pages) path];
-  await Isolate.run(() => _savePages(savePath, paths));
+  await Isolate.run(() => _savePages(savePath, pages));
 }
 
-/// The images in the archive in their order. The structure of some does not
-/// tell whether they are complete.
-List<(String, bool)> _extractPages(String savePath, int? pageCount) {
+/// The images in the archive in their order.
+List<String> _extractPages(String savePath, int? pageCount) {
   final zip = File("$savePath/temp.zip");
   // Not directly, a page may have the same name as an original file.
   final extracted = Directory("$savePath/.archive");
@@ -383,16 +367,19 @@ List<(String, bool)> _extractPages(String savePath, int? pageCount) {
     zip.deleteSync();
     rethrow;
   }
-  final pages = <(String, bool)>[];
+  final pages = <String>[];
   for (final file in extracted.listSync(recursive: true).whereType<File>()) {
+    if (isImageName(file.name)) {
+      pages.add(file.path);
+      continue;
+    }
     final whole = isWholeImage(file.readAsBytesSync());
     if (whole == false) {
       zip.deleteSync();
       throw FormatException('Damaged page in the archive: ${file.name}');
     }
     // Other files, like a text about the gallery, are not needed.
-    if (whole == null && !isImageName(file.name)) continue;
-    pages.add((file.path, whole ?? false));
+    if (whole == true) pages.add(file.path);
   }
   if (pages.isEmpty) {
     zip.deleteSync();
@@ -403,7 +390,7 @@ List<(String, bool)> _extractPages(String savePath, int? pageCount) {
     throw FormatException(
         'Only ${pages.length} of $pageCount pages in the archive');
   }
-  return pages..sort((a, b) => a.$1.compareTo(b.$1));
+  return pages..sort();
 }
 
 void _savePages(String savePath, List<String> pages) {

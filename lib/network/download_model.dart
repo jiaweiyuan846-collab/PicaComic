@@ -269,13 +269,12 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     final root = path;
     final chapters = haveEps;
     final episodes = links!.keys.toList();
-    final (pages, unclear) = await Isolate.run(() {
-      final pages = <int, Set<int>>{};
-      final unclear = <(int, int, File)>[];
+    final pages = {for (final ep in episodes) ep: <int>{}};
+    final files = await Isolate.run(() {
+      final files = <(int, int, File)>[];
       final temporary = RegExp(r'^\.\d+-\d+\.part$');
       for (final ep in episodes) {
         final dir = Directory(chapters ? '$root/$ep' : root);
-        final found = pages[ep] = <int>{};
         if (!dir.existsSync()) continue;
         for (final file in dir.listSync(followLinks: false).whereType<File>()) {
           if (!temporary.hasMatch(file.name)) continue;
@@ -286,19 +285,13 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           }
         }
         for (final MapEntry(key: page, value: file) in pageFiles(dir).entries) {
-          switch (isWholeImage(file.readAsBytesSync())) {
-            case true:
-              found.add(page);
-            case null:
-              unclear.add((ep, page, file));
-            case false:
-          }
+          files.add((ep, page, file));
         }
       }
-      return (pages, unclear);
+      return files;
     });
-    for (final (ep, page, file) in unclear) {
-      if (await canDecode(await file.readAsBytes())) pages[ep]!.add(page);
+    for (final (ep, page, file) in files) {
+      if (await isUsableImage(await file.readAsBytes())) pages[ep]!.add(page);
     }
     return pages;
   }

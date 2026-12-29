@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -11,6 +12,7 @@ import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/tools/image_check.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -243,4 +245,22 @@ void main() {
     expect(manager.isExists('src-local'), isTrue);
     expect(page('local').readAsBytesSync(), [...png, 0]);
   });
+
+  for (final webp in [true, false]) {
+    test('R05 a structurally wrapped bad page cannot replace a library (webp=$webp)', () async {
+      final bad = webp
+          ? <int>[...'RIFF'.codeUnits, 12, 0, 0, 0, ...'WEBPVP8 '.codeUnits, 0, 0, 0, 0]
+          : (png.toList()..[42] ^= 1);
+      final data = Uint8List.fromList(bad);
+      expect(await canDecode(data), isFalse);
+      final path = await package([], full: true);
+      final bytes = await repackZip(scratch, File(path).readAsBytesSync(), (dir) {
+        File('${dir.path}/download/remote/0.png').writeAsBytesSync(data);
+      });
+      File(path).writeAsBytesSync(bytes);
+      await expectLater(importBackup(path, manual: true), throwsA(anything));
+      expect(page('local').readAsBytesSync(), [...png, 0]);
+      expect(await isUsableImage(data), isFalse);
+    });
+  }
 }

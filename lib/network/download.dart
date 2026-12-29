@@ -494,12 +494,12 @@ class DownloadManager with _DownloadDb implements Listenable {
           chapters == null ? comic.pageCount : null,
         ));
       }
-      final (missing, unclear) =
+      final (missing, images) =
           await Isolate.run(() => _findMissingInLibrary(specs));
       final watch = Stopwatch()..start();
-      for (final (comic, label, filePath) in unclear) {
+      for (final (comic, label, filePath) in images) {
         if (missing.containsKey(comic)) continue;
-        if (!await canDecode(await File(filePath).readAsBytes())) {
+        if (!await isUsableImage(await File(filePath).readAsBytes())) {
           missing[comic] = label;
         }
         if (watch.elapsedMilliseconds > 6) {
@@ -522,15 +522,12 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
-  /// Checks every comic's folders and page images in one isolate pass.
-  /// Returns the first missing or truncated page of each comic, by its index
-  /// in [specs], and all images whose completeness can only be confirmed by
-  /// [canDecode] on the main isolate.
+  /// List the files in an isolate, then read and decode one page at a time.
   static (Map<int, String>, List<(int, String, String)>)
       _findMissingInLibrary(
           List<(String, String, List<int>?, int, int?)> specs) {
     final missing = <int, String>{};
-    final unclear = <(int, String, String)>[];
+    final images = <(int, String, String)>[];
     String? check(int comic) {
       final (_, comicPath, chapters, epCount, pageCount) = specs[comic];
       if (!Directory(comicPath).existsSync()) return comicPath.split("/").last;
@@ -550,11 +547,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         for (int i = 0; i == 0 || i < count; i++) {
           final file = pages[i];
           if (file == null || file.lengthSync() == 0) return "$name${i + 1}";
-          final whole = isWholeImage(file.readAsBytesSync());
-          if (whole == false) return "$name${i + 1}";
-          if (whole == null) {
-            unclear.add((comic, "$name${i + 1}", file.path));
-          }
+          images.add((comic, "$name${i + 1}", file.path));
         }
         checked++;
       }
@@ -564,7 +557,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     for (int i = 0; i < specs.length; i++) {
       if (check(i) case final label?) missing[i] = label;
     }
-    return (missing, unclear);
+    return (missing, images);
   }
 
   /// Remove [ids] from the unpacked library in [staged]. Returns whether other
