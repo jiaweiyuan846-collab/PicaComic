@@ -41,7 +41,7 @@ void main() {
       type: ExplorePageType.singlePageWithMultiPart,
       loadMultiPart: () async {
         if (++calls == 1) return old.future;
-        return Res([ExplorePagePart('new', [], null)]);
+        return const Res([ExplorePagePart('new', [], null)]);
       },
     ));
     await tester.tap(find.byIcon(Icons.refresh));
@@ -62,7 +62,7 @@ void main() {
       type: ExplorePageType.singlePageWithMultiPart,
       loadMultiPart: () async {
         if (++calls == 1) throw StateError('offline');
-        return Res([ExplorePagePart('ready', [], null)]);
+        return const Res([ExplorePagePart('ready', [], null)]);
       },
     ));
     expect(tester.takeException(), isNull);
