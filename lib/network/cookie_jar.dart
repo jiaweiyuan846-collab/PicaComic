@@ -52,6 +52,19 @@ class CookieJarSql {
   }
 
   void saveFromResponse(Uri uri, List<Cookie> cookies) {
+    if (cookies.isEmpty) return;
+    _db.execute('SAVEPOINT save_session');
+    try {
+      _store(uri, cookies);
+      _db.execute('RELEASE save_session');
+    } catch (_) {
+      _db.execute('ROLLBACK TO save_session');
+      _db.execute('RELEASE save_session');
+      rethrow;
+    }
+  }
+
+  void _store(Uri uri, List<Cookie> cookies) {
     final now = DateTime.now();
     for (final cookie in cookies) {
       final domain = (cookie.domain ?? uri.host).toLowerCase();
@@ -70,14 +83,15 @@ class CookieJarSql {
       final expires = maxAge == null
           ? cookie.expires
           : now.add(Duration(seconds: maxAge.clamp(0, maxSeconds)));
-      if (expires != null && !expires.isAfter(now)) {
-        _db.execute(
-            'DELETE FROM cookies WHERE name = ? AND domain = ? AND path = ?;',
-            [cookie.name, domain, path]);
-        continue;
-      }
+      // Old records use a bare domain. Replace both spellings atomically,
+      // retaining the new host-only or subdomain scope and the exact path.
       _db.execute('''
-        INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
+        DELETE FROM cookies
+        WHERE name = ? AND path = ? AND domain COLLATE NOCASE IN (?, ?);
+      ''', [cookie.name, path, host, '.$host']);
+      if (expires != null && !expires.isAfter(now)) continue;
+      _db.execute('''
+        INSERT INTO cookies (name, value, domain, path, expires, secure, httpOnly)
         VALUES (?, ?, ?, ?, ?, ?, ?);
       ''', [
         cookie.name,

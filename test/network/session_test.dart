@@ -85,4 +85,31 @@ void main() {
     await network.init();
     expect(network.logged, isFalse);
   });
+
+  for (final remove in [false, true]) {
+    test('explicit domain replaces a legacy bare record, remove=$remove', () {
+      jar.saveFromResponse(site, [
+        Cookie('test', 'old')..domain = site.host,
+        Cookie('test', 'other')..path = '/separate',
+      ]);
+      final update = Cookie('test', 'new')
+        ..domain = site.host
+        ..path = '/';
+      if (remove) update.maxAge = 0;
+      jar.saveFromResponseCookieHeader(site, [update.toString()]);
+      expect(jar.loadForRequest(site).length, remove ? 0 : 1);
+      if (!remove) {
+        expect(jar.loadForRequest(site).single.value == 'new', isTrue);
+      }
+      expect(jar.loadForRequest(site.replace(path: '/separate'))
+          .any((c) => c.value == 'other'), isTrue);
+    });
+  }
+
+  test('a host-only update withdraws the previous dotted identity', () {
+    jar.saveFromResponse(site, [Cookie('test', 'old')..domain = '.${site.host}']);
+    jar.saveFromResponse(site, [Cookie('test', 'new')]);
+    expect(jar.loadForRequest(site), hasLength(1));
+    expect(jar.loadForRequest(site.replace(host: 'sub.${site.host}')), isEmpty);
+  });
 }
