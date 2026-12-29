@@ -47,9 +47,16 @@ void main() {
         login: (_, __) async {
           attempts++;
           if (!accepted) return const Res(false);
+          // Model a provider that commits the sign-in before reporting success.
+          final previous = Map.of(source.data);
           source.data['account'] = ['a', 'b'];
-          await source.saveData();
-          return const Res(true);
+          try {
+            await source.saveData();
+            return const Res(true);
+          } catch (_) {
+            source.data = previous;
+            return const Res.error('登录失败');
+          }
         },
         logout: () {}));
   });
@@ -213,6 +220,44 @@ void main() {
     expect(find.text('登录失败'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
   });
+
+  for (final throws in [false, true]) {
+    testWidgets('a late re-login cannot undo a later logout (throws=$throws)',
+        (tester) async {
+      final pending = Completer<Res<bool>>();
+      var started = false;
+      var revoked = false;
+      source = _Source(AccountConfig.named(
+          login: (_, __) {
+            started = true;
+            return pending.future;
+          },
+          logout: () => revoked = true));
+      source.data['account'] = ['a', 'b'];
+      await open(tester);
+      await tester.tap(find.text('重新登录'));
+      await tester.pump();
+      expect(started, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await open(tester);
+      await tester.tap(find.text('退出登录'));
+      await tester.pumpAndSettle();
+      expect(revoked, isTrue);
+      expect(source.isLogin, isFalse);
+      expect(source.written!['account'], isNull);
+
+      if (throws) {
+        pending.completeError(StateError('offline'));
+      } else {
+        pending.complete(const Res.error('Login changed'));
+      }
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(source.isLogin, isFalse);
+      expect(source.saves, 1);
+    });
+  }
 
   testWidgets('closing accounts during a sign-in ignores the late callback',
       (tester) async {

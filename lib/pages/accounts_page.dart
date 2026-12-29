@@ -16,17 +16,11 @@ class AccountsPageLogic extends StateController {
 
 Future<Res<bool>> _login(
     ComicSource source, String username, String password) async {
-  final previous = Map.of(source.data);
-  try {
-    // The provider writes its data before returning a successful result.
-    final result = await source.account!.login!(username, password);
-    if (result.success && result.dataOrNull == true) return result;
-    source.data = previous;
-    return result.error ? result : Res.error("登录失败".tl);
-  } catch (_) {
-    source.data = previous;
-    rethrow;
-  }
+  // The provider owns the write and its rollback. A newer login or logout
+  // may already have replaced the account while we waited for the response.
+  final result = await source.account!.login!(username, password);
+  if (result.error || result.dataOrNull == true) return result;
+  return Res.error("登录失败".tl);
 }
 
 class AccountsPage extends StatelessWidget {
