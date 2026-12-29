@@ -394,11 +394,27 @@ class HtmangaNetwork {
           "favc_name=${Uri.encodeComponent(name)}"))
       .error;
 
-  Future<bool> deleteFolder(String id) async => !(await get(
-          "$baseUrl/users-favclass_del-id-$id.html"
-          "?ajax=true&_t=${Random.secure().nextDouble()}",
-          cache: false, retry: false))
-      .error;
+  // Preserve plain responses and reject only explicit failures.
+  bool _deleteRejected(String body) {
+    bool denied(Object? value) =>
+        value is String && value.trim().toLowerCase() == 'denied';
+    if (denied(body)) return true;
+    try {
+      final value = jsonDecode(body);
+      return value is Map && (value['success'] == false ||
+          value['error'] == true || denied(value['error']) || denied(value['html']));
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<bool> deleteFolder(String id) async {
+    final res = await get(
+        "$baseUrl/users-favclass_del-id-$id.html"
+        "?ajax=true&_t=${Random.secure().nextDouble()}",
+        cache: false, retry: false);
+    return !res.error && !_deleteRejected(res.data);
+  }
 
   Future<Res<bool>> addFavorite(String comicId, String folderId) async {
     var res = await post(
@@ -418,6 +434,7 @@ class HtmangaNetwork {
     if (res.error) {
       return Res(null, errorMessage: res.errorMessage);
     }
+    if (_deleteRejected(res.data)) return const Res.error('Delete failed');
     return const Res(true);
   }
 

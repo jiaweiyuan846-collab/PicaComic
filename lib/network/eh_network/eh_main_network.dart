@@ -984,13 +984,23 @@ class EhNetwork {
     return !res.error;
   }
 
+  bool _favoriteAccepted(Res<String> response, {bool html = true}) {
+    final body = response.dataOrNull;
+    if (response.error || body == null || body.isEmpty ||
+        (html && !body.startsWith('<'))) return false;
+    // A login page also arrives as HTTP 200. Leave the existing success
+    // formats alone unless the response explicitly asks for authentication.
+    return parse(body).querySelector(
+        'form[action*="bounce_login.php"], form input[type="password"]') == null;
+  }
+
   ///收藏
   Future<bool> favorite(String gid, String token, {String id = "0"}) async {
     var res = await post(
         "https://e-hentai.org/gallerypopups.php?gid=$gid&t=$token&act=addfav",
         "favcat=$id&favnote=&apply=Add+to+Favorites&update=1",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    return !res.error && res.dataOrNull?.startsWith('<') == true;
+    return _favoriteAccepted(res);
   }
 
   ///取消收藏
@@ -999,14 +1009,14 @@ class EhNetwork {
         "https://e-hentai.org/gallerypopups.php?gid=$gid&t=$token&act=addfav",
         "favcat=favdel&favnote=&apply=Apply+Changes&update=1",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    return !res.error && res.dataOrNull?.startsWith('<') == true;
+    return _favoriteAccepted(res);
   }
 
   Future<bool> unfavorite2(String gid) async {
     var res = await post("https://e-hentai.org/favorites.php",
         "ddact=delete&modifygids%5B%5D=$gid",
         headers: {"Content-Type": "application/x-www-form-urlencoded"});
-    return !res.error && res.dataOrNull?.isNotEmpty == true;
+    return _favoriteAccepted(res, html: false);
   }
 
   ///发送评论
