@@ -389,22 +389,32 @@ class HtmangaNetwork {
     }
   }
 
-  Future<bool> createFolder(String name) async => !(await post(
-          "$baseUrl/users-favc_save-id.html",
-          "favc_name=${Uri.encodeComponent(name)}"))
-      .error;
+  Future<bool> createFolder(String name) async {
+    final res = await post("$baseUrl/users-favc_save-id.html",
+        "favc_name=${Uri.encodeComponent(name)}");
+    return _favoriteAccepted(res);
+  }
 
-  // Preserve plain responses and reject only explicit failures.
-  bool _deleteRejected(String body) {
-    bool denied(Object? value) =>
-        value is String && value.trim().toLowerCase() == 'denied';
-    if (denied(body)) return true;
+  // The four operations can return plain text, JSON or a login form with 200.
+  bool _favoriteAccepted(Res<String> response) {
+    final body = response.dataOrNull;
+    if (response.error || body == null) return false;
+
+    bool rejected(Object? value) {
+      if (value is! String) return false;
+      if (value.trim().toLowerCase() == 'denied') return true;
+      return value.contains('<') && parse(value).querySelector(
+          'form[action*="users-check_login"], form[action*="users-login"], '
+          'form input[type="password"]') != null;
+    }
+
     try {
       final value = jsonDecode(body);
-      return value is Map && (value['success'] == false ||
-          value['error'] == true || denied(value['error']) || denied(value['html']));
+      if (value is! Map) return !rejected(value);
+      return value['success'] != false && value['error'] != true &&
+          !rejected(value['error']) && !rejected(value['html']);
     } on FormatException {
-      return false;
+      return !rejected(body);
     }
   }
 
@@ -413,16 +423,14 @@ class HtmangaNetwork {
         "$baseUrl/users-favclass_del-id-$id.html"
         "?ajax=true&_t=${Random.secure().nextDouble()}",
         cache: false, retry: false);
-    return !res.error && !_deleteRejected(res.data);
+    return _favoriteAccepted(res);
   }
 
   Future<Res<bool>> addFavorite(String comicId, String folderId) async {
     var res = await post(
         "$baseUrl/users-save_fav-id-$comicId.html", "favc_id=$folderId");
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
-    return const Res(true);
+    if (res.error) return Res.fromErrorRes(res);
+    return _favoriteAccepted(res) ? const Res(true) : const Res.error('Add failed');
   }
 
   Future<Res<bool>> delFavorite(String favoriteId) async {
@@ -431,11 +439,8 @@ class HtmangaNetwork {
       "ajax=true&_t=${Random.secure().nextDouble()}",
       cache: false, retry: false,
     );
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
-    if (_deleteRejected(res.data)) return const Res.error('Delete failed');
-    return const Res(true);
+    if (res.error) return Res.fromErrorRes(res);
+    return _favoriteAccepted(res) ? const Res(true) : const Res.error('Delete failed');
   }
 
   ///获取收藏夹中的漫画

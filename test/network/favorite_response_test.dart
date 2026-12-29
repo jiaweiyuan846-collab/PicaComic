@@ -47,22 +47,30 @@ void main() {
     }
   });
 
-  test('HT rejects an explicit refusal even with HTTP 200', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    appdata.settings[31] = 'http://127.0.0.1:${server.port}';
-    var reply = '';
-    server.listen((request) async {
-      await request.drain<void>();
-      request.response.write(reply);
-      await request.response.close();
+  for (final (name, body, ok) in [
+    ('explicit refusal', '{"html":"denied"}', false),
+    ('negative result', '{"success":false}', false),
+    ('login form', '<form action="/users-check_login.html"></form>', false),
+    ('password form', '<form><input type="password"></form>', false),
+    ('ordinary link', '<a href="/users-login.html">Login</a>', true),
+    ('plain success', 'ok', true),
+  ]) {
+    test('HT favorite mutations handle HTTP 200 with $name', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      appdata.settings[31] = 'http://127.0.0.1:${server.port}';
+      server.listen((request) async {
+        await request.drain<void>();
+        request.response.write(body);
+        await request.response.close();
+      });
+      final client = HtmangaNetwork();
+      expect([
+        await client.createFolder('sample'),
+        (await client.addFavorite('1', '1')).success,
+        await client.deleteFolder('1'),
+        (await client.delFavorite('1')).success,
+      ], List.filled(4, ok));
     });
-    final client = HtmangaNetwork();
-    for (final body in ['{"html":"denied"}', '{"success":false}', 'ok']) {
-      reply = body;
-      final ok = body == 'ok';
-      expect(await client.deleteFolder('1'), ok);
-      expect((await client.delFavorite('1')).success, ok);
-    }
-  });
+  }
 }
