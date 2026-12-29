@@ -1,7 +1,6 @@
 import 'dart:io' as io;
 
 import 'package:app_links/app_links.dart';
-import 'package:cookie_jar/cookie_jar.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
@@ -102,60 +101,8 @@ Future<void> _checkOldData() async {
     }
     appdata.blockingKeyword.removeWhere((value) => value.isEmpty);
 
-    if (io.Directory("${App.dataPath}/comic_source/cookies/").existsSync() ||
-        io.Directory("${App.dataPath}/eh_cookies").existsSync() ||
-        io.Directory("${App.dataPath}/comic_source/cookies").existsSync()) {
-      // cookies, old version use package cookie_jar
-      final cookieJars = [
-        PersistCookieJar(storage: FileStorage("${App.dataPath}/cookies")),
-        PersistCookieJar(storage: FileStorage("${App.dataPath}/eh_cookies")),
-        PersistCookieJar(
-            storage: FileStorage("${App.dataPath}/comic_source/cookies/"))
-      ];
-      var cookies = <io.Cookie>[];
-      for (var cookie in (await cookieJars[0]
-          .loadForRequest(Uri.parse("https://nhentai.net")))) {
-        cookie.domain ??= ".nhentai.net";
-        cookies.add(cookie);
-      }
-      for (var cookie in (await cookieJars[1]
-          .loadForRequest(Uri.parse("https://e-hentai.org")))) {
-        cookie.domain ??= ".e-hentai.org";
-        cookies.add(cookie);
-      }
-      for (var cookie in (await cookieJars[1]
-          .loadForRequest(Uri.parse("https://exhentai.org")))) {
-        cookie.domain ??= ".exhentai.org";
-        cookies.add(cookie);
-      }
-      try {
-        for (var file in io.Directory("${App.dataPath}/comic_source/cookies/")
-            .listSync()) {
-          var domain = file.path.split("/").last;
-          if (domain == '.domains' || domain == '.index') {
-            continue;
-          }
-          if (domain.startsWith('.')) {
-            domain = domain.substring(1);
-          }
-          for (var cookie in (await cookieJars[2]
-              .loadForRequest(Uri.parse("https://$domain")))) {
-            cookie.domain ??= ".$domain";
-            cookies.add(cookie);
-          }
-        }
-      } finally {}
-      if (io.Directory("${App.dataPath}/cookies").existsSync()) {
-        io.Directory("${App.dataPath}/cookies").deleteSync(recursive: true);
-      }
-      if (io.Directory("${App.dataPath}/eh_cookies").existsSync()) {
-        io.Directory("${App.dataPath}/eh_cookies").deleteSync(recursive: true);
-      }
-      if (io.Directory("${App.dataPath}/comic_source/cookies").existsSync()) {
-        io.Directory("${App.dataPath}/comic_source/cookies")
-            .deleteSync(recursive: true);
-      }
-    }
+    // Do not purge legacy login directories. Reading them into memory alone
+    // does not transfer their contents to the current database.
 
     if (io.File("${App.dataPath}/cache.json").existsSync()) {
       io.File("${App.dataPath}/cache.json").deleteIgnoreError();
