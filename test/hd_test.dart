@@ -147,6 +147,19 @@ void main() {
       expect(File('${dir.path}/$path').readAsBytesSync(), [i]);
     }
   });
+  test('working folder cleanup leaves unrelated files intact', () async {
+    final extra = File('${dir.path}/.pica-hd-work/notes')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([5]);
+    final page = File('${dir.path}/book/0.png')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([7]);
+    await lib.batch(dir.path, {'a': 'book'}, (data, c) async => Uint8List(5),
+        HdCancel(), (_, __, ___, ____) {}, replace: true);
+    expect(page.lengthSync(), 5);
+    expect(extra.readAsBytesSync(), [5]);
+  });
+
   group('replacing the originals', () {
     final books = {'a': 'first', 'b': 'second'};
     late List<File> pages;

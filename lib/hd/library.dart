@@ -216,6 +216,11 @@ class HdLibrary {
     await reserve(bytes.length);
     final temp = File('$root/$_work/$digest.part');
     await temp.parent.create(recursive: true);
+    if (await FileSystemEntity.type(temp.parent.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const HdError('无法使用临时目录');
+    }
+    await temp.create(exclusive: true);
     try {
       await temp.writeAsBytes(bytes, flush: true);
       if (await temp.length() != bytes.length) {
@@ -246,7 +251,18 @@ class HdLibrary {
 
   Future<void> _clearWork(String root) async {
     final dir = Directory('$root/$_work');
-    if (await dir.exists()) await dir.delete(recursive: true);
+    final type = await FileSystemEntity.type(dir.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type != FileSystemEntityType.directory) {
+      throw const HdError('无法使用临时目录');
+    }
+    final part = RegExp(r'^[0-9a-f]{64}\.part$');
+    await for (final entry in dir.list(followLinks: false)) {
+      if (entry is File && part.hasMatch(entry.uri.pathSegments.last)) {
+        await entry.delete();
+      }
+    }
+    if (await dir.list().isEmpty) await dir.delete();
   }
 
   /// With [replace] the enhanced pages take the place of the originals,
