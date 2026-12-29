@@ -154,22 +154,26 @@ class StateBuilder<T extends StateController> extends StatefulWidget {
 class _StateBuilderState<T extends StateController>
     extends State<StateBuilder> {
   late T controller;
+  StateControllerWrapped? _registration;
+  late final Pair<Object?, void Function()> _updater;
 
   @override
   void initState() {
     if (widget.init != null) {
-      StateController.put(widget.init!, tag: widget.tag, autoRemove: true);
+      _registration = StateControllerWrapped(widget.init!, true, widget.tag);
+      StateController._controllers.add(_registration!);
     }
     try {
       controller = StateController.find<T>(tag: widget.tag);
     } catch (e) {
       throw "Controller Not Found";
     }
-    controller.stateUpdaters.add(Pair(widget.id, () {
+    _updater = Pair(widget.id, () {
       if (mounted) {
         setState(() {});
       }
-    }));
+    });
+    controller.stateUpdaters.add(_updater);
     widget.initStateWrapped(controller);
     super.initState();
   }
@@ -177,7 +181,10 @@ class _StateBuilderState<T extends StateController>
   @override
   void dispose() {
     widget.disposeWrapped(controller);
-    StateController.remove<T>(widget.tag, true);
+    controller.stateUpdaters.remove(_updater);
+    if (_registration != null) {
+      StateController._controllers.remove(_registration);
+    }
     super.dispose();
   }
 
