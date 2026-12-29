@@ -60,15 +60,25 @@ class HtmangaNetwork {
   }
 
   ///基本的Post请求
-  Future<Res<String>> post(String url, String data) async {
+  Future<Res<String>> post(String url, String data,
+      {bool signingIn = false}) async {
     var dio = logDio(BaseOptions(headers: {
       "User-Agent": webUA,
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
     }));
-    dio.interceptors.add(CookieManagerSql(SingleInstanceCookieJar.instance!));
+    final jar = SingleInstanceCookieJar.instance!;
+    if (signingIn) {
+      // A rejected login can still send replacements for the working session.
+      dio.options.followRedirects = false;
+      final current = jar.loadForRequestCookieHeader(Uri.parse(url));
+      if (current.isNotEmpty) dio.options.headers['cookie'] = current;
+    } else {
+      dio.interceptors.add(CookieManagerSql(jar));
+    }
     try {
-      var res = await dio.post(url, data: data);
-      return Res(res.data);
+      final res = await dio.post<String>(url, data: data,
+          options: Options(responseType: ResponseType.plain));
+      return Res(res.data, subData: res.headers['set-cookie']);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.sendTimeout ||
@@ -84,19 +94,38 @@ class HtmangaNetwork {
 
   ///登录
   Future<Res<bool>> login(String account, String pwd, [bool saveData = true]) async {
-    var res = await post("$baseUrl/users-check_login.html",
-        "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}");
-    if (res.error) {
-      return Res(null, errorMessage: res.errorMessage);
-    }
+    final url = "$baseUrl/users-check_login.html";
+    final res = await post(url,
+        "login_name=${Uri.encodeComponent(account)}&login_pass=${Uri.encodeComponent(pwd)}",
+        signingIn: true);
+    if (res.error) return Res.fromErrorRes(res);
     try {
-      var json = const JsonDecoder().convert(res.data);
-      if (json["html"].contains("登錄成功")) {
-        return const Res(true);
+      final data = jsonDecode(res.data);
+      final html = data is Map ? data['html'] : null;
+      if (html is! String || !html.contains("登錄成功")) {
+        return const Res.error("Login failed");
       }
-      return Res(null, errorMessage: json["html"]);
-    } catch (e) {
-      return Res(null, errorMessage: e.toString());
+      final previous = htManga.data;
+      if (saveData) {
+        final saved = await htManga.saveLogin({
+          'account': <String>[account, pwd],
+          'name': account,
+        });
+        if (saved.error) return saved;
+      }
+      try {
+        SingleInstanceCookieJar.instance!.saveFromResponseCookieHeader(
+            Uri.parse(url), res.subData ?? const <String>[]);
+      } catch (_) {
+        if (saveData) {
+          htManga.data = previous;
+          await htManga.saveData();
+        }
+        return const Res.error("Failed to save session");
+      }
+      return const Res(true);
+    } catch (_) {
+      return const Res.error("Login failed");
     }
   }
 
