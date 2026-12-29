@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/res.dart';
@@ -72,5 +73,14 @@ void main() {
   test('nonexistent JM books are returned as a request error', () async {
     final result = await _Missing().getComicInfo('1');
     expect(result.error, isTrue);
+  });
+
+  test('automatic endpoint selection finishes when all probes fail', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    appdata.settings[85] = 'one.invalid,two.invalid';
+    final picked = await JmNetwork.create()
+        .selectDomain()
+        .timeout(const Duration(seconds: 2));
+    expect(picked, isNull);
   });
 }

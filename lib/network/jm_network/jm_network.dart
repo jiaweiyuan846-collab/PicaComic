@@ -205,36 +205,36 @@ class JmNetwork {
   }
 
   Future<int?> selectDomain() async {
-    int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    var dio = Dio(getApiOptions(time, post: true));
-    dio.options.validateStatus = (status) {
-      return true;
-    };
-
-    Completer<int?> completer = Completer();
-    bool passed = false;
-
-    for (var domain in domains) {
-      () async {
-        try {
-          var res = await dio.post(
-            "https://$domain/login",
-            data: "&",
-          );
-
-          if (res.statusCode == 401 && !passed) {
-            passed = true;
-            completer.complete(domains.indexOf(domain));
-          }
-        } catch (e) {
-          if (kDebugMode) {
-            LogManager.addLog(LogLevel.error, "Network", "$e");
-          }
-        }
-      } ();
+    final endpoints = domains;
+    if (endpoints.isEmpty) return null;
+    final time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final dio = Dio(getApiOptions(time, post: true));
+    const timeout = Duration(seconds: 8);
+    dio.options
+      ..sendTimeout = timeout
+      ..receiveTimeout = timeout
+      ..validateStatus = (_) => true;
+    final first = Completer<int?>();
+    int remaining = endpoints.length;
+    Future<void> probe(int index) async {
+      try {
+        final res = await dio.post("https://${endpoints[index]}/login", data: "&");
+        if (res.statusCode == 401 && !first.isCompleted) first.complete(index);
+      } catch (_) {
+        // A failed probe is not a login failure. Try the remaining endpoints.
+      } finally {
+        if (--remaining == 0 && !first.isCompleted) first.complete(null);
+      }
     }
 
-    return completer.future;
+    try {
+      for (var i = 0; i < endpoints.length; i++) {
+        unawaited(probe(i));
+      }
+      return await first.future.timeout(timeout, onTimeout: () => null);
+    } finally {
+      dio.close(force: true);
+    }
   }
 
   ///get请求, 返回Json数据中的data
