@@ -310,6 +310,24 @@ void main() {
     }
   });
 
+  test('a locked queue can be read again after unlocking', () async {
+    addComic();
+    await settle();
+    manager.dispose();
+    await settle();
+    final file = File('${manager.path}/newDownload.json');
+    final lock = file.openSync(mode: FileMode.append)
+      ..lockSync(FileLock.blockingExclusive);
+    try {
+      await expectLater(manager.init(), throwsA(isA<FileSystemException>()));
+    } finally {
+      lock.closeSync();
+    }
+    await manager.init();
+    expect(manager.isQueued('Ht201'), isTrue);
+    expect(savedIds(), ['Ht201']);
+  }, skip: !Platform.isWindows);
+
   test('a backup that is made meanwhile contains the comic', () async {
     addComic('200', 'Other').onFinish!();
     await settle();

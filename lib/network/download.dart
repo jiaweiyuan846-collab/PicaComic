@@ -754,10 +754,13 @@ class DownloadManager with _DownloadDb implements Listenable {
                 "Failed to restore a download task\n$e\n$s");
           }
         }
+      } on FileSystemException {
+        // A locked or temporarily inaccessible queue may be perfectly valid.
+        rethrow;
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "IO",
             "Failed to read downloaded information\n$e\n$s");
-        file.deleteSync();
+        file.renameSync('${file.path}.${DateTime.now().microsecondsSinceEpoch}.bad');
         await _saveInfo();
       }
     }
@@ -843,15 +846,21 @@ class DownloadManager with _DownloadDb implements Listenable {
   Future<void> init() async {
     if (_runInit) return;
     _runInit = true;
-    await _writing;
-    await _getPath();
-    await _getInfo();
-    await _initDb();
-    // Only drop tasks marked as finishing whose library record was written at
-    // or after that mark; unmarked or uncertain tasks stay in the queue.
-    downloading.removeWhere(_isRecorded);
-    for (final item in downloading) {
-      item.finishingAt = null;
+    try {
+      await _writing;
+      await _getPath();
+      await _getInfo();
+      await _initDb();
+      // Only drop tasks recorded at or after their finishing mark.
+      downloading.removeWhere(_isRecorded);
+      for (final item in downloading) {
+        item.finishingAt = null;
+      }
+    } catch (_) {
+      _db?.dispose();
+      _db = null;
+      dispose();
+      rethrow;
     }
   }
 
