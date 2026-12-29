@@ -344,8 +344,13 @@ void main() {
         }
         insert('src-other', 'other', custom('src-other'));
         write('other/0.png');
-        await exportDataToFile(true, backup);
         final last = write('$name/4.png');
+        await exportDataToFile(true, backup);
+        // Simulate an incomplete legacy backup without depending on a broken
+        // exporter to produce one.
+        final file = File(backup);
+        file.writeAsBytesSync(await repackZip(root, file.readAsBytesSync(),
+            (dir) => File('${dir.path}/download/$name/4.png').deleteSync()));
         final folder = Directory('${manager.path}/$name');
         final before = snapshotDir(folder);
 

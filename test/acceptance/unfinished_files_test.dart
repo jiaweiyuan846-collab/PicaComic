@@ -19,6 +19,7 @@ import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/htmanga_network/models.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/tools/io_tools.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,7 +32,7 @@ class _Item extends DownloadingItem {
   _Item(String id, {this.cover = '', this.image})
       : super.fromMap({
           'id': id,
-          'type': DownloadType.hitomi.index,
+          'type': DownloadType.htmanga.index,
           'directory': id,
           '_downloadedNum': 0,
           '_downloadingEp': 0,
@@ -64,7 +65,10 @@ class _Item extends DownloadingItem {
   String get title => id;
 
   @override
-  Map<String, dynamic> toMap() => toBaseMap();
+  Map<String, dynamic> toMap() => toBaseMap()
+    ..['comic'] = HtComicInfo(id, '', id, 'cat', 2, const {}, '', 'u', '', 0,
+            const [])
+        .toJson();
 
   @override
   Future<Map<int, List<String>>> getLinks() => throw UnimplementedError();

@@ -235,12 +235,26 @@ void main() {
       if (good) {
         insertComic('good', {'0': png, '1': png}, folder: folder);
       }
-      others.forEach(insertComic);
+      // Build a valid snapshot first. Only a legacy backup can contain the
+      // incomplete copies this import test needs.
+      for (final id in others.keys) {
+        insertComic(id, {'0': png});
+      }
       HistoryManager().addHistory(makeHistory('theirs'));
       LocalFavoritesManager().createFolder('Theirs');
       LocalFavoritesManager().addComic('Theirs', makeFavorite('fav'));
       appdata.settings[33] = '9';
       final file = await export('comics', library: true);
+      final archive = File(file);
+      archive.writeAsBytesSync(await repackZip(root, archive.readAsBytesSync(),
+          (dir) {
+        for (final book in others.entries) {
+          for (final page in book.value.entries) {
+            File('${dir.path}/download/${book.key}/${page.key}.png')
+                .writeAsBytesSync(page.value);
+          }
+        }
+      }));
       appdata.settings[33] = '5';
       await resetDevice();
       FileSelectorPlatform.instance = TestFilePicker(file);

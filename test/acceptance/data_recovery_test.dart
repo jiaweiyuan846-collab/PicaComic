@@ -263,4 +263,13 @@ void main() {
       expect(await isUsableImage(data), isFalse);
     });
   }
+
+  test('R06 a missing only page cannot replace a good export', () async {
+    record('book');
+    final path = await exportDataToFile(true, '${scratch.path}/book.picadata');
+    final before = File(path).readAsBytesSync();
+    page('book').deleteSync();
+    await expectLater(exportDataToFile(true, path), throwsA(anything));
+    expect(File(path).readAsBytesSync(), before);
+  });
 }

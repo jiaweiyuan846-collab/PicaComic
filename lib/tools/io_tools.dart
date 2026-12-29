@@ -925,6 +925,13 @@ Future<String> exportDataToFile(bool includeDownload, String outPath,
     if (error != null) {
       throw Exception(error);
     }
+    if (library != null) {
+      // A ZIP with the right entry sizes can still lack pages. Validate the
+      // actual snapshot, including its queue, before replacing the old file.
+      final verify = '${staging.path}/verify';
+      await Isolate.run(() => extractZip(to, verify));
+      await DownloadManager.inspectLibrary(Directory('$verify/download'));
+    }
     if (inPlace) {
       await _writeInPlace(to, File(outPath), '${staging.path}/old');
     } else {
