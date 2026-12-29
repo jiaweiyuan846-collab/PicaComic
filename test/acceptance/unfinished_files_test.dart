@@ -223,6 +223,12 @@ void main() {
       for (int i = 0; i < 200; i++) {
         write('running/$i.png', [...png, ...List.filled(20000, i)]);
       }
+      final saved = <String>{};
+      addTearDown(() {
+        for (final name in saved) {
+          if (File(name).existsSync()) File(name).deleteSync();
+        }
+      });
       for (int round = 0; round < 3; round++) {
         var done = false;
         final export = exportDataToFile(true, out)
@@ -241,9 +247,12 @@ void main() {
             page.path;
           }
         }
-        expect(await export, out);
+        final path = await export;
+        if (round == 0) expect(path, out);
+        expect(saved.add(path), isTrue);
+        expect(saved.every((name) => File(name).existsSync()), isTrue);
       }
-      final (names, _) = await unpack(out);
+      final (names, _) = await unpack(saved.last);
       expect(names, containsAll(['download/book/0.png', 'appdata']));
     });
 

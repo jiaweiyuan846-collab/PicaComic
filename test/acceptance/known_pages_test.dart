@@ -372,8 +372,14 @@ void main() {
         expect(await manager.getComicLength(id), 5);
         expect(manager.isExists('src-other'), isTrue);
 
-        // The whole one is taken without a question.
-        await exportDataToFile(true, backup);
+        // The other book has no known length. Keep the old path and
+        // select the complete export that was actually published.
+        final old = File(backup).readAsBytesSync();
+        final complete = await exportDataToFile(true, backup);
+        expect(complete, isNot(backup));
+        expect(File(backup).readAsBytesSync(), old);
+        addTearDown(File(complete).deleteSync);
+        FileSelectorPlatform.instance = _Picker(complete);
         expect(
             await importData(
                 null, false, (names) async => fail('asked for $names')),
