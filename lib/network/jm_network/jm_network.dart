@@ -22,6 +22,7 @@ import 'package:pointycastle/block/modes/ecb.dart';
 import '../../foundation/cache_manager.dart';
 import '../../foundation/log.dart';
 import '../app_dio.dart';
+import '../cookie_jar.dart' show AppCookieManager;
 import '../http_client.dart';
 import '../res.dart';
 import 'headers.dart';
@@ -46,7 +47,7 @@ extension _CachedNetwork on CachedNetwork {
     options.responseType = ResponseType.bytes;
     var dio = logDio(options);
     if (cookieJar != null) {
-      dio.interceptors.add(CookieManager(cookieJar));
+      dio.interceptors.add(AppCookieManager(cookieJar));
     }
     var res = await dio.get<Uint8List>(url);
     if (res.data == null) {
@@ -317,7 +318,7 @@ class JmNetwork {
       await setNetworkProxy();
       int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       var dio = logDio(getApiOptions(time, post: true));
-      dio.interceptors.add(CookieManager(cookieJar));
+      dio.interceptors.add(AppCookieManager(cookieJar));
       var res = await dio.post(url,
           options: Options(validateStatus: (i) => i == 200 || i == 401),
           data: data);

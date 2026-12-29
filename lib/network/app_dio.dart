@@ -232,7 +232,7 @@ class AppHttpAdapter implements HttpClientAdapter{
     options.followRedirects = false;
     final redirects = <RedirectRecord>[];
     var current = o.uri;
-    var jar = CookieManagerSql.forRequest(o);
+    var jar = RedirectSession.forRequest(o);
     while (true) {
       final transport = _transport(options, requestStream != null);
       final res = await transport.fetch(options, requestStream, cancelFuture);
@@ -260,9 +260,8 @@ class AppHttpAdapter implements HttpClientAdapter{
       // leaves the origin, the rest of that chain stays anonymous.
       if (current.origin != target.origin) jar = null;
       if (jar != null) {
-        jar.saveFromResponseCookieHeader(
-            current, checkCookie(res).headers['set-cookie'] ?? const []);
-        final session = jar.loadForRequestCookieHeader(target);
+        final session = await jar.forRedirect(
+            current, target, checkCookie(res).headers['set-cookie'] ?? const []);
         if (session.isNotEmpty) options.headers['cookie'] = session;
       }
       redirects.add(RedirectRecord(res.statusCode, o.method, target));

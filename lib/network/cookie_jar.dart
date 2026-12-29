@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 class CookieJarSql {
@@ -242,18 +244,54 @@ class SingleInstanceCookieJar extends CookieJarSql {
   static SingleInstanceCookieJar? instance;
 }
 
-class CookieManagerSql extends Interceptor {
+// The adapter follows redirects below Dio's interceptors. Bind each request
+// to the same session that handled its initial path, including pending logins.
+abstract interface class RedirectSession {
+  static final _requests = Expando<RedirectSession>();
+  static RedirectSession? forRequest(RequestOptions request) => _requests[request];
+
+  FutureOr<String> forRedirect(Uri from, Uri to, List<String> headers);
+}
+
+class AppCookieManager extends CookieManager implements RedirectSession {
+  const AppCookieManager(super.cookieJar);
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    RedirectSession._requests[options] = this;
+    super.onRequest(options, handler);
+  }
+
+  @override
+  Future<String> forRedirect(Uri from, Uri to, List<String> headers) async {
+    await cookieJar.saveFromResponse(
+        from, headers.map(Cookie.fromSetCookieValue).toList());
+    final cookies = await cookieJar.loadForRequest(to);
+    return CookieManager.getCookies(cookies
+        .where((cookie) => !cookie.secure || to.scheme == 'https')
+        .toList());
+  }
+}
+
+class CookieManagerSql extends Interceptor implements RedirectSession {
   final CookieJarSql cookieJar;
 
   CookieManagerSql(this.cookieJar);
 
-  // Redirects are followed inside the adapter, below Dio's interceptors.
-  static final _requests = Expando<CookieJarSql>();
-  static CookieJarSql? forRequest(RequestOptions request) => _requests[request];
+  static CookieJarSql? forRequest(RequestOptions request) {
+    final session = RedirectSession.forRequest(request);
+    return session is CookieManagerSql ? session.cookieJar : null;
+  }
+
+  @override
+  String forRedirect(Uri from, Uri to, List<String> headers) {
+    cookieJar.saveFromResponseCookieHeader(from, headers);
+    return cookieJar.loadForRequestCookieHeader(to);
+  }
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    _requests[options] = cookieJar;
+    RedirectSession._requests[options] = this;
     var cookies = cookieJar.loadForRequestCookieHeader(options.uri);
     if (cookies.isNotEmpty) {
       options.headers["cookie"] = cookies;

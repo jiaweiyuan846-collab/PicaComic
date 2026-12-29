@@ -85,6 +85,72 @@ void main() {
     client = _Local('http://127.0.0.1:${server.port}');
   });
 
+  for (final crossPort in [false, true]) {
+    test('JM redirects reload only same-origin path sessions (crossPort=$crossPort)',
+        () async {
+      final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => other.close(force: true));
+      await client.cookieJar.saveFromResponse(Uri.parse(client.baseUrl), [
+        Cookie('entry', '1')..path = '/entry',
+        Cookie('saved', '1')..path = '/private',
+        Cookie('secureOnly', '1')
+          ..path = '/private'
+          ..secure = true,
+      ]);
+      final paths = <String>[];
+      final anonymous = <bool>[];
+      var hasTargetSession = false;
+      Future<void> reply(HttpRequest request) async {
+        await request.drain<void>();
+        final path = request.uri.path;
+        paths.add(path);
+        if (path == '/entry') {
+          request.response.cookies.add(Cookie('fresh', '1')..path = '/private');
+          request.response
+            ..statusCode = 302
+            ..headers.set('location', crossPort
+                ? 'http://127.0.0.1:${other.port}/private/away'
+                : '/private/item');
+        } else {
+          final names = request.cookies.map((c) => c.name).toSet();
+          anonymous.add(names.isEmpty && request.headers.value('authorization') == null);
+          if (path == '/private/away') {
+            request.response
+              ..statusCode = 302
+              ..headers.set('location', '${client.baseUrl}/private/item');
+          } else {
+            hasTargetSession = names.length == 2 && names.containsAll(['saved', 'fresh']);
+            request.response
+              ..statusCode = 401
+              ..write('{"errorMsg":"end"}');
+          }
+        }
+        await request.response.close();
+      }
+      server.listen(reply);
+      other.listen(reply);
+      final result = await client.get('${client.baseUrl}/entry');
+      expect(result.errorMessage, 'end');
+      expect(paths, ['/entry', if (crossPort) '/private/away', '/private/item']);
+      expect(hasTargetSession, !crossPort);
+      if (crossPort) expect(anonymous, [true, true]);
+    });
+  }
+
+  test('JM does not replay a POST on a redirect', () async {
+    final methods = <String>[];
+    server.listen((request) async {
+      await request.drain<void>();
+      methods.add(request.method);
+      request.response
+        ..statusCode = 302
+        ..headers.set('location', '/other');
+      await request.response.close();
+    });
+    expect((await client.post('${client.baseUrl}/write', '')).error, isTrue);
+    expect(methods, ['POST']);
+  });
+
   for (final read in [true, false]) {
     test('JM parse errors exclude response text from logs (read=$read)', () async {
       const marker = 'response-marker';
