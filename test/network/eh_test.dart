@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -95,6 +98,24 @@ void main() {
     final tile = ehentai.comicTileBuilderOverride!(
         key.currentContext!, comic, null) as ComicTile;
     expect(tile.badge, isNull);
+  });
+
+  test('EH logout clears the last data used by the account and image views',
+      () async {
+    ComicSource.sources = [ehentai];
+    EhNetwork.cache = source;
+    addTearDown(() => EhNetwork.cache = null);
+    final origin = Uri.parse(source.ehBaseUrl);
+    source.cookieJar.saveFromResponse(origin, [
+      for (final name in ['ipb_member_id', 'ipb_pass_hash', 'igneous'])
+        Cookie(name, 'sample'),
+    ]);
+    await source.getCookies(true);
+    expect(source.id.isNotEmpty && source.cookiesStr.isNotEmpty, isTrue);
+    ehentai.account!.logout();
+    expect(source.cookieJar.loadForRequest(origin), isEmpty);
+    expect([source.id, source.hash, source.igneous, source.cookiesStr]
+        .every((entry) => entry.isEmpty), isTrue);
   });
 
   test('EH empty favorite responses cannot confirm a change', () async {

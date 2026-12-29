@@ -151,14 +151,13 @@ final ehentai = ComicSource.named(
       }
       var ehentai = ComicSource.find('ehentai')!;
       if (ehentai.data['name'] != null) {
-        ehentai.data['account'] = 'ok';
+        final saved = await ehentai.saveLogin({'account': 'ok'});
+        if (saved.error) throw StateError(saved.errorMessageWithoutNull);
       }
-      ehentai.saveData();
     },
     logout: () {
-      var ehentai = ComicSource.find('ehentai')!;
-      EhNetwork().cookieJar.deleteUri(Uri.parse("https://e-hentai.org"));
-      EhNetwork().cookieJar.deleteUri(Uri.parse("https://exhentai.org"));
+      final ehentai = ComicSource.find('ehentai')!;
+      EhNetwork().logout();
       ehentai.data['name'] = '';
     },
     infoItems: [
@@ -323,7 +322,6 @@ class _EhGalleryTile extends ComicTile {
         image: CachedImageProvider(
           gallery.coverPath,
           headers: {
-            "Cookie": EhNetwork().cookiesStr,
             "User-Agent": webUA,
             "Referer": EhNetwork().ehBaseUrl,
           },

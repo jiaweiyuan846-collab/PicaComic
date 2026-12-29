@@ -60,9 +60,24 @@ class EhNetwork {
   String hash = "";
   String igneous = "";
 
+  int _session = 0;
+
+  void logout() {
+    _session++;
+    cookiesStr = id = hash = igneous = '';
+    cookieJar.deleteUri(Uri.parse('https://e-hentai.org'));
+    cookieJar.deleteUri(Uri.parse('https://exhentai.org'));
+  }
+
   ///设置请求cookie
   Future<String> getCookies(bool setNW, [String? url]) async {
-    url ??= ehBaseUrl;
+    final uri = Uri.parse(url ?? ehBaseUrl);
+    if (uri.scheme != 'https' || !const {
+      'e-hentai.org', 'exhentai.org', 'api.e-hentai.org', 'forums.e-hentai.org'
+    }.contains(uri.host)) {
+      return '';
+    }
+    final session = _session;
 
     var shouldAdd = [
       if (setNW) Cookie("nw", "1")
@@ -71,12 +86,13 @@ class EhNetwork {
         Cookie("sp", appdata.settings[75]),
     ];
 
-    var cookies = cookieJar.loadForRequest(Uri.parse(url));
+    final cookies = cookieJar.loadForRequest(uri);
     
     if(ehentai.isLogin
         && cookies.every((element) => element.name != "ipb_member_id")){
       // 迁移旧版本数据
       SharedPreferences prefs = await SharedPreferences.getInstance();
+      if (session != _session || !ehentai.isLogin) return '';
       id = prefs.getString("ehId") ?? "";
       hash = prefs.getString("ehPassHash") ?? "";
       igneous = prefs.getString("ehIgneous") ?? "";
@@ -88,23 +104,14 @@ class EhNetwork {
       }
     }
 
-    cookieJar.saveFromResponse(Uri.parse(url), shouldAdd);
-
-    var res = "";
-    for (var cookie in cookies) {
-      res += "${cookie.name}=${cookie.value}; ";
-      if(cookie.name == "ipb_member_id"){
-        id = cookie.value;
-      } else if(cookie.name == "ipb_pass_hash"){
-        hash = cookie.value;
-      } else if(cookie.name == "igneous"){
-        igneous = cookie.value;
-      }
+    cookieJar.saveFromResponse(uri, shouldAdd);
+    id = hash = igneous = '';
+    for (final cookie in cookieJar.loadForRequest(uri)) {
+      if (cookie.name == 'ipb_member_id') id = cookie.value;
+      if (cookie.name == 'ipb_pass_hash') hash = cookie.value;
+      if (cookie.name == 'igneous') igneous = cookie.value;
     }
-    if (res.length < 2) {
-      return "";
-    }
-    cookiesStr = res.substring(0, res.length - 2);
+    cookiesStr = cookieJar.loadForRequestCookieHeader(uri);
     return cookiesStr;
   }
 
