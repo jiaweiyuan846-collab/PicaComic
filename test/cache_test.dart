@@ -7,11 +7,13 @@ import 'dart:typed_data';
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -228,6 +230,57 @@ void main() {
     expect(first.getFile().existsSync(), isFalse);
     expect(ImageManager.haveTask, isFalse);
   });
+
+  for (final sameOrigin in [true, false]) {
+    test('R20 custom image login follows the original origin (same=$sameOrigin)', () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final received = <String, bool>{};
+      server.listen((request) {
+        final signed = request.headers.value(HttpHeaders.authorizationHeader) ==
+            server.port.toString();
+        received[request.uri.path] = signed;
+        if (sameOrigin && !signed) {
+          request.response.statusCode = HttpStatus.unauthorized;
+        } else {
+          request.response.add(png);
+        }
+        request.response.close();
+      });
+      final origin = Uri.parse('http://127.0.0.1:${server.port}');
+      String page(String name) =>
+          origin.replace(port: sameOrigin ? server.port : 1, path: '/$name').toString();
+      Map<String, dynamic> configure(String url) => {
+        'url': origin.replace(path: '/images${Uri.parse(url).path}').toString(),
+        'headers': {'aUtHoRiZaTiOn': server.port.toString()},
+      };
+      final source = ComicSource.named(
+        name: 'Test',
+        key: 'image-test',
+        filePath: '',
+        getImageLoadingConfig: (url, id, ep) => configure(url),
+        getThumbnailLoadingConfig: configure,
+      );
+      ComicSource.sources.add(source);
+      addTearDown(() => ComicSource.sources.remove(source));
+      final comic = ComicInfoData('Test', '', '', '', {}, null, null, null,
+          0, null, source.key, 'book');
+      final item = CustomDownloadingItem(comic, [], () {}, () {}, () async {}, 'item')
+        ..links = {0: [page('download')]};
+      final manager = ImageManager();
+      await manager.getCustomImage(page('read'), 'book', 'book', source.key).last;
+      await item.downloadImage(page('download')).last;
+      await manager.getCustomThumbnail(page('thumb'), source.key).last;
+      expect(received, {
+        '/images/read': sameOrigin,
+        '/images/download': sameOrigin,
+        '/images/thumb': sameOrigin,
+      });
+    });
+  }
 
   test('a missing source does not block a later image or thumbnail', () async {
     addTearDown(ImageManager.clearTasks);

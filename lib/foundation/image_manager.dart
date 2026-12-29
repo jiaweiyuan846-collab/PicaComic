@@ -69,6 +69,24 @@ class ImageManager {
         uri.origin == EhNetwork().ehBaseUrl;
   }
 
+  // Only a source hook for this image can establish an origin for its
+  // credentials. A cached thumbnail header has no such binding.
+  static Map<String, dynamic> _imageHeaders(
+      String target, Map<Object?, Object?>? headers, {String? original}) {
+    final result = Map<String, dynamic>.from(headers ?? const {});
+    final from = original == null ? null : Uri.tryParse(original);
+    final to = Uri.tryParse(target);
+    if (from == null || to == null ||
+        (from.scheme != 'https' && from.scheme != 'http') ||
+        from.host.isEmpty || from.scheme != to.scheme ||
+        from.host != to.host || from.port != to.port) {
+      result.removeWhere((name, _) =>
+          name.toLowerCase() == 'cookie' ||
+          name.toLowerCase() == 'authorization');
+    }
+    return result;
+  }
+
   /// 获取图片, 适用于没有任何限制的图片链接
   Stream<DownloadProgress> getImage(final String url,
       [Map<String, String>? headers]) async* {
@@ -99,20 +117,15 @@ class ImageManager {
         ehgtLoading++;
         limited = true;
       }
-      // An unscoped thumbnail may have waited in a provider across sign-out
-      // or a site change. Never forward a login snapshot supplied by it.
-      headers = {...?headers}
-        ..removeWhere((name, _) =>
-            name.toLowerCase() == 'cookie' ||
-            name.toLowerCase() == 'authorization');
+      final requestHeaders = _imageHeaders(realUrl, headers);
       if (isEhSite(realUrl) && EhNetwork().cookiesStr.isNotEmpty) {
-        headers['Cookie'] = EhNetwork().cookiesStr;
+        requestHeaders['Cookie'] = EhNetwork().cookiesStr;
       }
-      headers["User-Agent"] ??= webUA;
-      headers["Connection"] = "Keep-Alive";
+      requestHeaders["User-Agent"] ??= webUA;
+      requestHeaders["Connection"] = "Keep-Alive";
       var dioRes = await dio.get<ResponseBody>(realUrl,
-          options:
-              Options(responseType: ResponseType.stream, headers: headers));
+          options: Options(
+              responseType: ResponseType.stream, headers: requestHeaders));
       if (dioRes.data == null) {
         throw Exception("Empty Data");
       }
@@ -632,22 +645,18 @@ class ImageManager {
 
       final source = ComicSource.find(sourceKey) ??
           (throw "Unknown Comic Source $sourceKey");
-      Map<String, dynamic> config;
-
-      if (source.getImageLoadingConfig == null) {
-        config = {};
-      } else {
-        config = source.getImageLoadingConfig!(url, comicId, epId);
-      }
+      final config = source.getImageLoadingConfig?.call(url, comicId, epId) ?? {};
+      final String target = config['url'] ?? url;
+      final headers = _imageHeaders(target, config['headers'], original: url);
 
       caching = await CacheManager().openWrite(cacheKey);
       final savePath = caching.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
+      var res = await dio.request<ResponseBody>(target,
           data: config['data'],
           options: Options(
               method: config['method'] ?? 'GET',
-              headers: config['headers'] ?? {'user-agent': webUA},
+              headers: headers.isEmpty ? {'user-agent': webUA} : headers,
               responseType: ResponseType.stream));
 
       var imageData = BytesBuilder(copy: false);
@@ -743,24 +752,19 @@ class ImageManager {
 
       final source = ComicSource.find(sourceKey) ??
           (throw "Unknown Comic Source $sourceKey");
-      Map<String, dynamic> config;
-
-      if (source.getThumbnailLoadingConfig == null) {
-        config = {};
-      } else {
-        config = source.getThumbnailLoadingConfig!(url);
-      }
-
-      config['headers'] ??= headers;
+      final config = source.getThumbnailLoadingConfig?.call(url) ?? {};
+      final String target = config['url'] ?? url;
+      final requestHeaders = _imageHeaders(target, config['headers'] ?? headers,
+          original: config['headers'] == null ? null : url);
 
       caching = await CacheManager().openWrite(cacheKey);
       final savePath = caching.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
+      var res = await dio.request<ResponseBody>(target,
           data: config['data'],
           options: Options(
               method: config['method'] ?? 'GET',
-              headers: config['headers'] ?? {'user-agent': webUA},
+              headers: requestHeaders.isEmpty ? {'user-agent': webUA} : requestHeaders,
               responseType: ResponseType.stream));
 
       var imageData = BytesBuilder(copy: false);

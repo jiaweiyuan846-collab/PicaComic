@@ -109,17 +109,6 @@ class CustomDownloadingItem extends DownloadingItem {
   @override
   bool get haveEps => comic.chapters != null;
 
-  Stream<DownloadProgress> _getImage(String url) {
-    if (source.getImageLoadingConfig != null) {
-      int ep = links!.keys.elementAt(downloadingEp);
-      var config = source.getImageLoadingConfig!(url, comic.comicId,
-          comic.chapters?.keys.elementAtOrNull(ep - 1) ?? comic.comicId);
-      return ImageManager()
-          .getImage(config["url"] ?? url, Map.from(config['headers'] ?? {}));
-    }
-    return ImageManager().getImage(url);
-  }
-
   @override
   Map<String, String> get headers => {
         "User-Agent": webUA,
@@ -214,6 +203,9 @@ class CustomDownloadingItem extends DownloadingItem {
 
   @override
   Stream<DownloadProgress> downloadImage(String link) {
-    return _getImage(link);
+    final ep = links?.keys.elementAtOrNull(downloadingEp);
+    final chapter = ep == null ? null : comic.chapters?.keys.elementAtOrNull(ep - 1);
+    return ImageManager().getCustomImage(
+        link, comic.comicId, chapter ?? comic.comicId, comic.sourceKey);
   }
 }
