@@ -1928,7 +1928,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
           final targetPage = page;
           Res<bool> res = const Res(true);
           for (var id in List.of(selected)) {
-            if (addedFolders.contains(id)) {
+            if (targetPage == 1 && addedFolders.contains(id)) {
               continue;
             }
             try {
