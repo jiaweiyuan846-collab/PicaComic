@@ -85,17 +85,25 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
 
   Map<String, String>? folders;
 
+  bool _requesting = false;
+
+  void _reload() {
+    if (mounted) setState(() => _loading = true);
+  }
+
   void loadPage() async {
-    var res = await widget.data.loadFolders!();
-    _loading = false;
-    if (res.error) {
-      setState(() {
-        _errorMessage = res.errorMessage;
-      });
-    } else {
-      setState(() {
-        folders = res.data;
-      });
+    if (_requesting) return;
+    _requesting = true;
+    try {
+      final res = await Future.sync(() => widget.data.loadFolders!());
+      if (!mounted) return;
+      _errorMessage = res.errorMessage;
+      if (res.success) folders = res.data;
+    } catch (_) {
+      _errorMessage = "加载失败".tl;
+    } finally {
+      _requesting = false;
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -111,7 +119,8 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
         child: CircularProgressIndicator(),
       );
     } else if (_errorMessage != null) {
-      return NetworkError(message: _errorMessage!, withAppbar: false,);
+      return NetworkError(
+          message: _errorMessage!, retry: _reload, withAppbar: false);
     } else {
       var length = folders!.length;
       if (widget.data.allFavoritesId != null) length++;
@@ -136,9 +145,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                     deleteFolder: widget.data.deleteFolder == null
                         ? null
                         : () => widget.data.deleteFolder!(keys[i]),
-                    updateState: () => setState(() {
-                      _loading = true;
-                    }),
+                    updateState: _reload,
                   );
                 }
               } else {
@@ -148,9 +155,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                   deleteFolder: widget.data.deleteFolder == null
                       ? null
                       : () => widget.data.deleteFolder!(keys[i]),
-                  updateState: () => setState(() {
-                    _loading = true;
-                  }),
+                  updateState: _reload,
                 );
               }
             }),
@@ -178,11 +183,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                       showDialog(
                           context: context,
                           builder: (context) {
-                            return _CreateFolderDialog(
-                                widget.data,
-                                () => setState(() {
-                                      _loading = true;
-                                    }));
+                            return _CreateFolderDialog(widget.data, _reload);
                           });
                     },
                   ),

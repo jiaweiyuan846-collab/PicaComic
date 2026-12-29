@@ -40,4 +40,19 @@ void main() {
     expect(find.text('folder'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3));
   });
+
+  testWidgets('late remote folders are ignored after leaving', (tester) async {
+    final pending = Completer<Res<Map<String, String>>>();
+    final data = FavoriteData(
+        key: 'fake',
+        title: 'test',
+        multiFolder: true,
+        loadComic: (_, [folder]) async => const Res([]),
+        loadFolders: ([id]) => pending.future);
+    await show(tester, data);
+    await tester.pumpWidget(const SizedBox());
+    pending.complete(const Res({}));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
 }
