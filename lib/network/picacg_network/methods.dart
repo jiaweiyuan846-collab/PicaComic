@@ -259,7 +259,9 @@ class PicacgNetwork {
     }
     final saved = await picacg.saveLogin({'user': res.data.toJson()});
     if (saved.success && current == token &&
-        identical(account, picacg.data['account'])) user = res.data;
+        identical(account, picacg.data['account'])) {
+      user = res.data;
+    }
     return saved;
   }
 

@@ -279,7 +279,7 @@ class JmNetwork {
             identical(account, jm.data['account'])) {
           final renewed = !identical(session, cookieJar) || await jm.reLogin();
           if (renewed && identical(account, jm.data['account'])) {
-            return get(
+            return await get(
               url,
               header: header,
               expiredTime: expiredTime,

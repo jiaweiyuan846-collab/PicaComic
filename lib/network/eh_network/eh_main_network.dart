@@ -987,7 +987,9 @@ class EhNetwork {
   bool _favoriteAccepted(Res<String> response, {bool html = true}) {
     final body = response.dataOrNull;
     if (response.error || body == null || body.isEmpty ||
-        (html && !body.startsWith('<'))) return false;
+        (html && !body.startsWith('<'))) {
+      return false;
+    }
     // A login page also arrives as HTTP 200. Leave the existing success
     // formats alone unless the response explicitly asks for authentication.
     return parse(body).querySelector(

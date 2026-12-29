@@ -92,9 +92,11 @@ void main() {
           headers.write(ascii.decode(bytes));
           if (!headers.toString().contains('\r\n\r\n')) continue;
           final line = headers.toString().split('\r\n').first;
-          final target = Uri.parse('https://' + line.split(' ')[1]);
+          final target = Uri.parse('https://${line.split(' ')[1]}');
           if (!line.startsWith('CONNECT ') ||
-              ![server.port, trusted.port].contains(target.port)) break;
+              ![server.port, trusted.port].contains(target.port)) {
+            break;
+          }
           local = await Socket.connect(InternetAddress.loopbackIPv4, target.port);
           local.listen(remote.add, onDone: remote.destroy,
               onError: (Object _) => remote.destroy());
