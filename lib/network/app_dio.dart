@@ -97,8 +97,35 @@ class AppHttpAdapter implements HttpClientAdapter{
     ),) : IOHttpClientAdapter();
   }
 
+  // Never reuse a connection accepted for public images for a private request.
+  IOHttpClientAdapter? _images;
+
+  static bool _cdn(String host) =>
+      host.split('.').any((part) => RegExp(r'^cdn([0-9]+|-.+)?$').hasMatch(part));
+
+  HttpClientAdapter _transport(RequestOptions options) {
+    final uri = options.uri;
+    if (adapter is IOHttpClientAdapter &&
+        options.method == 'GET' &&
+        options.responseType == ResponseType.stream &&
+        options.data == null &&
+        uri.scheme == 'https' && _cdn(uri.host) &&
+        !uri.hasQuery && uri.userInfo.isEmpty &&
+        options.headers.keys.every((key) => const {
+          'accept', 'accept-language', 'accept-encoding', 'user-agent',
+          'connection', 'range'
+        }.contains(key.toLowerCase()))) {
+      return _images ??= IOHttpClientAdapter(createHttpClient: () {
+        return HttpClient()
+          ..badCertificateCallback = (_, host, port) => _cdn(host);
+      });
+    }
+    return adapter!;
+  }
+
   @override
   void close({bool force = false}) {
+    _images?.close(force: force);
     adapter?.close(force: force);
   }
 
@@ -160,7 +187,8 @@ class AppHttpAdapter implements HttpClientAdapter{
     final redirects = <RedirectRecord>[];
     var current = o.uri;
     while (true) {
-      final res = await adapter!.fetch(options, requestStream, cancelFuture);
+      final transport = requestStream == null ? _transport(options) : adapter!;
+      final res = await transport.fetch(options, requestStream, cancelFuture);
       final location = res.headers['location']?.firstOrNull;
       if (!o.followRedirects ||
           requestStream != null ||

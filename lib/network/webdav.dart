@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show DioException, InterceptorsWrapper;
+import 'package:dio/io.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -554,6 +555,17 @@ class Webdav {
             ..setConnectTimeout(8000)
             ..setSendTimeout(300000)
             ..setReceiveTimeout(300000);
+      // Keep existing self-signed IP servers usable only for this configured
+      // endpoint. Never apply this exception to the app's other clients.
+      final endpoint = Uri.parse(configs[0]);
+      if (endpoint.scheme == 'https' &&
+          InternetAddress.tryParse(endpoint.host)?.type == InternetAddressType.IPv4) {
+        client.c.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () {
+          return HttpClient()
+            ..badCertificateCallback = (_, host, port) =>
+                host == endpoint.host && port == endpoint.port;
+        });
+      }
       client.c.interceptors.add(InterceptorsWrapper(onResponse: (response, next) {
         state.readClock(response.headers.value('date'));
         next.next(response);
