@@ -749,21 +749,21 @@ class JmNetwork {
       jm.data['name'] = res.data['username'];
       jm.data['id'] = res.data['uid'];
       appdata.writeData();
-      return const Res(true);
     } finally {
       _performingLogin = false;
-      await updateImgUrl(int.parse(appdata.settings[37]) + 1);
-      if (appdata.settings[88] == "1") {
-        var res = await dailyChk();
-        LogManager.addLog(
-            res.error ? LogLevel.error : LogLevel.info,
-            "Network",
-            res.error
-                ? "JM auto check-in failed\n${res.errorMessage}"
-                : "JM auto check-in succeed\n${res.subData}"
-        );
-      }
     }
+    await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+    if (appdata.settings[88] == "1") {
+      var res = await dailyChk();
+      LogManager.addLog(
+          res.error ? LogLevel.error : LogLevel.info,
+          "Network",
+          res.error
+              ? "JM auto check-in failed\n${res.errorMessage}"
+              : "JM auto check-in succeed\n${res.subData}"
+      );
+    }
+    return const Res(true);
   }
 
   /// 使用储存的数据进行登录

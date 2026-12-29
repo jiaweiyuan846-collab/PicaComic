@@ -1,0 +1,103 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/built_in/ht_manga.dart';
+import 'package:pica_comic/comic_source/built_in/jm.dart';
+import 'package:pica_comic/comic_source/built_in/picacg.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
+import 'package:pica_comic/network/cookie_jar.dart';
+import 'package:pica_comic/network/jm_network/jm_network.dart';
+import 'package:pica_comic/network/picacg_network/methods.dart';
+import 'package:pica_comic/network/res.dart';
+
+import '../fake_webdav.dart';
+
+class _Pica extends Fake implements PicacgNetwork {
+  @override
+  Future<Res<String>> login(String email, String password) async =>
+      const Res('candidate');
+
+  @override
+  Future<Res<Profile>> getProfile([bool log = true, String? candidate]) async =>
+      const Res.error('profile offline');
+}
+
+class _Jm extends JmNetwork {
+  _Jm() : super.create();
+
+  @override
+  Future<Res<dynamic>> post(String url, String data) async =>
+      const Res.error('offline');
+
+  int updates = 0;
+
+  @override
+  Future<void> updateImgUrl(int index) async {
+    updates++;
+  }
+}
+
+void main() {
+  late Directory root;
+  setUpAll(() async {
+    root = await initTestApp();
+    HttpOverrides.global = null;
+    SingleInstanceCookieJar(':memory:');
+    ComicSource.sources = [picacg, jm, htManga];
+  });
+  tearDownAll(() {
+    SingleInstanceCookieJar.instance?.dispose();
+    root.deleteSync(recursive: true);
+  });
+  setUp(() {
+    picacg.data = {};
+    jm.data = {};
+    htManga.data = {};
+    appdata.settings[15] = '0';
+    appdata.settings[58] = '0';
+    appdata.settings[17] = '0';
+    appdata.settings[88] = '0';
+  });
+
+  test('failed profile validation preserves the previous login and error',
+      () async {
+    PicacgNetwork.cache = _Pica();
+    addTearDown(() => PicacgNetwork.cache = null);
+    picacg.data['token'] = 'previous';
+    final result = await picacg.account!.login!('sample', 'input');
+    expect(picacg.data['token'] == 'previous', isTrue);
+    expect(result.errorMessage, 'profile offline');
+  });
+
+  test('failed JM login leaves the saved account intact and stops', () async {
+    final prior = jmNetwork;
+    final client = _Jm();
+    jmNetwork = client;
+    addTearDown(() => jmNetwork = prior);
+    final previous = ['sample', 'original'];
+    jm.data['account'] = previous;
+    await jm.saveData();
+    final result = await jm.account!.login!('sample', 'input');
+    expect(result.error, isTrue);
+    expect(identical(jm.data['account'], previous), isTrue);
+    await jm.loadData();
+    expect(jm.data['account'] == null, isFalse);
+    expect(jm.data['account'].last == previous.last, isTrue);
+    expect(client.updates, 0);
+  });
+
+  test('failed HT login cannot mark an anonymous user as logged in', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    appdata.settings[31] = 'http://127.0.0.1:${server.port}';
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.write('{"html":"denied"}');
+      await request.response.close();
+    });
+    final result = await htManga.account!.login!('sample', 'input');
+    expect(result.error, isTrue);
+    expect(htManga.isLogin, isFalse);
+  });
+}

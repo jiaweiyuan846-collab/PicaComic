@@ -58,12 +58,11 @@ final picacg = ComicSource.named(
       if (res.error) {
         return Res.fromErrorRes(res);
       }
-      picacg.data['token'] = res.data;
-      var profile = await network.getProfile();
+      final profile = await network.getProfile(true, res.data);
       if (profile.error) {
-        picacg.data['token'] = null;
-        return Res.fromErrorRes(res);
+        return Res.fromErrorRes(profile);
       }
+      picacg.data['token'] = res.data;
       network.user = profile.data;
       picacg.data['user'] = profile.data.toJson();
       var a = <String>[account, pwd];
@@ -72,6 +71,7 @@ final picacg = ComicSource.named(
     },
     logout: () {
       var picacg = ComicSource.find('picacg')!;
+      PicacgNetwork.cache?.user = null;
       picacg.data['user'] = null;
       picacg.data['token'] = null;
       picacg.saveData();

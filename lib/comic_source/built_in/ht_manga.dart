@@ -139,9 +139,8 @@ final htManga = ComicSource.named(
     login: (account, pwd) async {
       var htManga = ComicSource.find('htmanga')!;
       var res = await HtmangaNetwork().login(account, pwd);
-      if (!res.error) {
-        htManga.data['name'] = account;
-      }
+      if (res.error || res.dataOrNull != true) return res;
+      htManga.data['name'] = account;
       var a = <String>[account, pwd];
       htManga.data['account'] = a;
       return res;

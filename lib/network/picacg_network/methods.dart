@@ -38,14 +38,16 @@ class PicacgNetwork {
 
   Future<Res<Map<String, dynamic>>> get(String url,
       {CacheExpiredTime expiredTime = CacheExpiredTime.short,
-      bool log = true}) async {
-    if (token == "") {
+      bool log = true,
+      String? candidate}) async {
+    final current = candidate ?? token;
+    if (current.isEmpty) {
       await Future.delayed(const Duration(milliseconds: 500));
       return const Res(null, errorMessage: "未登录");
     }
     await setNetworkProxy();
     var dio = CachedNetwork();
-    var options = getHeaders("get", token, url.replaceAll("$apiUrl/", ""));
+    var options = getHeaders("get", current, url.replaceAll("$apiUrl/", ""));
     options.validateStatus = (i) => i == 200 || i == 400 || i == 401;
 
     try {
@@ -57,6 +59,7 @@ class PicacgNetwork {
         var jsonResponse = convert.jsonDecode(res.data) as Map<String, dynamic>;
         return Res(null, errorMessage: jsonResponse["message"]);
       } else if (res.statusCode == 401) {
+        if (candidate != null) return const Res.error("未登录");
         var reLogin = await loginFromAppdata();
         if (reLogin.error) {
           return const Res(null, errorMessage: "登录失效且重新登录失败");
@@ -173,9 +176,9 @@ class PicacgNetwork {
   }
 
   ///获取用户信息
-  Future<Res<Profile>> getProfile([bool log = true]) async {
+  Future<Res<Profile>> getProfile([bool log = true, String? candidate]) async {
     var response = await get("$apiUrl/users/profile",
-        expiredTime: CacheExpiredTime.no, log: log);
+        expiredTime: CacheExpiredTime.no, log: log, candidate: candidate);
     if (response.error) {
       return Res(null, errorMessage: response.errorMessage);
     }
