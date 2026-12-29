@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -141,7 +142,7 @@ void main() {
     await manager.init();
     expect(manager.isQueued('Ht11'), isTrue);
     manager.isDownloading = true;
-    manager.addHtDownload(HtComicInfo('12', '', 'b', 'cat', 1, const {}, '', 'u', '', 0, const []));
+    manager.addHtDownload(const HtComicInfo('12', '', 'b', 'cat', 1, {}, '', 'u', '', 0, []));
     await manager.idle;
     expect(Directory(manager.path!).listSync().whereType<File>()
         .where((f) => f.path.endsWith('.bad')).map((f) => f.readAsBytesSync()),
@@ -164,7 +165,7 @@ void main() {
       lock.closeSync();
     }
     manager.isDownloading = true;
-    manager.addHtDownload(HtComicInfo('12', '', 'b', 'cat', 1, const {}, '', 'u', '', 0, const []));
+    manager.addHtDownload(const HtComicInfo('12', '', 'b', 'cat', 1, {}, '', 'u', '', 0, []));
     await manager.idle;
     manager.dispose();
     await manager.idle;
@@ -175,7 +176,7 @@ void main() {
   test('S01 closing with a blocked rename keeps a recoverable queue', () async {
     final blocked = Directory(queueFile().path)..createSync();
     manager.isDownloading = true;
-    manager.addHtDownload(HtComicInfo('12', '', 'b', 'cat', 1, const {}, '', 'u', '', 0, const []));
+    manager.addHtDownload(const HtComicInfo('12', '', 'b', 'cat', 1, {}, '', 'u', '', 0, []));
     await manager.idle;
     manager.dispose();
     await manager.idle;
@@ -201,5 +202,45 @@ void main() {
     await expectLater(importBackup(path, manual: true), throwsA(anything));
     expect(page('local').readAsBytesSync(), [...png, 0]);
     expect(manager.downloading, isEmpty);
+  });
+
+  for (final full in [false, true]) {
+    test('R04 queue from a bundled custom source survives reload (full=$full)', () async {
+      const source = 'class Fixture extends ComicSource {\n'
+          'name = "Fixture"; key = "fixture"; version = "1.0.0";\n'
+          'minAppVersion = "1.0.0"; comic = {}; init() {}\n}';
+      final job = task('1', 'partial')
+        ..['id'] = 'fixture-1'
+        ..['type'] = 6
+        ..['_downloadEps'] = <int>[]
+        ..['comic'] = {
+          'title': 'Fixture', 'subTitle': '', 'description': '', 'cover': '',
+          'tags': {}, 'sourceKey': 'fixture', 'comicId': '1'
+        };
+      final file = File('${root.path}/comic_source/fixture.js');
+      addTearDown(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (file.existsSync()) file.deleteSync();
+        await ComicSource.reload();
+      });
+      final path = await package([job], full: full, source: source);
+      expect(ComicSource.find('fixture'), isNull);
+      await importBackup(path, manual: true);
+      expect(ComicSource.find('fixture'), isNotNull);
+      expect(manager.isQueued('fixture-1'), isTrue);
+      manager.isDownloading = true;
+      manager.addHtDownload(const HtComicInfo('12', '', 'b', 'cat', 1, {}, '', 'u', '', 0, []));
+      await manager.idle;
+      manager.dispose();
+      await manager.init();
+      expect(manager.isQueued('fixture-1'), isTrue);
+    });
+  }
+
+  test('R04 an unreadable task stops full replacement', () async {
+    final path = await package([task('2', 'broken')..remove('type')], full: true);
+    await expectLater(importBackup(path, manual: true), throwsA(anything));
+    expect(manager.isExists('src-local'), isTrue);
+    expect(page('local').readAsBytesSync(), [...png, 0]);
   });
 }

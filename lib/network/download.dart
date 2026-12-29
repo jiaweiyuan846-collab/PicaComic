@@ -430,7 +430,14 @@ class DownloadManager with _DownloadDb implements Listenable {
         if (isDeviceError(e)) rethrow;
         throw UnusableLibrary("备份的下载索引无法打开".tl);
       }
-      final queued = rows.isEmpty && _backupQueue(staged).isNotEmpty;
+      // A full backup can carry pending tasks as well. Never replace the
+      // current library if only part of that queue can be reconstructed.
+      final queue = _backupQueue(staged);
+      final queued = queue.isNotEmpty;
+      final owners = <String, String>{};
+      for (final item in queue) {
+        if (item.directory != null) owners[_folderKey(item.directory!)] = item.id;
+      }
       if (!hadIndex) {
         // Left there because it could not be read.
         for (final item in staged.listSync().whereType<Directory>()) {
@@ -456,7 +463,8 @@ class DownloadManager with _DownloadDb implements Listenable {
         } catch (_) {
           // reported below
         }
-        if (comic == null) {
+        if (comic == null ||
+            owners.putIfAbsent(_folderKey(folder), () => row["id"]) != row["id"]) {
           throw UnusableLibrary(
               "${"备份中有无法识别的下载记录".tl}: ${row["title"] ?? row["id"]}");
         }
