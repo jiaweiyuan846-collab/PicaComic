@@ -3,16 +3,70 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/network/cache_network.dart';
+import 'package:pica_comic/network/jm_network/jm_models.dart';
+import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/network/net_fav_to_local.dart';
 import 'package:pica_comic/network/res.dart';
 
 import '../fake_webdav.dart';
+
+class _Favorites extends JmNetwork {
+  _Favorites(this.sizes) : super.create();
+
+  final List<int> sizes;
+  final calls = <int>[];
+
+  @override
+  String get baseUrl => 'https://example.invalid';
+
+  @override
+  Future<Res<dynamic>> get(String url,
+      {Map<String, String>? header,
+      CacheExpiredTime expiredTime = CacheExpiredTime.long,
+      bool isRetry = false}) async {
+    final page = int.parse(Uri.parse(url).queryParameters['page']!);
+    calls.add(page);
+    if (page > sizes.length) return const Res.error('extra request');
+    return Res({
+      'total': '21',
+      'list': List.generate(sizes[page - 1], (i) => {
+        'id': '${(page - 1) * 20 + i}',
+        'name': 'book',
+        'author': 'sample',
+        'category': {},
+        'category_sub': {},
+      }),
+    });
+  }
+}
 
 void main() {
   setUpAll(() async {
     final root = await initTestApp();
     addTearDown(() => root.deleteSync(recursive: true));
   });
+
+  for (final sizes in [[20, 1], [20, 0], [0]]) {
+    testWidgets('JM import uses the first page size for $sizes', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+          navigatorKey: App.navigatorKey, home: const Scaffold(body: Text('home'))));
+      final jm = _Favorites(sizes);
+      final result = getFavorites<JmComicBrief>(tester.element(find.text('home')),
+          (page) => jm.getFolderComicsPage('0', page), null, null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(jm.calls, sizes.length == 1 ? [1] : [1, 2]);
+      if (sizes.last == 1) {
+        expect((await result)?.map((c) => c.id), List.generate(21, (i) => '$i'));
+      } else {
+        expect(await result, isNull);
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+      }
+    });
+  }
 
   testWidgets('cancelling after a page discards the incomplete import',
       (tester) async {

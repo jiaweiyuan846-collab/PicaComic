@@ -860,12 +860,15 @@ class JmNetwork {
         comics.add(JmComicBrief(comic["id"], comic["author"], comic["name"],
             comic["description"] ?? "", categories));
       }
-      int pages;
-      if (comics.isNotEmpty) {
-        pages = (int.parse(res.data["total"]) / comics.length).ceil();
-      } else {
-        pages = 0;
+      // Only the first page establishes capacity. Later responses may be
+      // shorter and must not replace the page count held by the caller.
+      if (page != 1) return Res(comics);
+      final total = int.tryParse('${res.data["total"]}');
+      if (total == null || total < comics.length ||
+          (total > 0 && comics.isEmpty)) {
+        return const Res.error('Invalid favorite count');
       }
+      final pages = total == 0 ? 0 : (total + comics.length - 1) ~/ comics.length;
       return Res(comics, subData: pages);
     } catch (e, s) {
       if (kDebugMode) {
