@@ -336,6 +336,45 @@ void main() {
     setUp(() => backup = '${root.path}/backup.picadata');
     tearDown(() => File(backup).deleteSync());
 
+    Future<File> exportKnownBook() async {
+      final (id, json) = records['htmanga']!;
+      insert(id, 'htmanga', json);
+      for (int i = 0; i < 5; i++) {
+        write('htmanga/$i.png');
+      }
+      return File(await exportDataToFile(true, backup));
+    }
+
+    test('R19 a damaged PNG signature cannot replace a complete package', () async {
+      final file = await exportKnownBook();
+      final before = file.readAsBytesSync();
+      write('htmanga/0.png', png.toList()..[0] ^= 1);
+      await expectLater(exportDataToFile(true, backup),
+          throwsA(isA<IncompleteLibrary>()));
+      expect(file.readAsBytesSync(), before);
+    });
+
+    test('R19 manual import asks before taking a page with a damaged signature', () async {
+      insert('src-other', 'other', custom('src-other'));
+      write('other/0.png');
+      final file = await exportKnownBook();
+      file.writeAsBytesSync(await repackZip(root, file.readAsBytesSync(), (dir) {
+        File('${dir.path}/download/htmanga/0.png')
+            .writeAsBytesSync(png.toList()..[0] ^= 1);
+      }));
+      final folder = Directory('${manager.path}/htmanga');
+      final before = snapshotDir(folder);
+      FileSelectorPlatform.instance = _Picker(file.path);
+      List<String>? asked;
+      final imported = await importData(null, false, (names) async {
+        asked = names;
+        return false;
+      });
+      expect(asked, ['htmanga']);
+      expect(imported, isFalse);
+      expectDirBytesEqual(folder, before);
+    });
+
     for (final MapEntry(key: name, value: (id, json)) in records.entries) {
       test('does not replace the whole one on this device: $name', () async {
         insert(id, name, json);

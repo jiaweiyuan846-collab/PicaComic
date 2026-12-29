@@ -8,7 +8,16 @@ import 'package:image/image.dart' as img;
 /// does not tell, then only [canDecode] can.
 ///
 /// Reads the whole image, so rather call it in an isolate.
-bool? isWholeImage(Uint8List data) {
+bool? isWholeImage(Uint8List data) => _inspect(data).whole;
+
+// Only a complete container with identifiable image data can be preserved
+// when its decoder is platform-dependent.
+typedef _Layout = ({bool? whole, bool platformCodec});
+
+_Layout _layout(bool? whole, {bool platformCodec = false}) =>
+    (whole: whole, platformCodec: platformCodec);
+
+_Layout _inspect(Uint8List data) {
   final view = ByteData.sublistView(data);
   bool at(int offset, List<int> bytes) {
     if (offset < 0 || offset + bytes.length > data.length) return false;
@@ -18,8 +27,9 @@ bool? isWholeImage(Uint8List data) {
     return true;
   }
 
-  if (at(0, [0xff, 0xd8, 0xff])) return _isWholeJpeg(data, view);
+  if (at(0, [0xff, 0xd8, 0xff])) return _layout(_isWholeJpeg(data, view));
   if (at(0, [0x89, 0x50, 0x4e, 0x47])) {
+    if (!at(4, [13, 10, 26, 10])) return _layout(false);
     int offset = 8;
     var hasData = false;
     while (offset + 12 <= data.length) {
@@ -27,37 +37,67 @@ bool? isWholeImage(Uint8List data) {
       final length = view.getUint32(offset);
       if (length > 0 && at(offset + 4, 'IDAT'.codeUnits)) hasData = true;
       offset += 12 + length;
-      if (end) return hasData && offset <= data.length;
+      if (end) return _layout(hasData && offset <= data.length);
     }
-    return false;
+    return _layout(false);
   }
-  if (at(0, 'GIF8'.codeUnits)) return _isWholeGif(data);
+  if (at(0, 'GIF8'.codeUnits)) return _layout(_isWholeGif(data));
   if (at(0, 'RIFF'.codeUnits) && at(8, 'WEBP'.codeUnits)) {
     final size = view.getUint32(4, Endian.little);
-    return size >= 12 && data.length >= 8 + size;
+    return _layout(size >= 12 && data.length >= 8 + size);
   }
   if (at(4, 'ftyp'.codeUnits)) {
-    // avif and heic, a list of boxes that start with their size
+    // AVIF and HEIC are ISO base media files. An ftyp box by itself
+    // identifies neither an image nor a complete payload.
+    var imageBrand = false, metadata = false, pixels = false;
     int offset = 0;
     while (offset + 8 <= data.length) {
       var size = view.getUint32(offset);
-      if (size == 0) return null; // up to the end, wherever that is
-      if (size == 1 && offset + 16 <= data.length) {
-        size = view.getUint64(offset + 8);
+      if (size == 0) return _layout(null); // extends to an unknown end
+      final header = size == 1 ? 16 : 8;
+      if (offset + header > data.length) return _layout(false);
+      if (size == 1) size = view.getUint64(offset + 8);
+      if (size < header || size > data.length - offset) return _layout(false);
+      final body = offset + header;
+      if (offset == 0 && size >= header + 8 && size % 4 == 0) {
+        for (var i = body; i < size; i += 4) {
+          if (i == body + 4) continue; // minor version
+          if (const {'avif', 'avis', 'heic', 'heix', 'hevc', 'hevx'}
+              .contains(String.fromCharCodes(data, i, i + 4))) {
+            imageBrand = true;
+            break;
+          }
+        }
+      } else if (at(offset + 4, 'meta'.codeUnits)) {
+        // A full meta box identifies the primary image and its storage.
+        final end = offset + size;
+        var child = body + 4;
+        final required = {'pitm', 'iinf', 'iloc', 'iprp'};
+        while (child + 8 <= end) {
+          final length = view.getUint32(child);
+          if (length < 8 || length > end - child) break;
+          if (length > 12) {
+            required.remove(String.fromCharCodes(data, child + 4, child + 8));
+          }
+          child += length;
+        }
+        metadata = child == end && required.isEmpty;
+      } else if (at(offset + 4, 'mdat'.codeUnits)) {
+        pixels = size > header + 4;
       }
-      if (size < 8) return false;
       offset += size;
     }
-    return offset == data.length;
+    return _layout(offset == data.length,
+        platformCodec: imageBrand && metadata && pixels);
   }
   if (at(0, 'BM'.codeUnits) && data.length > 14) {
     final size = view.getUint32(2, Endian.little);
-    return size <= 14 ? null : data.length >= size;
+    return _layout(size <= 14 ? null : data.length >= size);
   }
   if (at(0, [0x49, 0x49, 0x2a, 0]) || at(0, [0x4d, 0x4d, 0, 0x2a])) {
     return _isWholeTiff(view);
   }
-  return null;
+  return _layout(null);
 }
 
 bool _isWholeJpeg(Uint8List data, ByteData view) {
@@ -131,7 +171,7 @@ bool? _isWholeGif(Uint8List data) {
 }
 
 /// Whether the image data that a TIFF refers to is there.
-bool? _isWholeTiff(ByteData view) {
+_Layout _isWholeTiff(ByteData view) {
   final order = view.getUint8(0) == 0x49 ? Endian.little : Endian.big;
   int short(int offset) => view.getUint16(offset, order);
   int long(int offset) => view.getUint32(offset, order);
@@ -150,28 +190,43 @@ bool? _isWholeTiff(ByteData view) {
 
   try {
     int directory = long(4);
-    if (directory == 0) return null;
-    for (int n = 0; directory != 0 && n < 1000; n++) {
+    if (directory == 0) return _layout(null);
+    var dimensions = true;
+    final visited = <int>{};
+    while (directory != 0) {
+      if (directory < 8 || !visited.add(directory)) return _layout(false);
       List<int>? offsets, lengths;
+      int width = 0, height = 0;
       final count = short(directory);
       for (int i = 0; i < count; i++) {
         final entry = directory + 2 + i * 12;
         switch (short(entry)) {
+          case 256:
+            if (long(entry + 4) == 1) width = read(entry)?.single ?? 0;
+          case 257:
+            if (long(entry + 4) == 1) height = read(entry)?.single ?? 0;
           case 273 || 324:
             offsets = read(entry);
           case 279 || 325:
             lengths = read(entry);
         }
       }
-      if (offsets == null || lengths?.length != offsets.length) return null;
+      dimensions = dimensions && width > 0 && height > 0;
+      if (offsets == null || lengths == null || offsets.length != lengths.length) {
+        return _layout(null);
+      }
+      if (offsets.isEmpty) return _layout(false);
       for (int i = 0; i < offsets.length; i++) {
-        if (offsets[i] + lengths![i] > view.lengthInBytes) return false;
+        if (offsets[i] < 8 || lengths[i] == 0 ||
+            offsets[i] + lengths[i] > view.lengthInBytes) {
+          return _layout(false);
+        }
       }
       directory = long(directory + 2 + count * 12);
     }
-    return true;
+    return _layout(true, platformCodec: dimensions);
   } on RangeError {
-    return false;
+    return _layout(false);
   }
 }
 
@@ -179,53 +234,44 @@ bool? _isWholeTiff(ByteData view) {
 /// was cut off, so this is no replacement for [isWholeImage].
 ///
 /// Does not work in another isolate.
-Future<bool> canDecode(Uint8List data) async {
-  if (data.isEmpty) return false;
+Future<bool> canDecode(Uint8List data) async =>
+    await _decode(data) == BackupImage.valid;
+
+Future<BackupImage> _decode(Uint8List data, {bool platformCodec = false}) async {
+  if (data.isEmpty) return BackupImage.damaged;
+  final ui.Codec codec;
   try {
     // Check one decoded frame without retaining a full-resolution raster.
-    final codec = await ui.instantiateImageCodec(data,
+    codec = await ui.instantiateImageCodec(data,
         targetWidth: 1, targetHeight: 1, allowUpscaling: false);
-    try {
-      (await codec.getNextFrame()).image.dispose();
-      return true;
-    } finally {
-      codec.dispose();
-    }
   } catch (_) {
-    return false;
+    return platformCodec ? BackupImage.unsupported : BackupImage.damaged;
+  }
+  try {
+    (await codec.getNextFrame()).image.dispose();
+    return BackupImage.valid;
+  } catch (_) {
+    // There is a local codec for this container, but the pixels are bad.
+    return BackupImage.damaged;
+  } finally {
+    codec.dispose();
   }
 }
 
 /// New downloads require a usable local decoder. A backup may have been
 /// created on a different platform with a different set of codecs.
 Future<bool> isUsableImage(Uint8List data) async =>
-    await _structure(data) != false && await canDecode(data);
+    (await _structure(data)).whole != false && await canDecode(data);
 
-Future<bool?> _structure(Uint8List data) => data.length < 128 * 1024
-    ? Future.value(isWholeImage(data))
-    : Isolate.run<bool?>(() => isWholeImage(data));
+Future<_Layout> _structure(Uint8List data) => data.length < 128 * 1024
+    ? Future.value(_inspect(data))
+    : Isolate.run(() => _inspect(data));
 
 enum BackupImage { valid, damaged, unsupported }
 
 Future<BackupImage> inspectBackupImage(Uint8List data) async {
-  if (data.isEmpty || await _structure(data) == false) return BackupImage.damaged;
-  if (await canDecode(data)) return BackupImage.valid;
-
-  // These are the formats the reader can always decode. A valid container
-  // with a broken pixel stream must not pass as an unsupported codec.
-  bool starts(List<int> bytes, [int offset = 0]) {
-    if (offset + bytes.length > data.length) return false;
-    for (int i = 0; i < bytes.length; i++) {
-      if (data[offset + i] != bytes[i]) return false;
-    }
-    return true;
-  }
-  if (starts([0xff, 0xd8, 0xff]) ||
-      starts([0x89, 0x50, 0x4e, 0x47]) ||
-      starts('GIF8'.codeUnits) ||
-      starts('RIFF'.codeUnits) && starts('WEBP'.codeUnits, 8) ||
-      data.every((b) => b == 0)) {
-    return BackupImage.damaged;
-  }
-  return BackupImage.unsupported;
+  final layout = await _structure(data);
+  if (layout.whole == false) return BackupImage.damaged;
+  return _decode(data,
+      platformCodec: layout.whole == true && layout.platformCodec);
 }

@@ -384,6 +384,46 @@ void main() {
     return Directory('${backup.path}/ios');
   }
 
+  test('R19 broken signatures and short files are damaged, not unsupported', () async {
+    for (final bytes in [
+      [1, 2],
+      png.toList()..[0] ^= 1,
+      [...'II'.codeUnits, 42, 0, 0, 0, 0, 0],
+      [0, 0, 0, 16, ...'ftypavif'.codeUnits, 0, 0, 0, 0],
+      [0, 0, 0, 16, ...'ftypabcd'.codeUnits, 0, 0, 0, 0],
+      [
+        0, 0, 0, 16, ...'ftypavif'.codeUnits, 0, 0, 0, 0,
+        0, 0, 0, 24, ...'meta'.codeUnits, ...List.filled(16, 0),
+        0, 0, 0, 16, ...'mdat'.codeUnits, ...List.filled(8, 0),
+      ],
+    ]) {
+      final data = Uint8List.fromList(bytes);
+      expect(await canDecode(data), isFalse);
+      expect(await inspectBackupImage(data), BackupImage.damaged);
+    }
+  });
+
+  test('R19 a bad PNG signature cannot replace a Files page', () async {
+    final folder = await backupBook();
+    final before = snapshotDir(folder);
+    page('ios').writeAsBytesSync([...png, 0]..[0] ^= 1);
+    final result = await copyBooks();
+    expect(result.failedComics, 1);
+    expectDirBytesEqual(folder, before);
+  });
+
+  test('R19 a two-byte cover cannot replace a good Files cover', () async {
+    final folder = await backupBook();
+    final cover = File('${folder.path}/cover.jpg')..writeAsBytesSync(png);
+    File('${manager.path}/ios/cover.jpg').writeAsBytesSync([1, 2]);
+    page('ios', 1).writeAsBytesSync([...png, 77]);
+    final result = await copyBooks();
+    expect(result.copiedComics, 1);
+    expect(result.errorMessage, isNotEmpty);
+    expect(cover.readAsBytesSync(), png);
+    expect(File('${folder.path}/1.png').readAsBytesSync(), [...png, 77]);
+  });
+
   test('R07 damaged attachments preserve good copies and allow new pages', () async {
     final folder = await backupBook();
     final cover = File('${folder.path}/cover.jpg')..writeAsBytesSync(png);
