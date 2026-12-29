@@ -106,18 +106,17 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
       isLoading = true;
       error = null;
     });
-    loadData().then((value) {
-      if (value.success) {
-        setState(() {
-          isLoading = false;
-          data = value.data;
-        });
-      } else {
-        setState(() {
-          isLoading = false;
-          error = value.errorMessage!;
-        });
-      }
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    final result = await loadData();
+    if (!mounted) return;
+    setState(() {
+      isLoading = false;
+      error = result.errorMessage;
+      data = result.dataOrNull;
     });
   }
 
@@ -144,21 +143,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
   @mustCallSuper
   void initState() {
     isLoading = true;
-    Future.microtask(() {
-      loadData().then((value) {
-        if (value.success) {
-          setState(() {
-            isLoading = false;
-            data = value.data;
-          });
-        } else {
-          setState(() {
-            isLoading = false;
-            error = value.errorMessage!;
-          });
-        }
-      });
-    });
+    Future.microtask(_load);
     super.initState();
   }
 
