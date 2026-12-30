@@ -16,7 +16,6 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/eh_network/archive_approval.dart';
@@ -865,8 +864,12 @@ class DownloadManager with _DownloadDb implements Listenable {
           final tasks = jsonDecode(utf8.decode(bytes))["downloading"] as List;
           for (final task in tasks) {
             try {
-              loaded.add(downloadingItemFromMap(
-                  task, _onFinish, _onError, _saveInfo)..restored = true);
+              final item = downloadingItemFromMap(
+                  task, _onFinish, _onError, _saveInfo)..restored = true;
+              // Switching or restoring a library also reloads the queue.
+              // Only application startup grants a fresh status check.
+              if (!_changingPath && item is EhDownloadingItem) item.retryStatus();
+              loaded.add(item);
             } catch (_) {
               damaged = true;
             }
@@ -968,7 +971,6 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   void dispose() {
-    _stopArchiveRecovery();
     SessionGate.restored.removeListener(_afterRestore);
     EhArchiveApproval.revoked.removeListener(_afterRestore);
     _waitingForRestore = false;
@@ -1281,36 +1283,6 @@ class DownloadManager with _DownloadDb implements Listenable {
   var _nextWaits = false;
 
   bool _waitingForRestore = false;
-  StreamSubscription<void>? _archiveRecovery;
-
-  void _stopArchiveRecovery() {
-    _archiveRecovery?.cancel();
-    _archiveRecovery = null;
-  }
-
-  void _watchArchiveRecovery() {
-    _archiveRecovery ??= AppHttpAdapter.recovered.listen((_) {
-      if (_changingPath || SessionGate.isSwapping || _error) return;
-      final pending = downloading
-          .whereType<EhDownloadingItem>()
-          .where((item) => item.statusUnknown)
-          .toList();
-      _stopArchiveRecovery();
-      if (pending.isEmpty) return;
-      // A dialog may have rechecked just one item in a paused queue.
-      if (!isDownloading &&
-          !downloading
-              .every((item) => item is EhDownloadingItem && item.waiting)) {
-        return;
-      }
-      for (final task in pending) {
-        task.retryStatus();
-      }
-      // Leave any running task alone. The next selection will see the
-      // re-enabled status checks without disturbing the queue's order.
-      if (!isDownloading) start();
-    });
-  }
 
   void _afterRestore() {
     if (SessionGate.isSwapping) return;
@@ -1325,14 +1297,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       first?.pause();
       _startFirst();
     }
-    if (changed) {
-      if (!downloading
-          .whereType<EhDownloadingItem>()
-          .any((e) => e.statusUnknown)) {
-        _stopArchiveRecovery();
-      }
-      unawaited(_saveInfo(flush: true));
-    }
+    if (changed) unawaited(_saveInfo(flush: true));
   }
 
   /// An account can change after scheduling, e.g. while the cover is loading.
@@ -1340,7 +1305,6 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool deferArchive(EhDownloadingItem task) {
     if (!isDownloading || !identical(currentTask, task)) return false;
     task.pause();
-    if (task.statusUnknown) _watchArchiveRecovery();
     _startFirst();
     return true;
   }
@@ -1396,7 +1360,6 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///暂停下载
   void pause() {
-    _stopArchiveRecovery();
     isDownloading = false;
     // Empty while the last one is added to the library.
     currentTask?.pause();
@@ -1411,14 +1374,15 @@ class DownloadManager with _DownloadDb implements Listenable {
     notifyListeners();
   }
 
-  ///开始或继续下载
-  void start() {
+  /// 只有用户重试或继续整个队列时，才重新核查本次运行中已搁置的归档。
+  void start({bool retryDeferred = true}) {
     if (_changingPath) return;
     _error = false;
     if (isDownloading) return;
-    _stopArchiveRecovery();
-    for (final item in downloading.whereType<EhDownloadingItem>()) {
-      item.retryStatus();
+    if (retryDeferred) {
+      for (final item in downloading.whereType<EhDownloadingItem>()) {
+        item.retryStatus();
+      }
     }
     isDownloading = true;
     _startFirst();
@@ -1862,7 +1826,7 @@ extension AddDownloadExt on DownloadManager {
 
   void _startQueue() {
     _saveInfo(flush: true);
-    if (!isDownloading) start();
+    if (!isDownloading) start(retryDeferred: false);
   }
 
   ///添加哔咔漫画下载
@@ -1884,7 +1848,6 @@ extension AddDownloadExt on DownloadManager {
     if (_changingPath || !downloading.any((task) => identical(task, pending))) {
       return null;
     }
-    if (pending.statusUnknown) _watchArchiveRecovery();
     notifyListeners();
     return result;
   }

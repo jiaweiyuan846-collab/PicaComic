@@ -224,6 +224,7 @@ class EhDownloadingItem extends DownloadingItem{
   // The approval identifies the member even after its one POST was spent.
   // A quote permits a new choice. An unavailable status permits only a GET.
   bool _quoted = false;
+  // In-memory only. The first queue run after a restart may check once.
   bool _deferred = false;
   bool get previouslySubmitted => awaitingUnlock && _unlockSent && _approved();
   bool get statusUnknown =>
@@ -231,7 +232,7 @@ class EhDownloadingItem extends DownloadingItem{
   bool get needsConfirmation =>
       awaitingUnlock && !SessionGate.isSwapping && (_quoted || !_approved());
   bool get waiting => needsConfirmation || statusUnknown;
-  bool get skipForNow => needsConfirmation || (_deferred && statusUnknown);
+  bool get skipForNow => needsConfirmation || _deferred;
 
   void retryStatus() => _deferred = false;
 
@@ -332,6 +333,8 @@ class EhDownloadingItem extends DownloadingItem{
 
   Future<ArchiveCheck> checkSubmitted() async {
     if (!previouslySubmitted) return const ArchiveUnavailable();
+    // The dialog owns this check. Let newly queued downloads pass it.
+    _deferred = true;
     return _ensureLink(_run);
   }
 
@@ -365,7 +368,7 @@ class EhDownloadingItem extends DownloadingItem{
         return;
       }
       _checkedUnpacked = true;
-      if (needsConfirmation) {
+      if (skipForNow) {
         _waitForConfirmation();
         return;
       }
@@ -497,6 +500,7 @@ class EhDownloadingItem extends DownloadingItem{
         _approval = map['archiveApproval'] is String ? map['archiveApproval'] : null,
         super.fromMap(map, whenFinish, whenError, updateInfo) {
     _unlockSent = map['archiveSent'] == true;
+    _deferred = _unlockSent && _downloadLink == null;
     _quoted = _unlockSent && map['archiveQuoted'] == true;
     if (map['archiveParts'] case List parts) {
       _newArchiveParts.addAll(_parts.where(parts.contains));

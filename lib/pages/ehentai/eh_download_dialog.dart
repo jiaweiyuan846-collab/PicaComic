@@ -46,7 +46,7 @@ Future<void> showEhDownloadDialog(BuildContext parent, Gallery gallery,
     }
     if (!parent.mounted || !session.check() || result == null) return;
     if (result is ArchiveReady) {
-      downloadManager.start();
+      downloadManager.start(retryDeferred: false);
       return;
     }
     if (result is! ArchiveDownloadInfo || !waiting.previouslySubmitted) {

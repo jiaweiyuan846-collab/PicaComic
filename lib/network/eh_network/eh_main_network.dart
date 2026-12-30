@@ -1259,7 +1259,10 @@ class EhNetwork {
       final response = await dio.get<String>(url,
           options: Options(
               responseType: ResponseType.plain,
-              extra: {AppHttpAdapter.canSend: allowed}));
+              extra: {
+                AppHttpAdapter.canSend: allowed,
+                AppHttpAdapter.noRetry: true,
+              }));
       return response.data;
     } catch (_) {
       return null;

@@ -101,6 +101,8 @@ void main() {
   final unlocks = <String>[];
   Completer<void>? sent, release;
   int followUps = 0, probes = 0;
+  String? relayOrigin;
+  final statusHits = <String, int>{};
   late Uint8List archive;
   var recovered = false, unrelated = false;
   Completer<void>? coverStarted, allowCover;
@@ -168,6 +170,8 @@ void main() {
         }
       } else if (request.uri.path.startsWith('/unlock/')) {
         probes++;
+        final id = request.uri.pathSegments.last;
+        statusHits.update(id, (n) => n + 1, ifAbsent: () => 1);
         if (SessionGate.isSwapping) probingDuringSwap = true;
         if (checking != null) {
           if (!checking!.isCompleted) checking!.complete();
@@ -180,6 +184,9 @@ void main() {
           request.response.statusCode = HttpStatus.serviceUnavailable;
         } else if (statusFailure == 'malformed') {
           request.response.write('<form><input name="dltype"></form>');
+        } else if (relayOrigin != null) {
+          request.response
+              .write('<a href="$relayOrigin/file/$id">Download archive</a>');
         } else {
           request.response.write(unrelated
               ? '<a href="$origin/help">Help</a>'
@@ -262,6 +269,8 @@ void main() {
     coverStarted = allowCover = null;
     nextSucceeds = recovered = unrelated = probingDuringSwap = false;
     followUps = probes = 0;
+    relayOrigin = null;
+    statusHits.clear();
     appdata.settings[22] = createLibrary().path;
     await manager.init();
     signIn('401');
@@ -352,12 +361,25 @@ void main() {
     expect(File('${manager.path}/Archive1/0.png').readAsBytesSync(), png);
   }
 
+  Future<void> twoUncertain() async {
+    await enqueue();
+    await enqueue('2', 2);
+    statusFailure = '503';
+    manager.start();
+    await settled();
+    expect(unlocks, ['original', 'resample']);
+    expect(statusHits, {'1': 1, '2': 1});
+    expect(manager.waitingEhArchive('1')?.statusUnknown, isTrue);
+    expect(manager.waitingEhArchive('2')?.statusUnknown, isTrue);
+  }
+
   group('uncertain archive', () {
     for (final type in [1, 2]) {
       for (final failure in ['disconnect', '503', 'malformed']) {
         test('200 then $failure, retry twice and restart, type=$type',
             () async {
           await submittedOffline(type: type, failure: failure, withNext: true);
+          expect(probes, 1);
           final saved = jsonDecode(queueFile().readAsStringSync());
           final task = saved['downloading'].single;
           expect(task['archiveSent'], isTrue);
@@ -366,7 +388,7 @@ void main() {
             final before = probes;
             manager.start();
             await settled();
-            expect(probes, greaterThan(before));
+            expect(probes, before + 1);
             expect(unlocks.length, 1);
             expect(manager.isExists('1'), isFalse);
           }
@@ -374,12 +396,13 @@ void main() {
           networkReturns();
           manager.start();
           await settled();
+          expect(probes, 4);
           expectSaved(type);
         }, skip: zipMissing);
       }
     }
 
-    test('a deliberate pause cancels automatic recovery', () async {
+    test('a paused queue stays paused while browsing', () async {
       await submittedOffline();
       manager.pause();
       networkReturns();
@@ -429,14 +452,146 @@ void main() {
       expect(probes, 2);
     });
 
-    test('an ordinary successful request after an outage wakes only the probe',
+    test('12 successful browsing requests cause zero extra checks', () async {
+      await submittedOffline();
+      final before = probes;
+      final dio = logDio();
+      try {
+        for (var i = 0; i < 12; i++) {
+          await dio.get('$origin/online/$i');
+          await Future<void>.delayed(Duration.zero);
+          await settled();
+        }
+      } finally {
+        dio.close();
+      }
+      expect(probes - before, 0);
+      expect(manager.waitingEhArchive('1')?.statusUnknown, isTrue);
+      networkReturns();
+      manager.start();
+      await settled();
+      expect(probes, before + 1);
+      expectSaved(1);
+    }, skip: zipMissing);
+
+    test('two ports: 200 status and 503 relay cannot starve a normal download',
+        () async {
+      await twoUncertain();
+      await restart();
+      final relay = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => relay.close(force: true));
+      expect(relay.port, isNot(server.port));
+      relayOrigin = 'http://127.0.0.1:${relay.port}';
+      statusFailure = '';
+      statusHits.clear();
+      final relayHits = <String, int>{};
+      relay.listen((request) async {
+        final id = request.uri.pathSegments.last;
+        relayHits.update(id, (n) => n + 1, ifAbsent: () => 1);
+        request.response.statusCode = HttpStatus.serviceUnavailable;
+        await request.response.close();
+      });
+
+      Future<void> checkRound(int round) async {
+        // Stop a runaway queue as soon as the first duplicate reaches the
+        // second server so that a regression cannot leak into the next test.
+        await until(() =>
+                !manager.isDownloading ||
+                relayHits.values.any((n) => n > round))
+            .timeout(const Duration(seconds: 6));
+        if (manager.isDownloading) manager.pause();
+        await settled();
+        expect(statusHits, {'1': round, '2': round});
+        expect(relayHits, statusHits);
+        expect(manager.isExists('Ht201'), isTrue);
+        expect(manager.downloading.map((item) => item.id), ['1', '2']);
+        expect(manager.waitingEhArchive('1')?.statusUnknown, isTrue);
+        expect(manager.waitingEhArchive('2')?.statusUnknown, isTrue);
+        expect(unlocks, ['original', 'resample']);
+      }
+
+      ordinary(); // The first queue start after restart.
+      await checkRound(1);
+      manager.start(); // Retry.
+      await checkRound(2);
+      await restart();
+      manager.start(); // Continue after restarting with both tasks pending.
+      await checkRound(3);
+    });
+
+    for (final action in ['finish', 'cancel']) {
+      test('adding, pinning and $action of a normal download do not recheck',
+          () async {
+        await submittedOffline();
+        final before = probes;
+        ordinary();
+        manager.moveToFirst(manager.downloading.last);
+        if (action == 'cancel') manager.cancel('Ht201');
+        await settled();
+        expect(probes, before);
+        expect(manager.isExists('Ht201'), action == 'finish');
+        expect(manager.waitingEhArchive('1')?.statusUnknown, isTrue);
+        expect(unlocks, ['original']);
+      });
+    }
+
+    test('a connection error gets one attempt per retry', () async {
+      await submittedOffline();
+      var attempts = 0;
+      final client = HttpClient()
+        ..connectionFactory = (url, host, port) async {
+          attempts++;
+          throw const SocketException('offline');
+        };
+      await HttpOverrides.runZoned(() async {
+        manager.start();
+        await settled();
+      }, createHttpClient: (_) => client);
+      expect(attempts, 1);
+      expect(manager.waitingEhArchive('1')?.statusUnknown, isTrue);
+      expect(unlocks, ['original']);
+    });
+
+    test('adding a normal download during a row check leaves the check alone',
         () async {
       await submittedOffline();
-      networkReturns();
-      await logDio().get('$origin/online');
-      await until(() => manager.isExists('1'))
-          .timeout(const Duration(seconds: 5));
+      checking = Completer<void>();
+      finishCheck = Completer<void>();
+      final pending = manager.waitingEhArchive('1')!;
+      final check = manager.recheckEhArchive(pending);
+      await checking!.future.timeout(const Duration(seconds: 5));
+      ordinary();
+      final running = manager.currentTask?.id;
+      finishCheck!.complete();
+      await check;
       await settled();
+      expect(running, 'Ht201');
+      expect(manager.isExists('Ht201'), isTrue);
+      expect(probes, 2);
+      expect(pending.statusUnknown, isTrue);
+      expect(unlocks, ['original']);
+    });
+
+    test('importing a pending queue is not an application restart', () async {
+      await ehentai.saveData();
+      await submittedOffline();
+      final backup = '${root.path}/pending.picadata';
+      await exportDataToFile(true, backup);
+      manager.dispose();
+      await manager.idle;
+      appdata.settings[22] = createLibrary().path;
+      await manager.init();
+      await importBackup(backup, manual: true);
+      jar = SingleInstanceCookieJar.instance!;
+      expect(manager.waitingEhArchive('1')?.statusUnknown, isTrue);
+      ordinary();
+      await settled();
+      expect(manager.isExists('Ht201'), isTrue);
+      expect(probes, 1);
+      networkReturns();
+      manager.start();
+      await settled();
+      expect(probes, 2);
       expectSaved(1);
     }, skip: zipMissing);
 
@@ -948,6 +1103,56 @@ void main() {
   }
 
   group('submitted archive UI', () {
+    testWidgets(
+        'continue checks both pending rows once and finishes the next book',
+        (tester) async {
+      await tester.runAsync(() async {
+        await twoUncertain();
+        manager.isDownloading = true;
+        ordinary();
+        manager.pause();
+        await manager.idle;
+      });
+      await queuePage(tester);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('继续'));
+        await settled();
+      });
+      await tester.pumpAndSettle();
+      expect(statusHits, {'1': 2, '2': 2});
+      expect(manager.isExists('Ht201'), isTrue);
+      expect(find.text(offlineMessage), findsNWidgets(2));
+      expect(unlocks, ['original', 'resample']);
+    });
+
+    for (final entry in ['row', 'detail']) {
+      testWidgets('reselecting from $entry checks only the chosen archive',
+          (tester) async {
+        await tester.runAsync(twoUncertain);
+        await queuePage(tester);
+        await tester.pumpAndSettle();
+        expect(find.text(offlineMessage), findsNWidgets(2));
+        networkReturns();
+        await tester.runAsync(() async {
+          if (entry == 'detail') {
+            fromDetail();
+          } else {
+            await tester.tap(find.text(offlineMessage).first);
+          }
+          await until(() => manager.isExists('1'))
+              .timeout(const Duration(seconds: 5));
+          await settled();
+        });
+        await tester.pumpAndSettle();
+        expect(statusHits, {'1': 2, '2': 1});
+        expect(manager.isExists('1'), isTrue);
+        expect(manager.isExists('2'), isFalse);
+        expect(find.text(offlineMessage), findsOneWidget);
+        expect(unlocks, ['original', 'resample']);
+      }, skip: zipMissing != null);
+    }
+
     for (final entry in ['row', 'retry', 'detail']) {
       testWidgets('resume an existing link from $entry', (tester) async {
         await tester.runAsync(() => submittedOffline(type: 2));
@@ -1000,7 +1205,7 @@ void main() {
     }, skip: zipMissing != null);
 
     testWidgets(
-        'a failed price refresh can recover without offering another charge',
+        'retry after a failed price refresh recovers without another charge',
         (tester) async {
       await tester.runAsync(() async {
         await submittedOffline();
@@ -1024,7 +1229,7 @@ void main() {
       expect(find.text(offlineMessage), findsOneWidget);
       networkReturns();
       await tester.runAsync(() async {
-        await logDio().get('$origin/online');
+        await tester.tap(find.text('重试'));
         await until(() => manager.isExists('1'))
             .timeout(const Duration(seconds: 5));
         await settled();
