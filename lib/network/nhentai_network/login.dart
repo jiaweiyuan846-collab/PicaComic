@@ -4,7 +4,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/nhentai.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/session_gate.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show SessionGate, SourceSession;
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/pages/webview.dart';
@@ -21,7 +21,7 @@ void nhLogin(void Function() onFinished) async {
 
   final client = NhentaiNetwork();
   final version = nhentai.loginVersion;
-  final epoch = SessionGate.epoch;
+  final session = SourceSession('nhentai');
   final origin = Uri.parse(client.baseUrl);
   final home = "${client.baseUrl}/";
   final login = "${home}login/?next=/";
@@ -30,7 +30,7 @@ void nhLogin(void Function() onFinished) async {
     if (finished || fields['sessionid']?.trim().isNotEmpty != true) {
       return false;
     }
-    if (version != nhentai.loginVersion || !SessionGate.canWrite(epoch)) {
+    if (version != nhentai.loginVersion || !session.sameAccount) {
       finish();
       showToast(message: SessionGate.restoredRetryMessage);
       return true;

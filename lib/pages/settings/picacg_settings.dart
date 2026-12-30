@@ -17,6 +17,7 @@ class _PicacgSettingsState extends State<PicacgSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final session = SourceSession('picacg');
     return Column(
       children: [
         ListTile(
@@ -29,11 +30,9 @@ class _PicacgSettingsState extends State<PicacgSettings> {
             initialValue: int.parse(picacg.data['appChannel']) - 1,
             values: ["分流1".tl, "分流2".tl, "分流3".tl],
             onChange: (i) {
-              final ok = SessionGate.tryRunSync(() {
-                picacg.data['appChannel'] = (i + 1).toString();
-                picacg.saveData();
-              });
-              if (!ok) showToast(message: SessionGate.restoringMessage);
+              if (!session.check()) return;
+              picacg.data['appChannel'] = (i + 1).toString();
+              picacg.saveData();
             },
           ),
         ),
@@ -46,11 +45,9 @@ class _PicacgSettingsState extends State<PicacgSettings> {
             width: App.locale.languageCode == "en" ? 140 : 120,
             values: ["低".tl, "中".tl, "高".tl, "原图".tl],
             onChange: (i) {
-              final ok = SessionGate.tryRunSync(() {
-                picacg.data['imageQuality'] = _imageQualityValues[i];
-                picacg.saveData();
-              });
-              if (!ok) showToast(message: SessionGate.restoringMessage);
+              if (!session.check()) return;
+              picacg.data['imageQuality'] = _imageQualityValues[i];
+              picacg.saveData();
             },
           ),
         ),
@@ -101,6 +98,7 @@ class _PicacgSettingsState extends State<PicacgSettings> {
           trailing: Switch(
             value: punchIn,
             onChanged: (b) {
+              if (!session.check()) return;
               b ? appdata.settings[6] = "1" : appdata.settings[6] = "0";
               if (App.isMobile) {
                 b ? runBackgroundService() : cancelBackgroundService();

@@ -28,6 +28,7 @@ class _HitomiSettingsState extends State<HitomiSettings> {
   }
 
   void changeDomain(BuildContext context){
+    final session = SourceSession('hitomi');
     final FocusNode focusNode = FocusNode();
     var controller = TextEditingController(
       text : appdata.settings[87]
@@ -36,6 +37,7 @@ class _HitomiSettingsState extends State<HitomiSettings> {
     void onFinished() {
       var text = controller.text;
       App.globalBack();
+      if (!session.check()) return;
       if(!text.isURL){
         showToast(message: "Invalid Domain");
       }else {

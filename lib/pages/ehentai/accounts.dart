@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/session_gate.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/tools/translations.dart';
 
@@ -18,6 +18,7 @@ class CookieManagementView extends StatefulWidget {
 class _CookieManagementViewState extends State<CookieManagementView> {
   @override
   Widget build(BuildContext context) {
+    final session = SourceSession('ehentai');
     return ExpansionTile(
       title: const Text("cookies"),
       shape: const RoundedRectangleBorder(),
@@ -39,6 +40,7 @@ class _CookieManagementViewState extends State<CookieManagementView> {
           trailing: IconButton(
             icon: const Icon(Icons.edit_outlined),
             onPressed: () {
+              if (!session.check()) return;
               showDialog(
                 context: context,
                 builder: (context) {
@@ -53,23 +55,18 @@ class _CookieManagementViewState extends State<CookieManagementView> {
                       TextButton(onPressed: context.pop, child: Text("取消".tl)),
                       TextButton(
                         onPressed: () {
-                          final ok = SessionGate.tryRunSync(() {
-                            EhNetwork().igneous = text;
-                            EhNetwork().cookieJar.saveFromResponse(
-                              Uri.parse("https://exhentai.org"),
-                              [Cookie("igneous", text)],
-                            );
-                            EhNetwork().cookieJar.saveFromResponse(
-                              Uri.parse("https://e-hentai.org"),
-                              [Cookie("igneous", text)],
-                            );
-                          });
-                          if (!ok) {
-                            showToast(message: SessionGate.restoringMessage);
-                            return;
-                          }
+                          if (!session.check(dismiss: context)) return;
+                          EhNetwork().igneous = text;
+                          EhNetwork().cookieJar.saveFromResponse(
+                            Uri.parse("https://exhentai.org"),
+                            [Cookie("igneous", text)],
+                          );
+                          EhNetwork().cookieJar.saveFromResponse(
+                            Uri.parse("https://e-hentai.org"),
+                            [Cookie("igneous", text)],
+                          );
                           context.pop();
-                          setState(() {});
+                          if (mounted) setState(() {});
                         },
                         child: Text("确定".tl),
                       ),

@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
-import 'package:pica_comic/foundation/session_gate.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show SessionGate, SourceSession;
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:sqlite3/sqlite3.dart' show OpenMode, sqlite3;
 import 'package:pica_comic/base.dart';
@@ -24,6 +24,7 @@ class EhLoginPage extends StatefulWidget {
 }
 
 class _EhLoginPageState extends State<EhLoginPage> {
+  final _session = SourceSession('ehentai');
   final c1 = TextEditingController();
   final c2 = TextEditingController();
   final c3 = TextEditingController();
@@ -136,6 +137,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
                             ? FilledButton(
                                 child: Text("登录".tl),
                                 onPressed: () {
+                                  if (!_session.check(dismiss: context)) return;
                                   if (c1.text == "" || c2.text == "") {
                                     showToast(message: "请填写完整".tl);
                                   } else {
@@ -231,11 +233,8 @@ class _EhLoginPageState extends State<EhLoginPage> {
   }
 
   void loginWithWebview() async {
-    if (SessionGate.isBlocked) {
-      showToast(message: SessionGate.restoringMessage);
-      return;
-    }
-    final webviewEpoch = SessionGate.epoch;
+    if (!_session.check(dismiss: context)) return;
+    final webviewEpoch = _session.epoch;
     if (App.isMobile) {
       Map<String, String>? pendingCookies;
       await App.globalTo(() => AppWebview(
@@ -245,7 +244,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
             onTitleChange: (title, controller) async {
               if (title == "E-Hentai Forums") {
                 var ua = await controller.getUA();
-                if (ua != null && SessionGate.canWrite(webviewEpoch)) {
+                if (ua != null && _session.sameAccount) {
                   appdata.implicitData[3] = ua;
                   appdata.writeImplicitData();
                 }
@@ -273,7 +272,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
           onTitleChange: (url, controller) async {
             if (url == "E-Hentai Forums") {
               var ua = controller.userAgent;
-              if (ua != null && SessionGate.canWrite(webviewEpoch)) {
+              if (ua != null && _session.sameAccount) {
                 appdata.implicitData[3] = ua;
                 appdata.writeImplicitData();
               }
@@ -317,8 +316,8 @@ class _EhLoginPageState extends State<EhLoginPage> {
       showToast(message: SessionGate.restoringMessage);
       return;
     }
-    final epoch = initialEpoch ?? SessionGate.epoch;
-    if (!SessionGate.canWrite(epoch)) {
+    final epoch = initialEpoch ?? _session.epoch;
+    if (!_session.sameAccount || !SessionGate.canWrite(epoch)) {
       showToast(message: SessionGate.restoredRetryMessage);
       return;
     }
@@ -344,10 +343,11 @@ class _EhLoginPageState extends State<EhLoginPage> {
       final candidate = _LoginNetwork(draft);
       final verified = await candidate.validateCookies();
       if (!mounted || route?.isActive == false) return;
-      if (!SessionGate.canWrite(epoch)) {
+      if (!_session.sameAccount || !SessionGate.canWrite(epoch)) {
         restored = true;
       } else if (verified && version == ehentai.loginVersion) {
         await draft.publish(SingleInstanceCookieJar.instance!, version, epoch);
+        if (!_session.isCurrent) throw StateError('Login changed');
         saved = true;
         EhNetwork.cache
           ?..id = candidate.id

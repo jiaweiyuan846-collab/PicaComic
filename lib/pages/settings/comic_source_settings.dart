@@ -1,10 +1,20 @@
 part of pica_settings;
 
-class ComicSourceSettings extends StatefulWidget {
+class ComicSourceSettings extends StatelessWidget {
   const ComicSourceSettings({super.key});
 
   @override
-  State<ComicSourceSettings> createState() => _ComicSourceSettingsState();
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+        valueListenable: SessionGate.restored,
+        builder: (_, epoch, __) => _SourceSettingsBody(key: ValueKey(epoch)),
+      );
+}
+
+class _SourceSettingsBody extends StatefulWidget {
+  const _SourceSettingsBody({super.key});
+
+  @override
+  State<_SourceSettingsBody> createState() => _ComicSourceSettingsState();
 
   // static void checkCustomComicSourceUpdate([bool showLoading = false]) async {
   //   if (ComicSource.sources.isEmpty) {
@@ -59,7 +69,8 @@ extension _WidgetExt on Widget {
   }
 }
 
-class _ComicSourceSettingsState extends State<ComicSourceSettings> {
+class _ComicSourceSettingsState extends State<_SourceSettingsBody> {
+  final batch = SourceSession();
   var url = "";
 
   @override
@@ -113,6 +124,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   // }
 
   Widget buildCustom(BuildContext context, ComicSource source) {
+    final session = SourceSession.of(source);
     return Column(
       children: [
         const Divider(),
@@ -125,19 +137,25 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                 Tooltip(
                   message: "Edit",
                   child: IconButton(
-                      onPressed: () => edit(source),
+                      onPressed: () {
+                        if (session.check()) edit(source, session);
+                      },
                       icon: const Icon(Icons.edit_note)),
                 ),
               Tooltip(
                 message: "Update",
                 child: IconButton(
-                    onPressed: () => update(source),
+                    onPressed: () {
+                      if (session.check()) update(source, session);
+                    },
                     icon: const Icon(Icons.update)),
               ),
               Tooltip(
                 message: "Delete",
                 child: IconButton(
-                    onPressed: () => delete(source),
+                    onPressed: () {
+                      if (session.check()) delete(source, session);
+                    },
                     icon: const Icon(Icons.delete)),
               ),
             ],
@@ -151,17 +169,12 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     );
   }
 
-  static bool _blocked() {
-    if (!SessionGate.isBlocked) return false;
-    showToast(message: SessionGate.restoringMessage);
-    return true;
-  }
-
-  void delete(ComicSource source) {
-    showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () async {
-      if (_blocked()) return;
+  void delete(ComicSource source, SourceSession session) {
+    showConfirmDialog(App.globalContext!, "删除".tl, "要删除此漫画源吗?".tl, () {
+      if (!session.check()) return;
       try {
-        await File(source.filePath).delete();
+        // Do not yield between checking the instance and deleting its file.
+        File(source.filePath).deleteSync();
       } on FileSystemException {
         showToast(message: "删除失败".tl);
         return;
@@ -172,10 +185,10 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     });
   }
 
-  void edit(ComicSource source) async {
-    if (_blocked()) return;
+  void edit(ComicSource source, SourceSession session) async {
     try {
       await Process.run("code", [source.filePath], runInShell: true);
+      if (!session.check()) return;
       await showDialog(
           context: App.globalContext!,
           builder: (context) => AlertDialog(
@@ -186,7 +199,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                       child: const Text("cancel")),
                   TextButton(
                       onPressed: () async {
-                        if (_blocked()) return;
+                        if (!session.check(dismiss: context)) return;
                         await ComicSource.reload();
                         MyApp.updater?.call();
                       },
@@ -198,8 +211,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     }
   }
 
-  static void update(ComicSource source) async {
-    if (_blocked()) return;
+  void update(ComicSource source, SourceSession session) async {
     final address = Uri.tryParse(source.url);
     if (address == null || !address.hasScheme || address.host.isEmpty) {
       showToast(message: "Invalid url config");
@@ -214,19 +226,20 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
           options: Options(responseType: ResponseType.plain));
       if (cancel) return;
       controller.close();
-      if (_blocked()) return;
+      if (!session.check()) return;
       // The parser checks for duplicate keys. Leave the active source alone
       // until the replacement has downloaded and cancellation is no longer possible.
       if (!ComicSource.sources.remove(source)) return;
       parsing = true;
       final parsed =
           await ComicSourceParser().parse(res.data!, source.filePath);
+      if (!batch.check() || ComicSource.find(source.key) != null) return;
       if (parsed.key != source.key) {
         throw const FormatException('Invalid source key');
       }
       File(source.filePath).replaceWithStringSync(res.data!);
     } catch (_) {
-      if (cancel) return;
+      if (cancel || !batch.check()) return;
       showToast(message: "更新失败".tl);
     } finally {
       controller.close();
@@ -308,6 +321,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   }
 
   void chooseFile() async {
+    if (!batch.check()) return;
     const XTypeGroup typeGroup = XTypeGroup(
       extensions: <String>['js'],
     );
@@ -331,7 +345,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   // }
 
   Future<void> handleAddSource(String url) async {
-    if (url.isEmpty) return;
+    if (url.isEmpty || !batch.check()) return;
     final address = Uri.tryParse(url);
     if (address == null || !address.hasScheme || address.host.isEmpty) {
       showToast(message: "Invalid url config");
@@ -357,8 +371,9 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
   }
 
   Future<void> addSource(String js, String fileName) async {
-    if (_blocked()) return;
+    if (!batch.check()) return;
     var comicSource = await ComicSourceParser().createAndParse(js, fileName);
+    if (!batch.check()) return;
     ComicSource.sources.add(comicSource);
     _addAllPagesWithComicSource(comicSource);
     appdata.updateSettings();
@@ -468,13 +483,14 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
 
   Widget buildTile(int index) {
     var key = builtInSources[index];
+    final session = SourceSession(key);
     return ListTile(
       title: Text(
           ComicSource.builtIn.firstWhere((e) => e.key == key).name.tl),
       trailing: Switch(
         value: appdata.appSettings.isComicSourceEnabled(key),
         onChanged: (v) async {
-          if (isLoading || _ComicSourceSettingsState._blocked()) return;
+          if (isLoading || !session.check()) return;
           final source = ComicSource.builtIn.firstWhere((e) => e.key == key);
           final epoch = SessionGate.epoch;
           isLoading = true;
@@ -487,14 +503,17 @@ class _BuiltInSourcesState extends State<_BuiltInSources> {
               source.cancelLogin();
               source.data = {};
               await syncBuiltInSourceSession(key);
+              if (!SessionGate.canWrite(epoch)) return;
               _validatePages();
             } else {
               if (!ComicSource.sources.any((e) => e.key == key)) {
                 ComicSource.sources.add(source);
               }
               await source.loadData();
+              if (!SessionGate.canWrite(epoch)) return;
               source.initData?.call(source);
               await syncBuiltInSourceSession(key);
+              if (!SessionGate.canWrite(epoch)) return;
               _addAllPagesWithComicSource(source);
             }
           } finally {

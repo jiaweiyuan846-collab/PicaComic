@@ -14,6 +14,8 @@ class _NhSettingsState extends State<NhSettings> {
   String baseUrl = "https://nhentai.net";
 
   void deleteAllCookie() async {
+    final session = SourceSession('nhentai');
+    if (!session.check()) return;
     final cookieJar = SingleInstanceCookieJar.instance!;
     var cookies = cookieJar.loadForRequest(Uri.parse(baseUrl));
     if (cookies.isEmpty) {
@@ -23,16 +25,15 @@ class _NhSettingsState extends State<NhSettings> {
       var title = "${"确认删除".tl}?";
       var msg = "${"删除全部".tl}(${cookies.length}) nhentai cookie\n${"删除后需重新登录".tl}\n";
       showConfirmDialog(App.globalContext!, title, msg, () {
-        final ok = SessionGate.tryRunSync(() {
-          NhentaiNetwork().logged = false;
-          cookieJar.deleteUri(Uri.parse(baseUrl));
-          var source = ComicSource.find('nhentai');
-          if (source != null) {
-            source.data["account"] = null;
-            source.saveData();
-          }
-        });
-        if (!ok) showToast(message: SessionGate.restoringMessage);
+        if (!session.check()) return;
+        NhentaiNetwork().logged = false;
+        cookieJar.deleteUri(Uri.parse(baseUrl));
+        final source = session.source;
+        if (source != null) {
+          source.invalidateLogin();
+          source.data["account"] = null;
+          source.saveData();
+        }
       });
     }
   }

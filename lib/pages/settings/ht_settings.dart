@@ -28,6 +28,7 @@ class _HtSettingsState extends State<HtSettings> {
   }
 
   void changeDomain(BuildContext context){
+    final session = SourceSession('htmanga');
     final FocusNode focusNode = FocusNode();
     var controller = TextEditingController(
       text : appdata.settings[31].replaceFirst("https://", "")
@@ -39,6 +40,7 @@ class _HtSettingsState extends State<HtSettings> {
         text = "https://$text";
       }
       App.globalBack();
+      if (!session.check()) return;
       if(!text.isURL){
         showToast(message: "Invalid URL");
       }else {

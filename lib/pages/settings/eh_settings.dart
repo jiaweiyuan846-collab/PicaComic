@@ -93,6 +93,7 @@ class EhProfileSelectPage extends StatefulWidget {
 }
 
 class _EhProfileSelectPageState extends State<EhProfileSelectPage> {
+  final session = SourceSession('ehentai');
   bool loading = true;
 
   Map<String, String>? profiles;
@@ -101,6 +102,7 @@ class _EhProfileSelectPageState extends State<EhProfileSelectPage> {
 
   void loadData() async {
     var res = await EhNetwork().getProfiles();
+    if (!mounted) return;
     loading = false;
     if (res.error) {
       setState(() {
@@ -150,6 +152,7 @@ class _EhProfileSelectPageState extends State<EhProfileSelectPage> {
           value: key,
           groupValue: appdata.settings[75],
           onChanged: (value) async {
+            if (!session.check(dismiss: context)) return;
             setState(() {
               appdata.settings[75] = key;
             });

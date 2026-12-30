@@ -24,11 +24,12 @@ class ComicSourceParser {
         i++;
       }
     }
+    final epoch = SessionGate.epoch;
     file.replaceWithStringSync(js);
     try{
       return await parse(js, file.path);
     } catch (e) {
-      await file.delete();
+      if (SessionGate.canWrite(epoch)) file.deleteSync();
       rethrow;
     }
   }

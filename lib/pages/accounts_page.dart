@@ -299,9 +299,7 @@ class _LoginPageState extends State<_LoginPage> {
 
   void login() async {
     if (loading) return;
-    if (!widget.session.check(onStale: () {
-      if (ModalRoute.of(context)?.isCurrent == true) context.pop();
-    })) return;
+    if (!widget.session.check(dismiss: context)) return;
     if (username.isEmpty || password.isEmpty) {
       showToast(message: "不能为空".tl, icon: const Icon(Icons.error_outline));
       return;

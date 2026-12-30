@@ -82,13 +82,19 @@ class SourceSession {
       isCurrent && identical(source?._data['account'], _account);
 
   /// UI entry points call this both at the tap and before committing a draft.
-  bool check({VoidCallback? onStale}) {
+  bool check({VoidCallback? onStale, BuildContext? dismiss}) {
     if (sameAccount) return true;
     if (SessionGate.isSwapping) {
       showToast(message: SessionGate.restoringMessage);
     } else {
       showToast(message: retry);
       onStale?.call();
+      if (dismiss != null && dismiss.mounted) {
+        final route = ModalRoute.of(dismiss);
+        if (route != null && route.isCurrent && !route.isFirst) {
+          route.navigator!.pop();
+        }
+      }
     }
     return false;
   }
@@ -154,11 +160,13 @@ class ComicSource {
       sources.firstWhereOrNull((element) => element.key.hashCode == key);
 
   static Future<void> init() async {
+    final epoch = SessionGate.epoch;
     for (var source in builtInSources) {
       var s = builtIn.firstWhere((e) => e.key == source);
       if (appdata.appSettings.isComicSourceEnabled(source)) {
         sources.add(s);
         await s.loadData();
+        if (!SessionGate.canWrite(epoch)) return;
         s.initData?.call(s);
       } else {
         s.invalidateLogin();
@@ -170,7 +178,7 @@ class ComicSource {
       Directory(path).create();
       return;
     }
-    await _loadCustomSources();
+    if (SessionGate.canWrite(epoch)) await _loadCustomSources();
   }
 
   static String _normalizePath(String path) {
@@ -184,8 +192,8 @@ class ComicSource {
 
   static Future<void> _loadCustomSources({bool onlyMissing = false}) async {
     final dir = Directory("${App.dataPath}/comic_source");
-    if (!await dir.exists()) return;
     final startEpoch = SessionGate.epoch;
+    if (!await dir.exists() || !SessionGate.canWrite(startEpoch)) return;
     final loadedPaths =
         onlyMissing ? sources.map((s) => _normalizePath(s.filePath)).toSet() : null;
     await for (var entity in dir.list()) {
@@ -195,12 +203,11 @@ class ComicSource {
         continue;
       }
       try {
-        var source = await ComicSourceParser()
-            .parse(await entity.readAsString(), entity.absolute.path);
-        if (onlyMissing &&
-            (SessionGate.epoch != startEpoch ||
-                SessionGate.isSwapping ||
-                sources.any((s) => s.key == source.key))) {
+        final script = await entity.readAsString();
+        if (!SessionGate.canWrite(startEpoch)) return;
+        final source = await ComicSourceParser().parse(script, entity.absolute.path);
+        if (!SessionGate.canWrite(startEpoch) ||
+            (onlyMissing && sources.any((s) => s.key == source.key))) {
           return;
         }
         sources.add(source);
@@ -362,12 +369,12 @@ class ComicSource {
     invalidateLogin();
     _attempt = null;
     var file = File("${App.dataPath}/comic_source/$key.data");
-    if (await file.exists()) {
-      data = Map.from(jsonDecode(await file.readAsString()));
-    } else {
-      // The same built-in instance is reused after a restore.
-      data = {};
-    }
+    final epoch = SessionGate.epoch;
+    final saved = await file.exists() ? await file.readAsString() : null;
+    // Built-in instances survive a restore. A late read from a toggle or
+    // settings reload must not replace the new profile.
+    if (!SessionGate.canWrite(epoch)) return;
+    data = saved == null ? {} : Map.from(jsonDecode(saved));
   }
 
   /// It contains the login. Written at once, a backup may be made or restored

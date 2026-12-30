@@ -84,14 +84,14 @@ final nhentai = ComicSource.named(
       final source = ComicSource.find('nhentai');
       if (source == null) return;
       final version = source.loginVersion;
-      final epoch = SessionGate.epoch;
+      final session = SourceSession.of(source);
       var future = Completer<void>();
       nhLogin(() {
         if (!future.isCompleted) future.complete();
       });
       await future.future;
       if (version == source.loginVersion &&
-          SessionGate.canWrite(epoch) &&
+          session.isCurrent &&
           NhentaiNetwork().logged) {
         final saved = await source.saveLogin({'account': 'ok'});
         if (saved.error) throw StateError(saved.errorMessageWithoutNull);
