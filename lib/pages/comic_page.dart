@@ -532,7 +532,7 @@ class _CommentsPageState extends State<_CommentsPage> {
                               widget.data.subId,
                               controller.text,
                               widget.replyId);
-                          if (!mounted) return;
+                          if (!mounted || !context.mounted) return;
                           if (!session.check(dismiss: context)) {
                             setState(() => sending = false);
                             return;
@@ -2002,6 +2002,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
           });
           Res<bool> res = const Res(true);
           for (var id in List.of(selected)) {
+            if (!mounted || !context.mounted) return;
             if (!_session.check(dismiss: context)) {
               setState(() => isAdding = false);
               return;
@@ -2014,7 +2015,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
             } catch (_) {
               res = Res.error("添加收藏失败".tl);
             }
-            if (!mounted) return;
+            if (!mounted || !context.mounted) return;
             if (!_session.check(dismiss: context)) {
               setState(() => isAdding = false);
               return;
