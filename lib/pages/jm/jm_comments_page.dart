@@ -1,3 +1,4 @@
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:pica_comic/network/jm_network/jm_network.dart';
 import 'package:pica_comic/components/components.dart';
 
 class JmCommentsPageLogic extends StateController {
+  final session = SourceSession('jm');
   JmCommentsPageLogic(this.totalComments);
 
   bool loading = true;
@@ -158,9 +160,11 @@ class JmCommentsPage extends StatelessWidget {
                           )),
                           IconButton(
                               onPressed: () async {
+                                if (!logic.session.check(dismiss: context)) return;
                                 showToast(message: "正在发送评论".tl);
                                 var res = await JmNetwork()
                                     .comment(id, logic.controller.text);
+                                if (!context.mounted || !logic.session.check(dismiss: context)) return;
                                 if (res.error) {
                                   showToast(message:  res.errorMessage!);
                                 } else {

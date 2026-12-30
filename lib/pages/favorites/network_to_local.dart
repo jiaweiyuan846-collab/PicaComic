@@ -62,6 +62,7 @@ class LoadComicClass {
 class _ChooseNetworkFolderWidgetState
     extends State<_ChooseNetworkFolderWidget> {
   late final List<FavoriteData> _folders;
+  final _sessions = <String, SourceSession>{};
 
   late List<bool> isExpanded;
 
@@ -77,7 +78,11 @@ class _ChooseNetworkFolderWidgetState
   void initState() {
     var folders = <FavoriteData>[];
     for (var key in appdata.settings[68].split(',')) {
-      folders.add(getFavoriteData(key));
+      final session = SourceSession(key);
+      final data = session.source?.favoriteData;
+      if (data == null) continue;
+      _sessions[key] = session;
+      folders.add(data);
     }
     _folders = folders;
     isExpanded = _folders.map((e) => false).toList();
@@ -174,7 +179,9 @@ class _ChooseNetworkFolderWidgetState
         if (multiFolderData[data.key] == null) {
           if (isExpanded[_folders.indexOf(data)]) {
             data.loadFolders!().then((value) {
+              if (!context.mounted) return;
               if (value.error) {
+                setState(() => isExpanded[_folders.indexOf(data)] = false);
                 showToast(message: "网络错误".tl);
               } else {
                 updater(() {
@@ -204,7 +211,9 @@ class _ChooseNetworkFolderWidgetState
   }
 
   void onConfirm() {
+    if (selected == null) return;
     var key = selected!.split(":").first;
+    if (!_sessions[key]!.check(dismiss: context)) return;
     var folderId = selected!.split(":").last;
     var data = _folders.firstWhere((element) => element.key == key);
     String name;

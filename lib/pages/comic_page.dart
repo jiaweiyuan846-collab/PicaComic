@@ -132,8 +132,9 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
               CustomReadingData(
                 data!.target,
                 data!.title,
-                ComicSource.find(sourceKey)!,
+                ComicSource.find(sourceKey),
                 data!.chapters,
+                sourceKey,
               ),
               0,
               ep + 1,
@@ -173,8 +174,9 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
         CustomReadingData(
           data!.target,
           data!.title,
-          ComicSource.find(sourceKey)!,
+          ComicSource.find(sourceKey),
           data!.chapters,
+          sourceKey,
         ),
         history!.page,
         history.ep,
@@ -190,7 +192,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   }
 
   @override
-  String get source => comicSource!.name;
+  String get source => comicSource?.name ?? sourceKey;
 
   @override
   String get tag => "$key comic page with id: $id";
@@ -254,7 +256,9 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
 
   @override
   void openFavoritePanel() {
+    final session = detailSession;
     favoriteComic(FavoriteComicWidget(
+      session: session,
       havePlatformFavorite:
           comicSource!.favoriteData != null && comicSource!.isLogin,
       needLoadFolderData: comicSource!.favoriteData?.multiFolder ?? false,
@@ -282,6 +286,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
         } else {
           var res = await comicSource!.favoriteData!.addOrDelFavorite!(
               id, folder, true);
+          if (!session.sameAccount) return const Res.error(SourceSession.retry);
           if (!comicSource!.favoriteData!.multiFolder && res.success) {
             logic.favoriteOnPlatform = true;
             update();
@@ -292,7 +297,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
       cancelPlatformFavorite: () async {
         var res =
             await comicSource!.favoriteData!.addOrDelFavorite!(id, '0', false);
-        if (res.success) {
+        if (session.sameAccount && res.success) {
           logic.favoriteOnPlatform = false;
         }
         return res;
@@ -304,7 +309,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
   }
 
   @override
-  ActionFunc? get openComments => comicSource!.commentsLoader != null
+  ActionFunc? get openComments => comicSource?.commentsLoader != null
       ? () {
           showSideBar(App.globalContext!,
               _CommentsPage(data: data!, source: comicSource!),
@@ -313,7 +318,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
       : null;
 
   @override
-  String get downloadedId => downloadManager.generateId(comicSource!.key, id);
+  String get downloadedId => downloadManager.generateId(sourceKey, id);
 }
 
 class _CommentsPage extends StatefulWidget {
@@ -337,10 +342,18 @@ class _CommentsPageState extends State<_CommentsPage> {
   int? maxPage;
   var controller = TextEditingController();
   bool sending = false;
+  late final SourceSession session;
+
+  @override
+  void initState() {
+    super.initState();
+    session = SourceSession.of(widget.source);
+  }
 
   void firstLoad() async {
     var res = await widget.source.commentsLoader!(
         widget.data.comicId, widget.data.subId, 1, widget.replyId);
+    if (!mounted) return;
     if (res.error) {
       setState(() {
         _error = res.errorMessage;
@@ -358,7 +371,9 @@ class _CommentsPageState extends State<_CommentsPage> {
   void loadMore() async {
     var res = await widget.source.commentsLoader!(
         widget.data.comicId, widget.data.subId, _page + 1, widget.replyId);
+    if (!mounted) return;
     if (res.error) {
+      setState(() => maxPage = _page);
       showToast(message: res.errorMessage ?? "Unknown Error");
     } else {
       setState(() {
@@ -437,6 +452,7 @@ class _CommentsPageState extends State<_CommentsPage> {
                   comments: _comments![index].replyCount,
                   onTap: enableReply
                       ? () {
+                          if (!session.check(dismiss: context)) return;
                           showSideBar(
                             context,
                             _CommentsPage(
@@ -504,6 +520,7 @@ class _CommentsPageState extends State<_CommentsPage> {
                       )
                     : IconButton(
                         onPressed: () async {
+                          if (!session.check(dismiss: context)) return;
                           if (controller.text.isEmpty) {
                             return;
                           }
@@ -515,6 +532,11 @@ class _CommentsPageState extends State<_CommentsPage> {
                               widget.data.subId,
                               controller.text,
                               widget.replyId);
+                          if (!mounted) return;
+                          if (!session.check(dismiss: context)) {
+                            setState(() => sending = false);
+                            return;
+                          }
                           if (!b.error) {
                             controller.text = "";
                             setState(() {
@@ -604,6 +626,7 @@ class ComicPageLogic<T extends Object> extends StateController {
   bool showFullEps = false;
   int colorIndex = 0;
   bool? favoriteOnPlatform;
+  SourceSession? session;
   String Function()? _getId;
   bool _requesting = false;
 
@@ -640,6 +663,9 @@ class ComicPageLogic<T extends Object> extends StateController {
   }
 
   void refresh_() {
+    session = null;
+    thumbnailsData = null;
+    favoriteOnPlatform = null;
     data = null;
     message = null;
     loading = true;
@@ -667,6 +693,10 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
   ComicPageLogic<T> get _logic =>
       StateController.find<ComicPageLogic<T>>(tag: tag);
+
+  SourceSession get detailSession => _logic.session!;
+
+  void reloadDetail() => _logic.refresh_();
 
   /// title
   String? get title;
@@ -824,6 +854,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
             _logic.width = constraints.maxWidth;
             _logic.height = constraints.maxHeight;
             if (logic.loading) {
+              logic.session ??= SourceSession(sourceKey);
               logic.get(loadData, loadFavorite, () => id);
               return buildLoading(context);
             } else if (logic.message != null) {
@@ -1211,6 +1242,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
       );
     }
 
+    final session = logic.session!;
+    VoidCallback guarded(VoidCallback action) => () {
+          if (session.check(onStale: logic.refresh_)) action();
+        };
+
     Widget buildItem(String title, IconData icon, VoidCallback onTap,
         [VoidCallback? onLongPress]) {
       return InkWell(
@@ -1273,7 +1309,7 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                   favorite
                       ? Icons.collections_bookmark
                       : Icons.collections_bookmark_outlined,
-                  openFavoritePanel, () {
+                  guarded(openFavoritePanel), () {
                 var folder = appdata.settings[51];
                 if (LocalFavoritesManager().folderNames.contains(folder)) {
                   final res = LocalFavoritesManager()
@@ -1284,10 +1320,10 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
               if (width >= 500) buildItem("下载".tl, Icons.download, checkedDownload),
               if (onLike != null)
                 buildItem(likeCount ?? "喜欢".tl,
-                    isLiked ? Icons.favorite : Icons.favorite_border, onLike!),
+                    isLiked ? Icons.favorite : Icons.favorite_border, guarded(onLike!)),
               if (openComments != null)
                 buildItem(commentsCount ?? "评论".tl, Icons.comment_outlined,
-                    openComments!),
+                    guarded(openComments!)),
               if (searchSimilar != null)
                 buildItem("相似".tl, Icons.search, searchSimilar!),
               if (downloadManager.isExists(downloadedId))
@@ -1722,7 +1758,8 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
 class FavoriteComicWidget extends StatefulWidget {
   const FavoriteComicWidget(
-      {required this.havePlatformFavorite,
+      {this.session,
+      required this.havePlatformFavorite,
       required this.needLoadFolderData,
       required this.localFavoriteItem,
       this.folders = const {},
@@ -1734,6 +1771,8 @@ class FavoriteComicWidget extends StatefulWidget {
       this.cancelPlatformFavoriteWithFolder,
       required this.setFavorite,
       super.key});
+
+  final SourceSession? session;
 
   /// whether this platform has favorites feather
   final bool havePlatformFavorite;
@@ -1776,6 +1815,8 @@ class FavoriteComicWidget extends StatefulWidget {
 }
 
 class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
+  late final SourceSession _session;
+
   // Folder IDs and local names are separate namespaces, even when equal.
   final _selections = [<String>[], <String>[]];
 
@@ -1793,6 +1834,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
 
   @override
   void initState() {
+    _session = widget.session ?? SourceSession();
     LocalFavoritesManager()
         .find(widget.localFavoriteItem.target, widget.localFavoriteItem.type)
         .then((folder) {
@@ -1810,6 +1852,10 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
     try {
       final res = await widget.foldersLoader!();
       if (!mounted) return;
+      if (!_session.sameAccount) {
+        setState(() => _folderError = SourceSession.retry);
+        return;
+      }
       if (res.error) {
         setState(() => _folderError = res.errorMessage ?? "加载失败".tl);
         return;
@@ -1825,19 +1871,19 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
   }
 
   void _retryFolders() {
-    if (!mounted || _folderError == null) return;
+    if (!mounted || _folderError == null || !_session.check(dismiss: context)) return;
     setState(() => _folderError = null);
     _loadFolders();
   }
 
   Future<void> _cancelFavorite([String? folder]) async {
-    if (isAdding) return;
+    if (isAdding || !_session.check(dismiss: context)) return;
     setState(() => isAdding = true);
     try {
       final result = folder == null
           ? await widget.cancelPlatformFavorite!()
           : await widget.cancelPlatformFavoriteWithFolder!(folder);
-      if (!mounted) return;
+      if (!mounted || !_session.check(dismiss: context)) return;
       if (result.error) {
         showToast(message: result.errorMessage ?? "取消收藏失败".tl);
         return;
@@ -1956,6 +2002,10 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
           });
           Res<bool> res = const Res(true);
           for (var id in List.of(selected)) {
+            if (!_session.check(dismiss: context)) {
+              setState(() => isAdding = false);
+              return;
+            }
             if (page == 1 && addedFolders.contains(id)) {
               continue;
             }
@@ -1965,6 +2015,10 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
               res = Res.error("添加收藏失败".tl);
             }
             if (!mounted) return;
+            if (!_session.check(dismiss: context)) {
+              setState(() => isAdding = false);
+              return;
+            }
             if (res.error) break;
             if (page == 1) {
               // Only what failed is added again.
@@ -2017,7 +2071,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
         selected.every((e) => addedFolders.contains(e))) {
       button = Button.filled(
         onPressed: () {
-          if (!validSelection()) return;
+          if (!validSelection() || !_session.check(dismiss: context)) return;
           context.hideMessages();
           try {
             for (var id in selected) {

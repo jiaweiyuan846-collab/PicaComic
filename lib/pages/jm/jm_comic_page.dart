@@ -44,7 +44,9 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
 
   @override
   void openFavoritePanel() {
+    final session = detailSession;
     favoriteComic(FavoriteComicWidget(
+      session: session,
       havePlatformFavorite: jm.isLogin,
       needLoadFolderData: true,
       setFavorite: (b) {
@@ -68,7 +70,7 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
       selectFolderCallback: (folder, page) async {
         if (page == 0) {
           var res = await jmNetwork.favorite(id, folder);
-          if (res.success) {
+          if (session.sameAccount && res.success) {
             data!.favorite = true;
           }
           return res;
@@ -79,7 +81,7 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
       },
       cancelPlatformFavorite: () async {
         var res = await jmNetwork.favorite(id, null);
-        if(res.success) {
+        if (session.sameAccount && res.success) {
           data!.favorite = false;
         }
         return res;

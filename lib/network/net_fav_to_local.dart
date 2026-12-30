@@ -19,7 +19,8 @@ typedef GetFavoriteFunc<T extends Object> = Future<Res<List<T>>> Function(
 typedef ComicToLocalFavoriteFunc<T extends Object> = FavoriteItem Function(T);
 
 Future<List<T>?> getFavorites<T extends Object>(BuildContext context,
-    GetFavoriteFunc<T> getFavoriteFunc, Duration? interval, int? total) async {
+    GetFavoriteFunc<T> getFavoriteFunc, Duration? interval, int? total,
+    {SourceSession? session}) async {
   var comics = <T>[];
 
   Stream<(int, int?)> load() async* {
@@ -28,7 +29,9 @@ Future<List<T>?> getFavorites<T extends Object>(BuildContext context,
     int? announced;
     int? limit = total;
     while (limit == null || current < limit) {
+      if (session?.sameAccount == false) throw SourceSession.retry;
       var res = await getFavoriteFunc(current + 1);
+      if (session?.sameAccount == false) throw SourceSession.retry;
       if (res.error) {
         throw res.errorMessageWithoutNull;
       }
@@ -122,8 +125,10 @@ void startConvert<T extends Object>(
     String key,
     bool agreeSync,
     Object syncData) async {
-  final comics = await getFavorites(context, getFavoriteFunc, interval, null);
-  if (comics == null) return;
+  final session = SourceSession(key);
+  final comics = await getFavorites(context, getFavoriteFunc, interval, null,
+      session: session);
+  if (comics == null || !session.check()) return;
   try {
     LocalFavoritesManager().createFolderWith(
         folderName, comics.map(toLocalFavoriteFunc).toList(),
@@ -145,14 +150,19 @@ void startFolderSync<T extends Object>(
   final syncDataObj = folderSync.syncDataObj;
 
   final loadComicObj = LoadComicClass();
-  final fData = getFavoriteData(key);
+  final session = SourceSession(key);
+  final fData = session.source?.favoriteData;
+  if (fData == null) {
+    showToast(message: SourceSession.retry);
+    return;
+  }
   final total = int.parse(appdata.settings[71]);
   final comics = await getFavorites<BaseComic>(
       context,
       (page) => loadComicObj.loadComic(fData, page, syncDataObj["folderId"]),
       null,
-      total);
-  if (comics == null) return;
+      total, session: session);
+  if (comics == null || !session.check()) return;
   final range = comics.length;
   String direction =
       '1'; // 顺序是放到最前还是最后, 为了保证顺序和网络收藏一致, 默认最前从新到旧, 不过有些网络收藏(绅士漫画)是从旧到新

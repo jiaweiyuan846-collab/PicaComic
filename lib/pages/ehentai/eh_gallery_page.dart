@@ -1,3 +1,4 @@
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'dart:ui' as ui;
@@ -202,6 +203,8 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
   }
 
   void starRating(BuildContext context, Map<String, String> auth) {
+    final session = detailSession;
+    if (!session.check(onStale: reloadDetail)) return;
     if (!ehentai.isLogin) {
       showToast(message: "未登录".tl);
       return;
@@ -235,12 +238,18 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
                               Button.filled(
                                 isLoading: logic.running,
                                 onPressed: () {
+                                  if (!session.check(dismiss: dialogContext)) return;
                                   logic.running = true;
                                   logic.update();
                                   EhNetwork()
                                       .rateGallery(auth, logic.rating.toInt())
                                       .then((b) {
                                     if (!dialogContext.mounted) return;
+                                    if (!session.check(dismiss: dialogContext)) {
+                                      logic.running = false;
+                                      logic.update();
+                                      return;
+                                    }
                                     if (b) {
                                       dialogContext.pop();
                                       showToast(message: "评分成功".tl);
@@ -317,8 +326,12 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
 
   @override
   void download() {
+    final session = detailSession;
+    if (!session.check(onStale: reloadDetail)) return;
     int current = 0;
+    final archive = data?.auth?["archiveDownload"];
     bool loading = true;
+    bool requesting = false;
     ArchiveDownloadInfo? info;
     bool cancelUnlock = false;
 
@@ -328,32 +341,25 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
               child: StatefulBuilder(
                 builder: (context, setState) {
                   void load() async {
-                    if (data?.auth?["archiveDownload"] == null) {
-                      return;
-                    }
-
-                    Res<ArchiveDownloadInfo> res;
-                    if (cancelUnlock) {
-                      cancelUnlock = false;
-                      res = await EhNetwork().cancelAndReloadArchiveInfo(info!);
-                    } else {
-                      res = await EhNetwork().getArchiveDownloadInfo(
-                          data!.auth!["archiveDownload"]!);
-                    }
-                    if (res.error) {
-                      showToast(message: "网络错误".tl);
-                    } else {
-                      info = res.data;
-                      loading = false;
-                      if (context.mounted) {
-                        setState(() {});
+                    if (requesting || archive == null || !session.sameAccount) return;
+                    requesting = true;
+                    try {
+                      final res = cancelUnlock
+                          ? await EhNetwork().cancelAndReloadArchiveInfo(info!)
+                          : await EhNetwork().getArchiveDownloadInfo(archive);
+                      if (!context.mounted || !session.check(dismiss: context)) return;
+                      if (res.error) {
+                        showToast(message: "网络错误".tl);
+                      } else {
+                        info = res.data;
                       }
+                    } finally {
+                      cancelUnlock = requesting = loading = false;
+                      if (context.mounted) setState(() {});
                     }
                   }
 
-                  if (loading) {
-                    load();
-                  }
+                  if (loading) load();
 
                   return Container(
                     width: 350,
@@ -375,7 +381,9 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
                           title: Text("归档下载".tl),
                           shape: Border.all(color: Colors.transparent),
                           children: [
-                            if (loading)
+                            if (!session.sameAccount || archive == null || (!loading && info == null))
+                              Text(!session.sameAccount ? SourceSession.retry : "加载失败".tl)
+                            else if (loading)
                               const CircularProgressIndicator()
                                   .paddingVertical(8)
                                   .toCenter()
@@ -407,6 +415,7 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
                                       title: Text("取消解锁".tl),
                                       subtitle: Text("长按执行此操作".tl),
                                       onLongPress: () {
+                                        if (!session.check(dismiss: context)) return;
                                         setState(() {
                                           cancelUnlock = true;
                                           loading = true;
@@ -419,6 +428,7 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
                         ),
                         FilledButton(
                           onPressed: () {
+                            if (!session.check(dismiss: context)) return;
                             startDownload(current);
                             context.pop();
                           },
@@ -448,7 +458,9 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
 
   @override
   void openFavoritePanel() {
+    final session = detailSession;
     favoriteComic(FavoriteComicWidget(
+      session: session,
       havePlatformFavorite: ehentai.isLogin,
       needLoadFolderData: false,
       folders: Map<String, String>.fromIterable(
@@ -467,7 +479,7 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
           var res = await EhNetwork().favorite(
               data!.auth!["gid"]!, data!.auth!["token"]!,
               id: EhNetwork().folderNames.indexOf(folder).toString());
-          if (res) {
+          if (session.sameAccount && res) {
             data!.favorite = true;
             return const Res(true);
           } else {
@@ -481,7 +493,7 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
       cancelPlatformFavorite: () async {
         var res = await EhNetwork()
             .unfavorite(data!.auth!["gid"]!, data!.auth!["token"]!);
-        if (res) {
+        if (session.sameAccount && res) {
           data!.favorite = false;
           return const Res(true);
         } else {

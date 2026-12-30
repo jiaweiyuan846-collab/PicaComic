@@ -1,3 +1,4 @@
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:html/dom.dart' as dom;
@@ -15,6 +16,7 @@ import 'package:pica_comic/tools/translations.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 class CommentsPageLogic extends StateController {
+  final session = SourceSession('ehentai');
   bool isLoading = true;
   var comments = <Comment>[];
   bool sending = false;
@@ -39,7 +41,14 @@ class CommentsPageLogic extends StateController {
 }
 
 class _EhCommentWidget extends StatefulWidget {
-  const _EhCommentWidget({required this.comment, required this.uploader, required this.auth});
+  const _EhCommentWidget({
+    required this.comment,
+    required this.uploader,
+    required this.auth,
+    required this.session,
+  });
+
+  final SourceSession session;
 
   final Comment comment;
 
@@ -61,13 +70,18 @@ class _EhCommentWidgetState extends State<_EhCommentWidget> {
   bool isVoteDown = false;
 
   void voteUp() async {
-    if(isVoteUp || isVoteDown){
+    if (isVoteUp || isVoteDown || !widget.session.check(dismiss: context)) {
       return;
     }
     setState(() {
       isVoteUp = true;
     });
     var res = await EhNetwork().voteComment(widget.auth, comment.id, true);
+    if (!mounted) return;
+    if (!widget.session.check(dismiss: context)) {
+      setState(() => isVoteUp = false);
+      return;
+    }
     if(res.success){
       var isCancel = comment.voteUP == true;
       comment.voteUP = isCancel ? null : true;
@@ -84,13 +98,18 @@ class _EhCommentWidgetState extends State<_EhCommentWidget> {
   }
 
   void voteDown() async {
-    if(isVoteUp || isVoteDown){
+    if (isVoteUp || isVoteDown || !widget.session.check(dismiss: context)) {
       return;
     }
     setState(() {
       isVoteDown = true;
     });
     var res = await EhNetwork().voteComment(widget.auth, comment.id, false);
+    if (!mounted) return;
+    if (!widget.session.check(dismiss: context)) {
+      setState(() => isVoteDown = false);
+      return;
+    }
     if(res.success){
       var isCancel = comment.voteUP == false;
       comment.voteUP = isCancel ? null : false;
@@ -232,6 +251,7 @@ class CommentsPage extends StatelessWidget {
                         childCount: logic.comments.length, (context, index) {
                       var comment = logic.comments[index];
                       return _EhCommentWidget(
+                        session: logic.session,
                         comment: comment,
                         uploader: uploader,
                         auth: auth,
@@ -296,6 +316,7 @@ class CommentsPage extends StatelessWidget {
                       )
                     : IconButton(
                         onPressed: () async {
+                          if (!logic.session.check(dismiss: context)) return;
                           var content = logic.controller.text;
                           if (content.isEmpty) {
                             showToast(message: "请输入评论".tl);
@@ -305,6 +326,12 @@ class CommentsPage extends StatelessWidget {
                           logic.update();
                           var b = await EhNetwork()
                               .comment(logic.controller.text, url);
+                          if (!context.mounted) return;
+                          if (!logic.session.check(dismiss: context)) {
+                            logic.sending = false;
+                            logic.update();
+                            return;
+                          }
                           if (b.success) {
                             logic.controller.text = "";
                             logic.sending = false;

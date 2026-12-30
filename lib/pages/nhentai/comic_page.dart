@@ -49,7 +49,9 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
 
   @override
   void openFavoritePanel() {
+    final session = detailSession;
     favoriteComic(FavoriteComicWidget(
+      session: session,
       havePlatformFavorite: NhentaiNetwork().logged,
       needLoadFolderData: false,
       favoriteOnPlatform: data!.favorite,
@@ -65,7 +67,7 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
       selectFolderCallback: (folder, page) async {
         if (page == 0) {
           var res = await NhentaiNetwork().favoriteComic(id, data!.token);
-          if (res.success) {
+          if (session.sameAccount && res.success) {
             data!.favorite = true;
           }
           return res;
@@ -85,7 +87,7 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
       },
       cancelPlatformFavorite: () async {
         var res = await NhentaiNetwork().unfavoriteComic(id, data!.token);
-        if(res.success) {
+        if (session.sameAccount && res.success) {
           data!.favorite = false;
         }
         return res;

@@ -24,7 +24,9 @@ class HtComicPage extends BaseComicPage<HtComicInfo> {
 
   @override
   void openFavoritePanel() {
+    final session = detailSession;
     favoriteComic(FavoriteComicWidget(
+      session: session,
       havePlatformFavorite: htManga.isLogin,
       needLoadFolderData: true,
       foldersLoader: () => HtmangaNetwork().getFolders(),

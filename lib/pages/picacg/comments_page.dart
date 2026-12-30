@@ -1,3 +1,4 @@
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/tools/translations.dart';
 
 class CommentsPageLogic extends StateController {
+  final session = SourceSession('picacg');
   bool isLoading = true;
   var comments = Comments([], "", 0, 0);
   bool sending = false;
@@ -74,6 +76,7 @@ class CommentsPage extends StatelessWidget {
                       level: comment.level,
                       time: subInfo,
                       like: () {
+                        if (!logic.session.check(dismiss: context)) return;
                         network.likeOrUnlikeComment(comment.id);
                         comment.isLiked = !comment.isLiked;
                         comment.isLiked ? comment.likes++ : comment.likes--;
@@ -82,7 +85,11 @@ class CommentsPage extends StatelessWidget {
                       likes: comment.likes,
                       liked: comment.isLiked,
                       comments: comment.reply,
-                      onTap: () => showReply(context, comment.id, comment),
+                      onTap: () {
+                        if (logic.session.check(dismiss: context)) {
+                          showReply(context, comment.id, comment);
+                        }
+                      },
                     );
                   })),
                   if (logic.comments.loaded != logic.comments.pages &&
@@ -138,6 +145,7 @@ class CommentsPage extends StatelessWidget {
                                 )
                               : IconButton(
                                   onPressed: () async {
+                                    if (!logic.session.check(dismiss: context)) return;
                                     if (logic.controller.text.length < 2) {
                                       showToast(message: "评论至少需要2个字".tl);
                                       return;
@@ -146,6 +154,12 @@ class CommentsPage extends StatelessWidget {
                                     logic.update();
                                     var b = await network.comment(
                                         id, logic.controller.text, false);
+                                    if (!context.mounted) return;
+                                    if (!logic.session.check(dismiss: context)) {
+                                      logic.sending = false;
+                                      logic.update();
+                                      return;
+                                    }
                                     if (b) {
                                       logic.controller.text = "";
                                       logic.sending = false;
@@ -203,6 +217,7 @@ void showComments(BuildContext context, String id) {
 }
 
 class ReplyPageLogic extends StateController {
+  final session = SourceSession('picacg');
   bool isLoading = true;
   var comments = Reply("", 0, 1, []);
   bool sending = false;
@@ -290,6 +305,7 @@ class ReplyPage extends StatelessWidget {
                       level: comment.level,
                       time: subInfo,
                       like: () {
+                        if (!commentsPageLogic.session.check(dismiss: context)) return;
                         network.likeOrUnlikeComment(comment.id);
                         comment.isLiked = !comment.isLiked;
                         comment.isLiked ? comment.likes++ : comment.likes--;
@@ -353,6 +369,7 @@ class ReplyPage extends StatelessWidget {
                                 )
                               : IconButton(
                                   onPressed: () async {
+                                    if (!commentsPageLogic.session.check(dismiss: context)) return;
                                     if (commentsPageLogic
                                             .controller.text.length <
                                         2) {
@@ -365,6 +382,12 @@ class ReplyPage extends StatelessWidget {
                                         id,
                                         commentsPageLogic.controller.text,
                                         true);
+                                    if (!context.mounted) return;
+                                    if (!commentsPageLogic.session.check(dismiss: context)) {
+                                      commentsPageLogic.sending = false;
+                                      commentsPageLogic.update();
+                                      return;
+                                    }
                                     if (b) {
                                       commentsPageLogic.controller.text = "";
                                       commentsPageLogic.sending = false;

@@ -13,19 +13,34 @@ class NetworkFavoritePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return data.multiFolder
-        ? _MultiFolderFavoritesPage(data)
-        : _NormalFavoritePage(data);
+    final initial = SourceSession(data.key);
+    return ValueListenableBuilder<int>(
+      valueListenable: SessionGate.restored,
+      builder: (context, epoch, _) {
+        final session = SourceSession(data.key);
+        final current = session.source?.favoriteData ??
+            (initial.source == null && initial.epoch == epoch ? data : null);
+        if (current == null) return const Center(child: Text(SourceSession.retry));
+        return KeyedSubtree(
+          key: ValueKey(epoch),
+          child: current.multiFolder
+              ? _MultiFolderFavoritesPage(current, session)
+              : _NormalFavoritePage(current, session),
+        );
+      },
+    );
   }
 }
 
 class _NormalFavoritePage extends ComicsPage<BaseComic> {
-  const _NormalFavoritePage(this.data);
+  const _NormalFavoritePage(this.data, this.session);
 
+  final SourceSession session;
   final FavoriteData data;
 
   @override
   Future<Res<List<BaseComic>>> getComics(int i) {
+    if (!session.isCurrent) return Future.value(const Res.error(SourceSession.retry));
     return data.loadComic(i);
   }
 
@@ -46,10 +61,11 @@ class _NormalFavoritePage extends ComicsPage<BaseComic> {
           "取消收藏".tl,
           Icons.playlist_remove_outlined,
           (id) async {
-            if (id == null) return;
+            if (id == null || !session.check()) return;
             final dialog = showLoadingDialog(App.globalContext!);
             try {
               final res = await data.addOrDelFavorite!(id, "0", false);
+              if (!session.check()) return;
               if (res.error || !res.data) {
                 showToast(message: res.errorMessage ?? "取消收藏失败".tl);
                 return;
@@ -69,8 +85,9 @@ class _NormalFavoritePage extends ComicsPage<BaseComic> {
 }
 
 class _MultiFolderFavoritesPage extends StatefulWidget {
-  const _MultiFolderFavoritesPage(this.data);
+  const _MultiFolderFavoritesPage(this.data, this.session);
 
+  final SourceSession session;
   final FavoriteData data;
 
   @override
@@ -108,7 +125,8 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
   }
 
   void openFolder(String key, String title) {
-    context.to(() => _FavoriteFolder(widget.data, key, title));
+    if (!widget.session.check()) return;
+    context.to(() => _FavoriteFolder(widget.data, widget.session, key, title));
   }
 
   @override
@@ -134,12 +152,14 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
               if (widget.data.allFavoritesId != null) {
                 if (i == 0) {
                   return _FolderTile(
+                      session: widget.session,
                       name: "全部".tl,
                       onTap: () =>
                           openFolder(widget.data.allFavoritesId!, "全部".tl));
                 } else {
                   i--;
                   return _FolderTile(
+                    session: widget.session,
                     name: folders![keys[i]]!,
                     onTap: () => openFolder(keys[i], folders![keys[i]]!),
                     deleteFolder: widget.data.deleteFolder == null
@@ -150,6 +170,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                 }
               } else {
                 return _FolderTile(
+                  session: widget.session,
                   name: folders![keys[i]]!,
                   onTap: () => openFolder(keys[i], folders![keys[i]]!),
                   deleteFolder: widget.data.deleteFolder == null
@@ -180,10 +201,12 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                       ],
                     ),
                     onPressed: () {
+                      if (!widget.session.check()) return;
+                      final page = widget;
                       showDialog(
                           context: context,
                           builder: (context) {
-                            return _CreateFolderDialog(widget.data, _reload);
+                            return _CreateFolderDialog(page.data, page.session, _reload);
                           });
                     },
                   ),
@@ -198,10 +221,13 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
 
 class _FolderTile extends StatelessWidget {
   const _FolderTile(
-      {required this.name,
+      {required this.session,
+      required this.name,
       required this.onTap,
       this.deleteFolder,
       this.updateState});
+
+  final SourceSession session;
 
   final String name;
 
@@ -261,6 +287,7 @@ class _FolderTile extends StatelessWidget {
   }
 
   void onDeleteFolder(BuildContext context) {
+    if (!session.check()) return;
     showDialog(
         context: context,
         builder: (context) {
@@ -272,10 +299,12 @@ class _FolderTile extends StatelessWidget {
                   onPressed: () => App.globalBack(), child: Text("取消".tl)),
               TextButton(
                   onPressed: () async {
+                    if (!session.check(dismiss: context)) return;
                     context.pop();
                     showToast(message: "正在删除收藏夹".tl);
                     try {
                       final res = await deleteFolder!();
+                      if (!session.check()) return;
                       if (res.error || !res.data) {
                         showToast(message: res.errorMessage ?? "删除失败".tl);
                         return;
@@ -295,8 +324,9 @@ class _FolderTile extends StatelessWidget {
 }
 
 class _CreateFolderDialog extends StatefulWidget {
-  const _CreateFolderDialog(this.data, this.updateState);
+  const _CreateFolderDialog(this.data, this.session, this.updateState);
 
+  final SourceSession session;
   final FavoriteData data;
 
   final void Function() updateState;
@@ -318,7 +348,7 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
   }
 
   Future<void> _submit() async {
-    if (loading) return;
+    if (loading || !widget.session.check(dismiss: context)) return;
     setState(() => loading = true);
     Res<bool> result;
     try {
@@ -327,6 +357,10 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
       result = Res.error("添加收藏失败".tl);
     }
     if (!mounted || ModalRoute.of(context)?.isActive == false) return;
+    if (!widget.session.check(dismiss: context)) {
+      setState(() => loading = false);
+      return;
+    }
     if (result.error || result.dataOrNull != true) {
       setState(() => loading = false);
       showToast(message: result.errorMessage ?? "添加收藏失败".tl);
@@ -383,8 +417,9 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
 }
 
 class _FavoriteFolder extends ComicsPage<BaseComic> {
-  const _FavoriteFolder(this.data, this.folderID, this.title);
+  const _FavoriteFolder(this.data, this.session, this.folderID, this.title);
 
+  final SourceSession session;
   final FavoriteData data;
 
   final String folderID;
@@ -394,6 +429,7 @@ class _FavoriteFolder extends ComicsPage<BaseComic> {
 
   @override
   Future<Res<List<BaseComic>>> getComics(int i) {
+    if (!session.sameAccount) return Future.value(const Res.error(SourceSession.retry));
     return data.loadComic(i, folderID);
   }
 
@@ -410,12 +446,13 @@ class _FavoriteFolder extends ComicsPage<BaseComic> {
     return [
       ComicTileMenuOption("取消收藏".tl, Icons.playlist_remove_outlined,
           (id) async {
-        if (id == null) return;
+        if (id == null || !session.check()) return;
         final page = StateController.findOrNull<ComicsPageLogic<BaseComic>>(
             tag: tag);
         final dialog = showLoadingDialog(App.globalContext!);
         try {
           final result = await change(id, folderID, false);
+          if (!session.check()) return;
           // JM returns the resulting favorite state. Removal must yield false.
           if (result.error || result.dataOrNull != false) {
             showToast(message: result.errorMessage ?? "取消收藏失败".tl);

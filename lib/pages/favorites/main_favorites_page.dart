@@ -25,7 +25,10 @@ class FavoritesPageController extends StateController {
 
   bool selectingFolder = true;
 
-  FavoriteData? networkData;
+  String? _networkKey;
+  FavoriteData? get networkData =>
+      _networkKey == null ? null : getFavoriteDataOrNull(_networkKey!);
+  set networkData(FavoriteData? value) => _networkKey = value?.key;
 
   var selectedComics = <FavoriteItem>[];
 
@@ -81,9 +84,12 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
 
   @override
   Widget build(BuildContext context) {
-    return StateBuilder<FavoritesPageController>(builder: (controller) {
-      return buildPage(context);
-    });
+    return ValueListenableBuilder<int>(
+      valueListenable: SessionGate.restored,
+      builder: (context, epoch, _) => StateBuilder<FavoritesPageController>(
+        builder: (controller) => buildPage(context),
+      ),
+    );
   }
 
   Widget buildPage(BuildContext context) {
@@ -335,8 +341,10 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
       ),
       delegate: SliverChildBuilderDelegate((context, index) {
         final data = folders.elementAt(index);
+        final session = SourceSession(data?.key);
         return InkWell(
           onTap: () {
+            if (!session.check(onStale: controller.update)) return;
             controller.current = data?.title;
             controller.isNetwork = true;
             controller.selectingFolder = false;
@@ -476,8 +484,10 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
     if (controller.current == null) {
       return const SizedBox();
     } else if (controller.isNetwork!) {
+      final data = controller.networkData;
+      if (data == null) return const Center(child: Text(SourceSession.retry));
       return NetworkFavoritePage(
-        controller.networkData!,
+        data,
         key: Key(controller.current ?? ""),
       );
     } else {

@@ -43,7 +43,9 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
 
   @override
   void openFavoritePanel() {
+    final session = detailSession;
     favoriteComic(FavoriteComicWidget(
+      session: session,
       havePlatformFavorite: picacg.isLogin,
       needLoadFolderData: false,
       folders: const {"Picacg": "Picacg"},
@@ -58,7 +60,7 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
       },
       cancelPlatformFavorite: () async {
         var res = await network.favouriteOrUnfavouriteComic(id);
-        if(res) {
+        if (session.sameAccount && res) {
           data!.isFavourite = false;
           return const Res(true);
         }
@@ -67,7 +69,7 @@ class PicacgComicPage extends BaseComicPage<ComicItem> {
       selectFolderCallback: (name, p) async {
         if (p == 0) {
           var res = await network.favouriteOrUnfavouriteComic(id);
-          if(res) {
+          if (session.sameAccount && res) {
             data!.isFavourite = true;
             update();
             return const Res(true);
