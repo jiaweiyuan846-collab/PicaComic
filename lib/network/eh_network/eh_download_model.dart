@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:math';
 import 'package:pica_comic/base.dart';
-import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
+import 'archive_approval.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -89,7 +89,8 @@ class EhDownloadingItem extends DownloadingItem{
       super.id,
       this.downloadType,
       {super.type = DownloadType.ehentai}
-  );
+  ) : _approval = EhArchiveApproval.confirm(
+            gallery.auth?['archiveDownload'], downloadType);
 
   ///画廊模型
   final Gallery gallery;
@@ -125,6 +126,7 @@ class EhDownloadingItem extends DownloadingItem{
   Map<String, dynamic> toMap() => {
     "gallery": gallery.toJson(),
     "downloadType": downloadType,
+    if (_approval != null) "archiveApproval": _approval,
     "_downloadLink": _downloadLink,
     "_currentBytes": _currentBytes,
     "_totalBytes": _totalBytes,
@@ -206,7 +208,10 @@ class EhDownloadingItem extends DownloadingItem{
   // An unlock can spend account credits. Its authorization belongs to the
   // queued item, not to whichever profile is active when it reaches the head.
   // Already unlocked archives and individual images only need reads.
-  final _unlockSession = SourceSession('ehentai');
+  final String? _approval;
+
+  bool _approved() => EhArchiveApproval.matches(
+      _approval, gallery.auth?['archiveDownload'], downloadType);
 
   int _currentSpeed = 0;
 
@@ -240,18 +245,15 @@ class EhDownloadingItem extends DownloadingItem{
       try{
         await downloadCover();
         if (run != _run) return;
-        if(gallery.auth?["archiveDownload"] == null){
-          throw "No archive download link";
-        }
-        if(_downloadLink == null) {
-          if (!_unlockSession.check()) {
+        if (_downloadLink == null) {
+          if (!_approved()) {
             onError?.call();
             return;
           }
           var res = await EhNetwork().getArchiveDownloadLink(
-              gallery.auth!["archiveDownload"]!, downloadType);
+              gallery.auth!["archiveDownload"]!, downloadType, approved: _approved);
           if (run != _run) return;
-          if (!_unlockSession.check()) {
+          if (!_approved()) {
             onError?.call();
             return;
           }
@@ -285,7 +287,7 @@ class EhDownloadingItem extends DownloadingItem{
       }
       catch(e, s){
         if (run != _run) return;
-        log("$e\n$s", "Download", LogLevel.error);
+        log("Archive download failed (${e.runtimeType})\n$s", "Download", LogLevel.error);
         onError?.call();
         return;
       }
@@ -368,6 +370,7 @@ class EhDownloadingItem extends DownloadingItem{
         _currentBytes = map["_currentBytes"],
         _totalBytes = map["_totalBytes"],
         _downloadLink = map["_downloadLink"],
+        _approval = map['archiveApproval'] is String ? map['archiveApproval'] : null,
         super.fromMap(map, whenFinish, whenError, updateInfo) {
     if (map['archiveParts'] case List parts) {
       _newArchiveParts.addAll(_parts.where(parts.contains));

@@ -65,7 +65,12 @@ class SourceSession {
 
   SourceSession._(this._sourceKey, this.source)
       : _account = source?._data['account'],
+        _ehProfile = source?.key == 'ehentai' ? source?._data : null,
         epoch = SessionGate.restored.value;
+
+  // EH publishes the same 'ok' marker for every sign-in. The profile is
+  // replaced on login/logout even when the marker is identical.
+  final Object? _ehProfile;
 
   static const retry = '数据刚恢复，请重试';
   final int epoch;
@@ -79,7 +84,8 @@ class SourceSession {
       (_sourceKey == null || identical(ComicSource.find(_sourceKey), source));
 
   bool get sameAccount =>
-      isCurrent && identical(source?._data['account'], _account);
+      isCurrent && identical(source?._data['account'], _account) &&
+      (_ehProfile == null || identical(_ehProfile, source?._data));
 
   bool canSend() => sameAccount;
 

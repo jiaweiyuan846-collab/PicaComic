@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:pica_comic/network/eh_network/archive_approval.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/comic_source/comic_source.dart' show SessionGate, SourceSession;
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -448,6 +449,7 @@ class _LoginJar extends CookieJarSql implements SingleInstanceCookieJar {
         throw StateError('Failed to save login');
       }
       try {
+        EhArchiveApproval.revoke();
         db.execute('COMMIT');
       } catch (_) {
         ehentai.data = previous;

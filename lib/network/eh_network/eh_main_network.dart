@@ -14,6 +14,7 @@ import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
+import 'archive_approval.dart';
 import 'package:pica_comic/network/eh_network/get_gallery_id.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -116,6 +117,7 @@ class EhNetwork {
     for (final host in _sessionHosts) {
       cookieJar.deleteUri(Uri.https(host));
     }
+    EhArchiveApproval.revoke();
   }
 
   ///设置请求cookie
@@ -267,8 +269,16 @@ class EhNetwork {
     String url,
     dynamic data, {
     Map<String, String>? headers,
+  }) => _post(url, data, headers: headers);
+
+  Future<Res<String>> _post(
+    String url,
+    dynamic data, {
+    Map<String, String>? headers,
+    bool Function()? approved,
   }) async {
     final session = SourceSession('ehentai');
+    bool maySend() => session.sameAccount && (approved?.call() ?? true);
     await getCookies(true, url);
     await setNetworkProxy(); //更新代理
     var options = BaseOptions(
@@ -280,10 +290,10 @@ class EhNetwork {
         headers: {"user-agent": webUA, ...?headers});
 
     var dio = logDio(options);
-    dio.interceptors.add(CookieManagerSql(cookieJar));
+    dio.interceptors.add(CookieManagerSql(cookieJar, canSave: (_) => maySend()));
     try {
       var res = await dio.post<String>(url, data: data,
-          options: Options(extra: {AppHttpAdapter.canSend: session.canSend}));
+          options: Options(extra: {AppHttpAdapter.canSend: maySend}));
       return Res(res.data ?? "");
     } on DioException catch (e) {
       String? message;
@@ -1202,13 +1212,14 @@ class EhNetwork {
     }
   }
 
-  Future<Res<String>> getArchiveDownloadLink(String apiUrl, int type) async{
+  Future<Res<String>> getArchiveDownloadLink(String apiUrl, int type,
+      {required bool Function() approved}) async {
     final session = SourceSession('ehentai');
     try {
       var data = type == 1
           ? "dltype=org&dlcheck=Download+Original+Archive"
           : "dltype=res&dlcheck=Download+Resample+Archive";
-      var res = await post(apiUrl, data, headers: {
+      var res = await _post(apiUrl, data, approved: approved, headers: {
         "content-type": "application/x-www-form-urlencoded",
       });
       if (res.error) {
