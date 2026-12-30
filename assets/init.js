@@ -367,8 +367,7 @@ let Network = {
 };
 
 function _createScopedNetwork(instanceId) {
-    return {
-        __proto__: Network,
+    const scoped = {
         fetchBytes(method, url, headers, data) {
             return Network.fetchBytes(method, url, headers, data, instanceId);
         },
@@ -385,6 +384,11 @@ function _createScopedNetwork(instanceId) {
             return Network.deleteCookies(url, instanceId);
         },
     };
+    // Keep the instance-bound sender even when scripts copy or detach a verb.
+    for (const verb of ['get', 'post', 'put', 'patch', 'delete']) {
+        scoped[verb] = Network[verb].bind(scoped);
+    }
+    return scoped;
 }
 
 /**
