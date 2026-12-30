@@ -29,6 +29,7 @@ class JmSettings extends StatefulWidget {
   ];
 
   static void updateApiDomains([bool showLoading = false]) async {
+    final session = SourceSession('jm');
     var title = "";
     var msg = "";
     List<String> domains = builtInApiDomains;
@@ -42,18 +43,23 @@ class JmSettings extends StatefulWidget {
       domains = res.data;
     }
     controller?.close();
+    if (!session.check()) return;
     for (String domain in domains) {
         msg += "${"域名".tl}${domains.indexOf(domain) + 1}: $domain\n";
     }
     msg = msg.trim();
     showConfirmDialog(App.globalContext!, title, msg, () async {
+      if (!session.check()) return;
       appdata.appSettings.jmApiDomains = domains;
       await updateAppVersionCode();
+      if (!session.check()) return;
       JmNetwork().loginFromAppdata();
     });
   }
 
   static void daily([bool showLoading = false]) async {
+    final session = SourceSession('jm');
+    if (!session.check()) return;
     if (!jm.isLogin && showLoading) {
       showToast(message: "未登录".tl);
       return;
@@ -61,14 +67,16 @@ class JmSettings extends StatefulWidget {
     var controller = showLoading ? showLoadingDialog(App.globalContext!) : null;
     var res = await JmNetwork().dailyChk();
     controller?.close();
+    if (!session.check()) return;
     var title = res.success ? "签到成功".tl : "签到失败".tl;
     var msg = res.success ? "${res.subData}".tl : res.errorMessage;
     if (showLoading) showDialogMessage(App.globalContext!, title, msg!);
   }
 
   static Future<void> updateAppVersionCode() async {
+    final session = SourceSession('jm');
     var res = await JmNetwork().getAppVersionCode();
-    if (!res.error) {
+    if (!res.error && session.sameAccount) {
       appdata.settings[89] = res.data;
       appdata.updateSettings();
     }
@@ -81,6 +89,7 @@ class _JmSettingsState extends State<JmSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final session = SourceSession('jm');
     return Column(
       children: [
         ListTile(
@@ -93,6 +102,7 @@ class _JmSettingsState extends State<JmSettings> {
           trailing: Switch(
             value: autoSelectStream,
             onChanged: (b){
+              if (!session.check()) return;
               b ? appdata.settings[15] = "1" : appdata.settings[15] = "0";
               setState(() {
                 autoSelectStream = b;
@@ -115,6 +125,7 @@ class _JmSettingsState extends State<JmSettings> {
                   "分流1".tl,"分流2".tl,"分流3".tl,"分流4".tl,
                 ],
                 onChange: (i){
+                  if (!session.check()) return;
                   appdata.settings[17] = i.toString();
                   appdata.updateSettings();
                   JmNetwork().loginFromAppdata();
@@ -132,6 +143,7 @@ class _JmSettingsState extends State<JmSettings> {
               "分流1".tl,"分流2".tl,"分流3".tl,"分流4".tl
             ],
             onChange: (i){
+              if (!session.check()) return;
               appdata.settings[37] = i.toString();
               appdata.updateSettings();
               if (jm.isLogin) JmNetwork().updateImgUrl(i + 1);
@@ -148,6 +160,7 @@ class _JmSettingsState extends State<JmSettings> {
               "最新收藏".tl, "最新更新".tl
             ],
             onChange: (i){
+              if (!session.check()) return;
               appdata.settings[42] = i.toString();
               appdata.updateSettings();
             },
@@ -156,17 +169,22 @@ class _JmSettingsState extends State<JmSettings> {
         ListTile(
           leading: const Icon(Icons.update_outlined),
           title: Text("更新API域名".tl),
-          onTap: () => JmSettings.updateApiDomains(true),
+          onTap: () {
+            if (session.check()) JmSettings.updateApiDomains(true);
+          },
           trailing: const Icon(Icons.arrow_right),
         ),
         ListTile(
           leading: const Icon(Icons.today),
           title: Text("自动签到".tl),
           subtitle: Text("勾选启用, 点击测试".tl),
-          onTap: () => JmSettings.daily(true),
+          onTap: () {
+            if (session.check()) JmSettings.daily(true);
+          },
           trailing: Switch(
             value: autoCheckIn,
             onChanged: (b){
+              if (!session.check()) return;
               b ? appdata.settings[88] = "1" : appdata.settings[88] = "0";
               setState(() {
                 autoCheckIn = b;

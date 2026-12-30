@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart'
-    show LoginAttempt, SessionGate;
+    show LoginAttempt, SessionGate, SourceSession;
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/network/webdav.dart';
@@ -92,6 +92,7 @@ class MainPageState extends State<MainPage> {
       ];
 
   void _login({bool retried = false}) {
+    final session = SourceSession('picacg');
     network.updateProfile().then((res) {
       if (res.error) {
         final msg = res.errorMessage;
@@ -109,6 +110,7 @@ class MainPageState extends State<MainPage> {
         }
         showToast(message: res.errorMessageWithoutNull);
       } else {
+        if (!session.sameAccount) return;
         //检查是否打卡
         if (network.user?.isPunched == false && appdata.settings[6] == "1") {
           if (App.isMobile) {
@@ -116,7 +118,7 @@ class MainPageState extends State<MainPage> {
           } else {
             network.user?.isPunched = true;
             network.punchIn().then((b) {
-              if (b) {
+              if (b && session.sameAccount) {
                 showToast(message: "打卡成功".tl);
                 network.user?.exp += 10;
               }

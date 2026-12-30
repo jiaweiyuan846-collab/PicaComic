@@ -12,7 +12,7 @@ import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/jm.dart';
 import 'package:pica_comic/comic_source/comic_source.dart'
-    show ComicSource, LoginAttempt, SessionGate;
+    show ComicSource, LoginAttempt, SessionGate, SourceSession;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -435,6 +435,7 @@ class JmNetwork {
 
   Future<void> updateImgUrl(int index) async {
     final pending = _pending;
+    final session = SourceSession('jm');
     final previous = appdata.settings[86];
     try {
       // This request already follows a login. A second refusal is final.
@@ -449,10 +450,12 @@ class JmNetwork {
         pending.image = host;
         return;
       }
+      if (!session.sameAccount) return;
       appdata.settings[86] = host;
       await appdata.updateSettings();
     } catch (e) {
       if (pending != null) rethrow;
+      if (!session.sameAccount) return;
       appdata.settings[86] = previous;
       LogManager.addLog(LogLevel.error, "Network",
           "Failed to update image settings (${e.runtimeType})");
@@ -906,6 +909,7 @@ class JmNetwork {
     }
     if (appdata.settings[88] == "1") {
       var res = await dailyChk(afterLogin: true);
+      if (!attempt.isCurrent) return attempt.invalidResult;
       LogManager.addLog(
           res.error ? LogLevel.error : LogLevel.info,
           "Network",
@@ -1024,12 +1028,15 @@ class JmNetwork {
 
   ///收藏漫画, 如果folder为null, 则为取消收藏
   Future<Res<bool>> favorite(String id, String? folder) async {
+    final session = SourceSession('jm');
+    if (!session.sameAccount) return const Res.error(SessionGate.restoringMessage);
     final adding = folder != null;
     // The endpoint toggles the flag. Only a confirmed opposite state
     // warrants another toggle.
     for (var attempt = 0; attempt < 2; attempt++) {
       final res = await post("$baseUrl/favorite", "aid=$id&$baseData");
       if (res.error) return Res.fromErrorRes(res);
+      if (!session.sameAccount) return const Res.error(SourceSession.retry);
       final data = res.dataOrNull;
       final type = data is Map ? data['type'] : null;
       if (type != 'add' && type != 'del') {
@@ -1039,6 +1046,7 @@ class JmNetwork {
       if (folder != null && folder != '0') {
         final moved = await moveToFolder(id, folder);
         if (moved.error) return Res.fromErrorRes(moved);
+        if (!session.sameAccount) return const Res.error(SourceSession.retry);
       }
       return Res(adding);
     }
@@ -1190,10 +1198,13 @@ class JmNetwork {
   }
 
   Future<Res<bool>> dailyChk({bool afterLogin = false}) async {
+    final session = SourceSession('jm');
+    if (!session.sameAccount) return const Res.error(SessionGate.restoringMessage);
     try {
       var res = await get(
           "$baseUrl/daily?user_id=${jm.data['id']}", isRetry: afterLogin);
-      var dailyId = res.data['daily_id'];
+      if (!session.sameAccount) return const Res.error(SourceSession.retry);
+      var dailyId = res.dataOrNull?['daily_id'];
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
       } else if (dailyId == null) {
@@ -1203,6 +1214,7 @@ class JmNetwork {
           "$baseUrl/daily_chk",
           "user_id=${jm.data['id']}&daily_id=$dailyId&"
       );
+      if (!session.sameAccount) return const Res.error(SourceSession.retry);
       String msg = res.data['msg'];
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
