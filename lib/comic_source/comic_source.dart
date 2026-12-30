@@ -55,6 +55,45 @@ typedef GetImageLoadingConfigFunc = Map<String, dynamic> Function(
 typedef GetThumbnailLoadingConfigFunc = Map<String, dynamic> Function(
     String imageKey)?;
 
+/// Snapshot the session that produced a page, form or menu. Never resolve a
+/// stale callback by key alone: built-ins reuse objects and scripts reuse keys.
+class SourceSession {
+  SourceSession([String? key])
+      : this._(key, key == null ? null : ComicSource.find(key));
+
+  SourceSession.of(ComicSource source) : this._(source.key, source);
+
+  SourceSession._(this._sourceKey, this.source)
+      : _account = source?._data['account'],
+        epoch = SessionGate.restored.value;
+
+  static const retry = '数据刚恢复，请重试';
+  final int epoch;
+  final String? _sourceKey;
+  final ComicSource? source;
+  final Object? _account;
+
+  bool get isCurrent =>
+      !SessionGate.isSwapping &&
+      SessionGate.epoch == epoch &&
+      (_sourceKey == null || identical(ComicSource.find(_sourceKey), source));
+
+  bool get sameAccount =>
+      isCurrent && identical(source?._data['account'], _account);
+
+  /// UI entry points call this both at the tap and before committing a draft.
+  bool check({VoidCallback? onStale}) {
+    if (sameAccount) return true;
+    if (SessionGate.isSwapping) {
+      showToast(message: SessionGate.restoringMessage);
+    } else {
+      showToast(message: retry);
+      onStale?.call();
+    }
+    return false;
+  }
+}
+
 /// One sign-in may publish its result only while its account and source
 /// are still current. Replacing credentials, restoring or logging out
 /// invalidates any older request, including a sign-in for the same name.
@@ -259,10 +298,12 @@ class ComicSource {
   // Invalidate requests immediately. Revoke sessions only once the caller
   // has persisted the logout and no newer login has started.
   void Function() beginLogout() {
+    final session = SourceSession.of(this);
+    if (!session.isCurrent) return () {};
     invalidateLogin();
     final attempt = _attempt = Object();
     return () {
-      if (!identical(attempt, _attempt)) return;
+      if (!session.isCurrent || !identical(attempt, _attempt)) return;
       _attempt = null;
       account!.logout();
     };
@@ -271,6 +312,9 @@ class ComicSource {
   Future<Res<bool>> login(String username, String password) async {
     if (SessionGate.isBlocked) {
       return const Res.error(SessionGate.restoringMessage);
+    }
+    if (!identical(find(key), this)) {
+      return const Res.error(SourceSession.retry);
     }
     final epoch = SessionGate.epoch;
     final attempt = _attempt = Object();
@@ -329,6 +373,9 @@ class ComicSource {
   /// It contains the login. Written at once, a backup may be made or restored
   /// at any time.
   Future<void> saveData() async {
+    if (jsInstanceId != null && !identical(find(key), this)) {
+      throw StateError(SourceSession.retry);
+    }
     var file = File("${App.dataPath}/comic_source/$key.data");
     file.parent.createSync(recursive: true);
     file.replaceWithStringSync(jsonEncode(data));

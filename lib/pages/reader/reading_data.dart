@@ -626,12 +626,11 @@ class NhentaiReadingData extends ReadingData {
 }
 
 class CustomReadingData extends ReadingData{
-  CustomReadingData(this.id, this.title, this.source, this.eps, [this._key]);
+  CustomReadingData(this.id, this.title, ComicSource? source, this.eps,
+      [String? key]) : sourceKey = source?.key ?? key ?? "";
 
-  final ComicSource? source;
-
-  /// Downloads stay readable after their source was removed.
-  final String? _key;
+  /// Keep the key for local downloads and resolve the next chapter afresh.
+  ComicSource? get source => ComicSource.find(sourceKey);
 
   @override
   String get downloadId => DownloadManager().generateId(sourceKey, id);
@@ -650,14 +649,11 @@ class CustomReadingData extends ReadingData{
 
   @override
   Future<Res<List<String>>> loadEpNetwork(int ep) {
-    if(source == null) {
+    final load = source?.loadComicPages;
+    if (load == null) {
       return Future.value(const Res.error("Unknown Comic Source"));
     }
-    if(hasEp){
-      return source!.loadComicPages!(id, eps!.keys.elementAtOrNull(ep-1) ?? id);
-    } else {
-      return source!.loadComicPages!(id, null);
-    }
+    return load(id, hasEp ? eps!.keys.elementAtOrNull(ep - 1) ?? id : null);
   }
 
   @override
@@ -671,7 +667,7 @@ class CustomReadingData extends ReadingData{
   }
 
   @override
-  String get sourceKey => source?.key ?? _key ?? "";
+  final String sourceKey;
 
   @override
   ComicType get type => ComicType.other;

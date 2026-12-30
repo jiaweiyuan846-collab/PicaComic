@@ -26,26 +26,26 @@ Future<Res<bool>> _login(
 class AccountsPage extends StatelessWidget {
   const AccountsPage({super.key});
 
-  AccountsPageLogic get logic => StateController.find<AccountsPageLogic>();
-
   @override
   Widget build(BuildContext context) {
-    var body = StateBuilder<AccountsPageLogic>(
-      init: AccountsPageLogic(),
-      builder: (logic) {
-        return CustomScrollView(
+    final body = ValueListenableBuilder<int>(
+      valueListenable: SessionGate.restored,
+      builder: (context, epoch, _) => StateBuilder<AccountsPageLogic>(
+        key: ValueKey(epoch),
+        init: AccountsPageLogic(),
+        builder: (logic) => CustomScrollView(
           slivers: [
             SliverList(
               delegate: SliverChildListDelegate(
-                buildContent(context).toList(),
+                buildContent(context, logic).toList(),
               ),
             ),
             SliverPadding(
               padding: EdgeInsets.only(bottom: context.padding.bottom),
             )
           ],
-        );
-      },
+        ),
+      ),
     );
 
     if (PopupIndicatorWidget.maybeOf(context) != null) {
@@ -60,12 +60,15 @@ class AccountsPage extends StatelessWidget {
     }
   }
 
-  Iterable<Widget> buildContent(BuildContext context) sync* {
+  Iterable<Widget> buildContent(
+      BuildContext context, AccountsPageLogic logic) sync* {
     var sources =
         ComicSource.sources.where((element) => element.account != null);
     if (sources.isEmpty) return;
 
     for (var element in sources) {
+      final session = SourceSession.of(element);
+      bool ready() => session.check(onStale: logic.update);
       final logged = element.isLogin &&
           (element.key != 'nhentai' || NhentaiNetwork().logged);
       yield Padding(
@@ -79,16 +82,14 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("登录".tl),
           onTap: () async {
-            if (SessionGate.isBlocked) {
-              showToast(message: SessionGate.restoringMessage);
-              return;
-            }
+            if (!ready()) return;
             final state = logic;
             try {
               await element.account!.onLogin?.call(context);
-              if (element.account!.login != null && context.mounted) {
+              if (element.account!.login != null && context.mounted && ready()) {
                 await context.to(
                   () => _LoginPage(
+                    session: session,
                     login: (user, pass) => _login(element, user, pass),
                     registerWebsite: element.account!.registerWebsite,
                   ),
@@ -120,6 +121,7 @@ class AccountsPage extends StatelessWidget {
             title: Text("重新登录".tl),
             subtitle: Text("如果登录失效点击此处".tl),
             onTap: () async {
+              if (!ready()) return;
               final account = element.data["account"];
               if (element.account!.login == null ||
                   account is! List ||
@@ -162,16 +164,13 @@ class AccountsPage extends StatelessWidget {
         yield ListTile(
           title: Text("退出登录".tl),
           onTap: () async {
-            if (SessionGate.isBlocked) {
-              showToast(message: SessionGate.restoringMessage);
-              return;
-            }
             final state = logic;
             if (state._reLogin[element.key] == true ||
-                !state._loggingOut.add(element.key)) {
+                state._loggingOut.contains(element.key) ||
+                !ready()) {
               return;
             }
-            final epoch = SessionGate.epoch;
+            state._loggingOut.add(element.key);
             final revoke = element.beginLogout();
             final previous = element.data;
             // An old callback may still hold a reference to the original map.
@@ -196,7 +195,7 @@ class AccountsPage extends StatelessWidget {
               }
               await element.saveData();
               saved = true;
-              if (SessionGate.canWrite(epoch)) revoke();
+              if (session.isCurrent) revoke();
             } catch (_) {
               if (!saved && identical(element.data, signedOut)) {
                 element.data = previous;
@@ -221,7 +220,10 @@ class AccountsPage extends StatelessWidget {
 }
 
 class _LoginPage extends StatefulWidget {
-  const _LoginPage({required this.login, this.registerWebsite});
+  const _LoginPage(
+      {required this.session, required this.login, this.registerWebsite});
+
+  final SourceSession session;
 
   final LoginFunction login;
 
@@ -297,6 +299,9 @@ class _LoginPageState extends State<_LoginPage> {
 
   void login() async {
     if (loading) return;
+    if (!widget.session.check(onStale: () {
+      if (ModalRoute.of(context)?.isCurrent == true) context.pop();
+    })) return;
     if (username.isEmpty || password.isEmpty) {
       showToast(message: "不能为空".tl, icon: const Icon(Icons.error_outline));
       return;

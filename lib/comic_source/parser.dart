@@ -12,11 +12,6 @@ class ComicSourceParseException implements Exception {
 }
 
 class ComicSourceParser {
-  /// comic source key
-  String? _key;
-
-  String? _name;
-
   Future<ComicSource> createAndParse(String js, String fileName) async{
     if(!fileName.endsWith("js")){
       fileName = "$fileName.js";
@@ -38,6 +33,24 @@ class ComicSourceParser {
     }
   }
 
+  Future<ComicSource> parse(String js, String filePath) =>
+      _SourceScript().parse(js, filePath);
+}
+
+// Every callback captured by a script belongs to exactly one parse, even if
+// the caller reuses its ComicSourceParser for multiple scripts.
+class _SourceScript {
+  String? _key;
+  String? _name;
+  final instanceId = ComicSource.nextJsInstanceId();
+
+  String? get _writeError {
+    if (SessionGate.isSwapping) return SessionGate.restoringMessage;
+    return ComicSource.find(_key!)?.jsInstanceId == instanceId
+        ? null
+        : SourceSession.retry;
+  }
+
   Future<ComicSource> parse(String js, String filePath) async {
     js = js.replaceAll("\r\n", "\n");
     var line1 = js.split('\n')
@@ -47,7 +60,6 @@ class ComicSourceParser {
     }
     var className = line1.split("class")[1].split("extends ComicSource").first;
     className = className.trim();
-    final instanceId = ComicSource.nextJsInstanceId();
     JsEngine().runCode("""
       (function(Network) {
         $js
@@ -163,9 +175,7 @@ class ComicSourceParser {
     }
 
     Future<Res<bool>> login(account, pwd) async {
-      if (SessionGate.isBlocked) {
-        return const Res.error(SessionGate.restoringMessage);
-      }
+      if (_writeError case final error?) return Res.error(error);
       final source = ComicSource.find(_key!);
       if (source == null) return const Res.error('Comic source unavailable');
       final attempt = source.beginLogin();
@@ -183,6 +193,7 @@ class ComicSourceParser {
     }
 
     void logout() {
+      if (_writeError != null) return;
       ComicSource.find(_key!)?.invalidateLogin();
       if (JsEngine.isOpen) {
         JsEngine().runCode("ComicSource.sources.$_key?.account?.logout?.()");
@@ -447,6 +458,9 @@ class ComicSourceParser {
     bool requireLogin = false,
     bool mutating = false,
   }) async {
+    if (mutating) {
+      if (_writeError case final error?) return Res.error(error);
+    }
     final source = ComicSource.find(sourceKey);
     if (source == null) {
       return const Res.error("Comic source unavailable");
@@ -574,6 +588,7 @@ class ComicSourceParser {
         return retryZone(func);
       };
       addFolder = (name) async {
+        if (_writeError case final error?) return Res.error(error);
         final source = ComicSource.find(sourceKey);
         final account = source?.data['account'];
         final epoch = SessionGate.epoch;
@@ -598,6 +613,7 @@ class ComicSourceParser {
         }
       };
       deleteFolder = (key) async {
+        if (_writeError case final error?) return Res.error(error);
         final source = ComicSource.find(sourceKey);
         final account = source?.data['account'];
         final epoch = SessionGate.epoch;
