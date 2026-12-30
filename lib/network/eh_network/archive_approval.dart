@@ -65,8 +65,9 @@ class EhArchiveApproval {
 
   static String? _activeMember() {
     final jar = SingleInstanceCookieJar.instance;
-    if (ComicSource.find('ehentai')?.isLogin != true || jar == null)
+    if (ComicSource.find('ehentai')?.isLogin != true || jar == null) {
       return null;
+    }
     final active = Uri.https(
         appdata.settings[20] == '0' ? 'e-hentai.org' : 'exhentai.org', '/');
     return _member(active, jar);

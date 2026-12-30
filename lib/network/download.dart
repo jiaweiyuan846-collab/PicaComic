@@ -1170,8 +1170,11 @@ class DownloadManager with _DownloadDb implements Listenable {
   DownloadingItem? get currentTask => _active ?? downloading.firstOrNull;
 
   void moveToFirst(DownloadingItem item) {
-    if (_changingPath || identical(downloading.firstOrNull, item) ||
-        !downloading.any((e) => identical(e, item))) return;
+    if (_changingPath ||
+        identical(downloading.firstOrNull, item) ||
+        !downloading.any((e) => identical(e, item))) {
+      return;
+    }
     downloading.removeWhere((e) => identical(e, item));
     downloading.addFirst(item);
     unawaited(_saveInfo(flush: true));

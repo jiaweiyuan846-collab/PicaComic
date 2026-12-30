@@ -1270,7 +1270,9 @@ class EhNetwork {
       if (!const {'https', 'http'}.contains(link.scheme) ||
           (base.scheme == 'https' && link.scheme != 'https') ||
           link.host.isEmpty ||
-          link.userInfo.isNotEmpty) continue;
+          link.userInfo.isNotEmpty) {
+        continue;
+      }
       // A status page can contain navigation, login or help links too.
       if (status &&
           !anchor.text.toLowerCase().contains('download') &&
