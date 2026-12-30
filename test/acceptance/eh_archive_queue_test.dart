@@ -9,6 +9,9 @@ import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/tools/io_tools.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
@@ -64,6 +67,9 @@ void main() {
     appdata.settings[8] = '';
     appdata.settings[20] = '0';
     appdata.settings[58] = '0';
+    appdata.settings[82] = '010000';
+    await HistoryManager().init();
+    await LocalFavoritesManager().init();
     jar = SingleInstanceCookieJar('${App.dataPath}/cookies.db');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     origin = 'http://127.0.0.1:${server.port}';
@@ -416,6 +422,35 @@ void main() {
       expect(unlocks, isEmpty);
       expect(
           File('${manager.path}/Archive1/partial.png').readAsBytesSync(), png);
+    });
+  }
+  for (final change in ['same', 'other', 'logout']) {
+    test('restoring a full library after session change: $change', () async {
+      await ehentai.saveData();
+      await enqueue();
+      final backup = '${root.path}/library-$change.picadata';
+      await exportDataToFile(true, backup);
+
+      // Switch to an empty library. There is no live task left to invalidate.
+      manager.dispose();
+      await manager.idle;
+      appdata.settings[22] = createLibrary().path;
+      await manager.init();
+      await SessionGate.runRestore(() async {
+        if (change == 'logout') {
+          ehentai.data = {};
+          jar.deleteAll();
+        } else {
+          signIn(change == 'same' ? '401' : '402');
+        }
+      });
+      await importBackup(backup, manual: true);
+      jar = SingleInstanceCookieJar.instance!;
+      expect(ehentai.isLogin, isTrue);
+      expect(manager.downloading.single.id, '1');
+      manager.start();
+      await settled();
+      expect(unlocks, change == 'same' ? ['original'] : isEmpty);
     });
   }
 }

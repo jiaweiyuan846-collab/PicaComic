@@ -17,11 +17,16 @@ class EhArchiveApproval {
   static File get _generation => File('${App.dataPath}/eh_archive_generation');
 
   static final revoked = ValueNotifier<int>(0);
+  static bool _invalid = false;
 
   static void revoke() {
-    final file = _generation;
-    if (file.existsSync()) file.deleteSync();
-    revoked.value++;
+    _invalid = true;
+    try {
+      final file = _generation;
+      if (file.existsSync()) file.deleteSync();
+    } finally {
+      revoked.value++;
+    }
   }
 
   static String? _member(Uri uri, CookieJarSql jar) {
@@ -34,26 +39,54 @@ class EhArchiveApproval {
     return ids.single;
   }
 
-  // Never trust the cached UI name, the fixed 'ok' profile flag, or the
-  // identity of the Dart singleton. Check the actual destination as well.
+  static String? _activeMember() {
+    final jar = SingleInstanceCookieJar.instance;
+    if (ComicSource.find('ehentai')?.isLogin != true || jar == null) return null;
+    final active = Uri.https(
+        appdata.settings[20] == '0' ? 'e-hentai.org' : 'exhentai.org', '/');
+    return _member(active, jar);
+  }
+
+  // Never trust the cached UI name or fixed 'ok' profile flag.
   static String? _currentMember(String? endpoint) {
     if (SessionGate.isSwapping || endpoint == null) return null;
     try {
-      final source = ComicSource.find('ehentai');
       final jar = SingleInstanceCookieJar.instance;
       final target = Uri.tryParse(endpoint);
-      if (source?.isLogin != true ||
-          jar == null ||
-          target == null ||
-          target.host.isEmpty) {
-        return null;
-      }
-      final active = Uri.https(
-          appdata.settings[20] == '0' ? 'e-hentai.org' : 'exhentai.org', '/');
-      final id = _member(active, jar);
+      if (jar == null || target == null || target.host.isEmpty) return null;
+      final id = _activeMember();
       return id != null && id == _member(target, jar) ? id : null;
     } catch (_) {
       return null;
+    }
+  }
+
+  static String _digest(List<Object> fields) =>
+      sha256.convert(utf8.encode(jsonEncode(fields))).toString();
+
+  static Map<String, dynamic>? _login(String id) {
+    if (_invalid || !_generation.existsSync()) return null;
+    final data = jsonDecode(_generation.readAsStringSync());
+    if (data is! Map<String, dynamic>) return null;
+    final nonce = data['generation'];
+    if (nonce is! String || data['owner'] != _digest([nonce, id])) return null;
+    return data;
+  }
+
+  // A queue can be absent during a sync, then come back from an older export.
+  // Revoke the installation's generation independently of the visible queue.
+  static void reconcileLogin() {
+    if (SessionGate.isSwapping || !_generation.existsSync()) return;
+    try {
+      final id = _activeMember();
+      if (id != null && _login(id) != null) return;
+    } catch (_) {
+      // An older file without an owner cannot establish identity.
+    }
+    try {
+      revoke();
+    } on FileSystemException {
+      // Keep every approval disabled even on a read-only volume.
     }
   }
 
@@ -70,15 +103,16 @@ class EhArchiveApproval {
     final id = _currentMember(endpoint);
     if (id == null) return null;
     try {
-      final file = _generation;
-      if (!file.existsSync()) {
+      if (issue) reconcileLogin();
+      var login = _login(id);
+      if (login == null) {
         if (!issue) return null;
-        file.replaceWithStringSync(const Uuid().v4());
+        final nonce = const Uuid().v4();
+        login = {'generation': nonce, 'owner': _digest([nonce, id])};
+        _generation.replaceWithStringSync(jsonEncode(login));
+        _invalid = false;
       }
-      final generation = file.readAsStringSync();
-      if (generation.length != 36) return null;
-      final record = jsonEncode([generation, id, endpoint, type]);
-      return sha256.convert(utf8.encode(record)).toString();
+      return _digest([login['generation'], id, endpoint!, type]);
     } catch (_) {
       // No durable approval when the session database or generation is unreadable.
       return null;

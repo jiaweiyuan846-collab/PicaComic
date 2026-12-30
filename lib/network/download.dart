@@ -18,6 +18,7 @@ import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/eh_network/archive_approval.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/eh_network/get_gallery_id.dart';
@@ -1010,6 +1011,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       _getInfo();
       await _initDb();
       _reconcileQueue();
+      EhArchiveApproval.reconcileLogin();
       SessionGate.restored.addListener(_afterRestore);
     } catch (_) {
       _db?.dispose();
@@ -1256,6 +1258,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool _waitingForRestore = false;
 
   void _afterRestore() {
+    EhArchiveApproval.reconcileLogin();
     var changed = false;
     for (final task in downloading.whereType<EhDownloadingItem>()) {
       if (task.discardObsoleteApproval()) changed = true;
