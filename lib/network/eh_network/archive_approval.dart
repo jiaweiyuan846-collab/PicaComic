@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,6 +19,18 @@ class EhArchiveApproval {
 
   static final revoked = ValueNotifier<int>(0);
   static bool _invalid = false;
+
+  static Future<void> waitForSwap() async {
+    while (SessionGate.isSwapping) {
+      final done = Completer<void>();
+      void listener() {
+        SessionGate.restored.removeListener(listener);
+        done.complete();
+      }
+      SessionGate.restored.addListener(listener);
+      await done.future;
+    }
+  }
 
   static void revoke() {
     _invalid = true;

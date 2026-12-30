@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'package:pica_comic/base.dart';
 import 'archive_approval.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -216,7 +217,8 @@ class EhDownloadingItem extends DownloadingItem{
   bool get awaitingUnlock => downloadType != 0 && _downloadLink == null &&
       (_checkedUnpacked || (_totalBytes ?? 0) <= 0 || _currentBytes != _totalBytes);
 
-  bool get needsConfirmation => awaitingUnlock && !_approved();
+  bool get needsConfirmation =>
+      awaitingUnlock && !SessionGate.isSwapping && !_approved();
 
   bool discardObsoleteApproval() {
     if (_approval == null || _downloadLink != null || _approved()) return false;

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -1227,17 +1226,6 @@ class EhNetwork {
       {required bool Function() approved}) async {
     // A paid POST must not be repeated if a restore occurred while awaiting
     // its response. Only finish the read for a still-approved account.
-    Future<void> waitForSwap() async {
-      while (SessionGate.isSwapping) {
-        final done = Completer<void>();
-        void listener() {
-          SessionGate.restored.removeListener(listener);
-          done.complete();
-        }
-        SessionGate.restored.addListener(listener);
-        await done.future;
-      }
-    }
     try {
       var data = type == 1
           ? "dltype=org&dlcheck=Download+Original+Archive"
@@ -1252,7 +1240,7 @@ class EhNetwork {
           );
       var res = await unlock();
       if (refused) {
-        await waitForSwap();
+        await EhArchiveApproval.waitForSwap();
         if (!approved()) return const Res.error(SourceSession.retry);
         res = await unlock();
       }
@@ -1266,11 +1254,11 @@ class EhNetwork {
       if (link == null) {
         return const Res.error("Failed to get download link");
       }
-      await waitForSwap();
+      await EhArchiveApproval.waitForSwap();
       if (!approved()) return const Res.error(SourceSession.retry);
       var res2 = await logDio().get<String>(link,
           options: Options(extra: {AppHttpAdapter.canSend: approved}));
-      await waitForSwap();
+      await EhArchiveApproval.waitForSwap();
       if (!approved()) return const Res.error(SourceSession.retry);
       document = parse(res2.data);
       var link2 = document
@@ -1278,9 +1266,11 @@ class EhNetwork {
           ?.attributes["href"];
       var host = Uri.parse(link).host;
       return Res("https://$host$link2");
-    }
-    catch(e){
+    } catch (e) {
       return Res.error(e.toString());
+    } finally {
+      // An HTTP error can arrive while the owner is temporarily unreadable.
+      await EhArchiveApproval.waitForSwap();
     }
   }
 

@@ -59,6 +59,7 @@ void main() {
   final unlocks = <String>[];
   Completer<void>? sent, release;
   int followUps = 0;
+  Completer<void>? fetching, respond;
 
   setUpAll(() async {
     root = await initTestApp();
@@ -86,8 +87,11 @@ void main() {
         }
       } else if (request.uri.path == '/after') {
         followUps++;
-        // The follow-up is the observation. Never grant a real download.
-        request.response.statusCode = HttpStatus.forbidden;
+        if (fetching != null) {
+          if (!fetching!.isCompleted) fetching!.complete();
+          await respond!.future;
+        }
+        request.response.statusCode = HttpStatus.serviceUnavailable;
       } else {
         request.response.add(png);
       }
@@ -138,6 +142,7 @@ void main() {
   setUp(() async {
     unlocks.clear();
     sent = release = null;
+    fetching = respond = null;
     followUps = 0;
     appdata.settings[22] = createLibrary().path;
     await manager.init();
@@ -262,6 +267,28 @@ void main() {
           File('${manager.path}/Archive1/partial.png').readAsBytesSync(), png);
     });
   }
+
+  test('a 503 while the same member is restored never replays the unlock',
+      () async {
+    await enqueue();
+    sent = Completer<void>();
+    release = Completer<void>();
+    fetching = Completer<void>();
+    respond = Completer<void>();
+    manager.start();
+    await sent!.future.timeout(const Duration(seconds: 5));
+    release!.complete();
+    await fetching!.future.timeout(const Duration(seconds: 5));
+    await SessionGate.runRestore(() async {
+      signIn('401');
+      respond!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(unlocks, ['original']);
+    });
+    await settled();
+    expect(followUps, 1);
+    expect(unlocks, ['original']);
+  });
 
   test('a skipped archive keeps its slot across completion and restart', () async {
     await enqueue();
