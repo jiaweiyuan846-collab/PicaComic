@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:math';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -202,6 +203,11 @@ class EhDownloadingItem extends DownloadingItem{
 
   String? _downloadLink;
 
+  // An unlock can spend account credits. Its authorization belongs to the
+  // queued item, not to whichever profile is active when it reaches the head.
+  // Already unlocked archives and individual images only need reads.
+  final _unlockSession = SourceSession('ehentai');
+
   int _currentSpeed = 0;
 
   @override
@@ -238,9 +244,17 @@ class EhDownloadingItem extends DownloadingItem{
           throw "No archive download link";
         }
         if(_downloadLink == null) {
+          if (!_unlockSession.check()) {
+            onError?.call();
+            return;
+          }
           var res = await EhNetwork().getArchiveDownloadLink(
               gallery.auth!["archiveDownload"]!, downloadType);
           if (run != _run) return;
+          if (!_unlockSession.check()) {
+            onError?.call();
+            return;
+          }
           if (res.error) {
             throw res.errorMessage!;
           }
