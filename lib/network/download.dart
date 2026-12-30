@@ -971,6 +971,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     _waitingForRestore = false;
     _error = false;
     _runInit = false;
+    _active = null;
     _DownloadDb._cache.clear();
     _downloadedFileName.clear();
     _retryRead?.cancel();
@@ -1163,17 +1164,33 @@ class DownloadManager with _DownloadDb implements Listenable {
         "downloading": [for (var item in queue) item.toMap()]
       });
 
-  /// move comic to first
+  // A waiting archive can precede the running item. Queue order is also
+  // the order saved on disk, so never rotate the queue to select a worker.
+  DownloadingItem? _active;
+  DownloadingItem? get currentTask => _active ?? downloading.firstOrNull;
+
   void moveToFirst(DownloadingItem item) {
-    // It may have finished before the page was updated.
-    if (_changingPath || !downloading.contains(item)) return;
-    if (downloading.first == item) {
-      return;
-    }
-    pause();
-    downloading.remove(item);
+    if (_changingPath || identical(downloading.firstOrNull, item) ||
+        !downloading.any((e) => identical(e, item))) return;
+    downloading.removeWhere((e) => identical(e, item));
     downloading.addFirst(item);
-    start();
+    unawaited(_saveInfo(flush: true));
+  }
+
+  void _replaceQueued(DownloadingItem before, DownloadingItem after) {
+    final items = [
+      for (final task in downloading) identical(task, before) ? after : task,
+    ];
+    downloading
+      ..clear()
+      ..addAll(items);
+    if (identical(_active, before)) _active = after;
+  }
+
+  void resolveFavorite(FavoriteDownloading task, DownloadingItem resolved) {
+    if (!identical(currentTask, task)) return;
+    _replaceQueued(task, resolved);
+    resolved.start();
   }
 
   String generateId(String source, String id) {
@@ -1263,7 +1280,7 @@ class DownloadManager with _DownloadDb implements Listenable {
     for (final task in downloading.whereType<EhDownloadingItem>()) {
       if (task.discardObsoleteApproval()) changed = true;
     }
-    final first = downloading.firstOrNull;
+    final first = currentTask;
     if (isDownloading && (_waitingForRestore ||
         (first is EhDownloadingItem && first.needsConfirmation))) {
       first?.pause();
@@ -1275,33 +1292,29 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// An account can change after scheduling, e.g. while the cover is loading.
   /// A stale worker must never advance the queue of a different library.
   bool deferArchive(EhDownloadingItem task) {
-    if (!isDownloading || !identical(downloading.firstOrNull, task)) return false;
+    if (!isDownloading || !identical(currentTask, task)) return false;
     task.pause();
     _startFirst();
     return true;
   }
 
-  /// Keep the active download first. Visit waiting archives at most once,
-  /// preserving them in the same queue for persistence, export and cancellation.
+  // Wait for a finishing task before selecting the next runnable item.
   void _startFirst() {
     if (_finishing.isNotEmpty) return;
     _nextWaits = false;
     _waitingForRestore = false;
-    final count = downloading.length;
-    for (var i = 0; i < count; i++) {
-      final task = downloading.first;
+    _active = null;
+    for (final task in downloading) {
       if (task is EhDownloadingItem && task.awaitingUnlock) {
         if (SessionGate.isSwapping) {
           _waitingForRestore = true;
           return;
         }
-        if (task.needsConfirmation) {
-          downloading.addLast(downloading.removeFirst());
-          continue;
-        }
+        if (task.needsConfirmation) continue;
       }
+      _active = task;
       task.start();
-      if (i != 0) unawaited(_saveInfo(flush: true));
+      notifyListeners();
       return;
     }
     isDownloading = false;
@@ -1313,7 +1326,9 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///当一个下载任务完成时, 调用此函数
   void _onFinish() async {
     final queue = downloading;
-    final task = queue.removeFirst();
+    final task = currentTask!;
+    _active = null;
+    queue.removeWhere((e) => identical(e, task));
     _finishing.add(task);
     _nextWaits = true;
     await FolderWork.add(task.path, _record(task));
@@ -1336,7 +1351,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   void pause() {
     isDownloading = false;
     // Empty while the last one is added to the library.
-    downloading.firstOrNull?.pause();
+    currentTask?.pause();
     if (downloading.isNotEmpty) unawaited(_writeInfo());
   }
 
@@ -1360,11 +1375,13 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///取消指定的下载. 取消第一个时开始下一个, 已暂停的队列保持暂停
   void cancel(String id) {
     var startNext = false;
-    if (downloading.firstOrNull?.id == id) {
+    final current = currentTask;
+    if (current != null && current.id == id) {
       startNext = isDownloading || _error;
       _error = false;
-      downloading.first.stop();
-      downloading.removeFirst();
+      current.stop();
+      downloading.removeWhere((task) => identical(task, current));
+      _active = null;
     } else {
       for (final item in downloading.where((e) => e.id == id)) {
         item.cleanCanceledFiles();
@@ -1571,9 +1588,9 @@ class DownloadManager with _DownloadDb implements Listenable {
         (activePaths[item.id] ??= {}).add(item.path);
       }
     }
-    // Remove non-first matching tasks first so canceling the first won't start another target.
+    // Remove queued matches before canceling the current task.
     if (downloading.length > 1) {
-      final first = downloading.first;
+      final first = currentTask;
       final before = downloading.length;
       downloading.removeWhere((e) {
         if (identical(e, first) || !targets.contains(e.id)) return false;
@@ -1586,7 +1603,7 @@ class DownloadManager with _DownloadDb implements Listenable {
         _saveInfo(flush: true);
       }
     }
-    if (downloading.firstOrNull case final first?
+    if (currentTask case final first?
         when targets.contains(first.id)) {
       cancel(first.id);
     }
@@ -1814,17 +1831,7 @@ extension AddDownloadExt on DownloadManager {
     }
     final replacement = pending.reconfirmed(gallery, type);
     if (replacement == null) return false;
-    final first = identical(downloading.first, pending);
-    if (first) {
-      pending.pause();
-      isDownloading = false;
-    }
-    downloading.removeWhere((task) => identical(task, pending));
-    if (isDownloading) {
-      downloading.addLast(replacement);
-    } else {
-      downloading.addFirst(replacement);
-    }
+    _replaceQueued(pending, replacement);
     _startQueue();
     return true;
   }

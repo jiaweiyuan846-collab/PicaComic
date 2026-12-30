@@ -78,7 +78,7 @@ void main() {
         final body = await utf8.decoder.bind(request).join();
         unlocks.add(body.contains('dltype=res') ? 'resample' : 'original');
         if (sent != null) {
-          sent!.complete();
+          if (!sent!.isCompleted) sent!.complete();
           await release!.future;
           request.response.write('<a href="$origin/after">next</a>');
         } else {
@@ -263,6 +263,76 @@ void main() {
     });
   }
 
+  test('a skipped archive keeps its slot across completion and restart', () async {
+    await enqueue();
+    manager.isDownloading = true;
+    ordinary();
+    await enqueue('2');
+    await SessionGate.runRestore(() async => signIn('402'));
+    manager.start();
+    await settled();
+    expect(manager.isExists('Ht201'), isTrue);
+    final order = manager.downloading.map((item) => item.id).toList();
+    await restart();
+    expect(order, ['1', '2']);
+    expect(manager.downloading.map((item) => item.id), ['1', '2']);
+    expect(unlocks, isEmpty);
+  });
+
+  Future<void> approvedThenWaiting() async {
+    await enqueue('2');
+    await SessionGate.runRestore(() async => signIn('402'));
+    await enqueue();
+    manager.downloading.addFirst(manager.downloading.removeLast());
+    manager.pause();
+    await manager.idle;
+  }
+
+  for (final moment in ['paused', 'in flight', 'after failure']) {
+    test('pinning a waiting item does not run another item: $moment', () async {
+      await approvedThenWaiting();
+      final task = manager.downloading.first;
+      if (moment != 'paused') {
+        sent = Completer<void>();
+        release = Completer<void>();
+        manager.start();
+        await sent!.future.timeout(const Duration(seconds: 5));
+        if (moment == 'after failure') {
+          release!.complete();
+          await settled();
+        }
+      }
+      final run = task.currentRun;
+      manager.moveToFirst(manager.downloading.last);
+      if (moment == 'in flight') release!.complete();
+      await settled();
+      expect(unlocks, moment == 'paused' ? isEmpty : ['original']);
+      if (moment != 'in flight') expect(task.currentRun, run);
+      expect(manager.downloading.map((item) => item.id), ['2', '1']);
+      await restart();
+      expect(manager.downloading.map((item) => item.id), ['2', '1']);
+    });
+  }
+
+  test('canceling a pinned waiting row leaves the active download alone',
+      () async {
+    await approvedThenWaiting();
+    final task = manager.downloading.first;
+    sent = Completer<void>();
+    release = Completer<void>();
+    manager.start();
+    await sent!.future.timeout(const Duration(seconds: 5));
+    final run = task.currentRun;
+    manager.moveToFirst(manager.downloading.last);
+    manager.cancel('2');
+    final sameRun = task.currentRun == run;
+    release!.complete();
+    await settled();
+    expect(sameRun, isTrue);
+    expect(unlocks, ['original']);
+    expect(manager.downloading.single, same(task));
+  });
+
   test('only waiting archives stay idle on retry and move to first', () async {
     await enqueue();
     await enqueue('2');
@@ -298,6 +368,33 @@ void main() {
     ));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('pin a waiting row while an unlock is on the wire', (tester) async {
+    await tester.runAsync(() async {
+      await approvedThenWaiting();
+      sent = Completer<void>();
+      release = Completer<void>();
+      manager.start();
+      await sent!.future.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: App.navigatorKey,
+      builder: (_, child) => OverlayWidget(child!),
+      home: const Scaffold(body: DownloadingPage()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.byIcon(Icons.vertical_align_top).last);
+      release!.complete();
+      await settled();
+    });
+    await tester.pumpAndSettle();
+    expect(unlocks, ['original']);
+    expect(manager.downloading.map((item) => item.id), ['2', '1']);
+    expect(tester.getTopLeft(find.text('Archive 2')).dy,
+        lessThan(tester.getTopLeft(find.text('Archive 1')).dy));
+    expect(find.text('归档下载'), findsNothing);
+  });
 
   for (final entry in ['row', 'retry', 'detail']) {
     testWidgets('re-confirm a queued archive from $entry', (tester) async {

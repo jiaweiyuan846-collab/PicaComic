@@ -38,10 +38,13 @@ class _DownloadingPageState extends State<DownloadingPage> {
     super.initState();
   }
 
+  DownloadingItem? _current;
+
   void onChange() {
     // Re-confirmation can replace a non-head task with the same id.
     var index = 0;
     if (downloadManager.error || !downloadManager.isDownloading ||
+        !identical(_current, downloadManager.currentTask) ||
         downloadManager.downloading.length != comics.length ||
         downloadManager.downloading.any((e) => !identical(e, comics[index++]))) {
       rebuild();
@@ -63,10 +66,11 @@ class _DownloadingPageState extends State<DownloadingPage> {
   Widget build(BuildContext context) {
     final waitingOnly = comics.isNotEmpty && comics.every((item) =>
         item is EhDownloadingItem && item.needsConfirmation);
+    _current = downloadManager.currentTask;
     var widgets = <Widget>[];
     for (var i in comics) {
       var key = Key(i.id);
-      if(i == comics.first) {
+      if (identical(i, _current)) {
         key = this.key;
       }
 
@@ -211,10 +215,7 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   }
 
   void updateStatistic() {
-    if(comic != DownloadManager().downloading.first) {
-      return;
-    }
-    comic = DownloadManager().downloading.first;
+    if (!identical(comic, DownloadManager().currentTask)) return;
     speed = comic.currentSpeed;
     downloadPages = comic.downloadedPages;
     pagesCount = comic.totalPages;
@@ -330,7 +331,7 @@ class _DownloadingTileState extends State<_DownloadingTile> {
 
   String getProgressText() {
     if (pagesCount == null) {
-      if (comic == DownloadManager().downloading.first) {
+      if (identical(comic, DownloadManager().currentTask)) {
         return "获取图片信息...".tl;
       } else {
         return "";

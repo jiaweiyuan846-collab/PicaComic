@@ -42,12 +42,9 @@ class FavoriteDownloading extends DownloadingItem{
       retry();
       return;
     }
-    // Paused, cancelled or moved while the comic info was loading.
-    var queue = DownloadManager().downloading;
-    if(request != _request || !identical(queue.firstOrNull, this)) return;
-    queue.removeFirst();
-    queue.addFirst(downloadLogic);
-    downloadLogic.start();
+    if (request == _request) {
+      DownloadManager().resolveFavorite(this, downloadLogic);
+    }
   }
 
   @override

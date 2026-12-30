@@ -452,7 +452,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         }
       }));
       if (currentKey != _runtimeKey ||
-          !identical(DownloadManager().downloading.firstOrNull, this)) {
+          !identical(DownloadManager().currentTask, this)) {
         return;
       }
       for (final entry in links!.entries) {
