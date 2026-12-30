@@ -142,10 +142,15 @@ class _AllSearchState extends State<AllSearch> {
     super.dispose();
   }
 
-  Fetch<_Version> loader(ComicSource source, String query) {
+  Fetch<_Version> loader(ComicSource initial, String query) {
     List<int>? ids;
     return (page, stale) async {
-      final data = source.searchPageData!;
+      final source = ComicSource.find(initial.key);
+      final data = source?.searchPageData;
+      if (source == null || data == null ||
+          (source.key != 'hitomi' && data.loadPage == null)) {
+        throw StateError(SourceSession.retry);
+      }
       List<BaseComic> comics;
       int? last;
       if (source.key == 'hitomi') {

@@ -1,3 +1,4 @@
+import 'package:pica_comic/pages/source_view.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -59,7 +60,8 @@ class _SearchPageComicList extends ComicsPage<BaseComic> {
 
   @override
   Future<Res<List<BaseComic>>> getComics(int i) async {
-    var loader = ComicSource.find(sourceKey)!.searchPageData!.loadPage!;
+    final loader = ComicSource.find(sourceKey)?.searchPageData?.loadPage;
+    if (loader == null) return const Res.error(SourceSession.retry);
     return await loader(keyword, i, options);
   }
 
@@ -85,9 +87,16 @@ class SearchResultPage extends StatelessWidget {
   final String sourceKey;
 
   @override
-  Widget build(BuildContext context) {
-    var comicSource =
-        ComicSource.find(sourceKey) ?? (throw "source $sourceKey not found");
+  Widget build(BuildContext context) => SourceView(builder: _buildResults);
+
+  Widget _buildResults(BuildContext context) {
+    final comicSource = ComicSource.find(sourceKey);
+    if (comicSource == null || comicSource.searchPageData == null) {
+      return Scaffold(
+        appBar: Appbar(title: Text(keyword)),
+        body: const Center(child: Text(SourceSession.retry)),
+      );
+    }
     var options = this.options;
     if (comicSource.searchPageData?.searchOptions != null) {
       var searchOptions = comicSource.searchPageData!.searchOptions!;
@@ -335,6 +344,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
   }
 
   void changeSource() {
+    final session = SourceSession(this.sourceKey);
     var sources = ComicSource.sources.where((e) => e.searchPageData != null);
     String? sourceKey = this.sourceKey;
     showDialog(
@@ -365,9 +375,10 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                 child: Text("确认".tl),
                 onPressed: () {
                   if (sourceKey != null) {
+                    if (!session.check(dismiss: context)) return;
                     context.pop();
-                    var searchData =
-                        ComicSource.find(sourceKey!)!.searchPageData!;
+                    final searchData = ComicSource.find(sourceKey!)?.searchPageData;
+                    if (searchData == null || !mounted) return;
                     options = (searchData.searchOptions ?? [])
                         .map((e) => e.defaultValue)
                         .toList();
@@ -395,6 +406,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
   }
 
   void showSearchOptions() {
+    final session = SourceSession(sourceKey);
     showDialog(
       context: context,
       useSafeArea: false,
@@ -402,6 +414,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
         current: options,
         sourceKey: sourceKey,
         onChanged: (options) {
+          if (!session.check() || !mounted) return;
           setState(() {
             this.options = options;
           });
@@ -681,7 +694,8 @@ class _SearchOptionsState extends State<_SearchOptions> {
 
   @override
   void initState() {
-    data = ComicSource.find(widget.sourceKey)!.searchPageData!;
+    data = ComicSource.find(widget.sourceKey)?.searchPageData ??
+        const SearchPageData(null, null);
     options = widget.current;
     if (data.searchOptions != null &&
         options.length != data.searchOptions!.length) {

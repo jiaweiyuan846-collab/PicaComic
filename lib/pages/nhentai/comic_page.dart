@@ -212,7 +212,7 @@ class NhentaiComicPage extends BaseComicPage<NhentaiComic> {
       context.to(
         () => CategoryComicsPage(
           category: tag,
-          categoryKey: ComicSource.find(sourceKey)!.categoryData!.key,
+          categoryKey: ComicSource.find(sourceKey)?.categoryData?.key ?? sourceKey,
           param: categoryParam,
         ),
       );

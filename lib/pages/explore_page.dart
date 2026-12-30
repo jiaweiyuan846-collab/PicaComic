@@ -1,3 +1,4 @@
+import 'package:pica_comic/pages/source_view.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -10,14 +11,22 @@ import 'package:pica_comic/pages/search_result_page.dart';
 import 'package:pica_comic/tools/extensions.dart';
 import 'package:pica_comic/tools/translations.dart';
 
-class ExplorePage extends StatefulWidget {
+class ExplorePage extends StatelessWidget {
   const ExplorePage({super.key});
 
   @override
-  State<ExplorePage> createState() => _ExplorePageState();
+  Widget build(BuildContext context) =>
+      SourceView(builder: (_) => const _ExploreView());
 }
 
-class _ExplorePageState extends State<ExplorePage>
+class _ExploreView extends StatefulWidget {
+  const _ExploreView();
+
+  @override
+  State<_ExploreView> createState() => _ExplorePageState();
+}
+
+class _ExplorePageState extends State<_ExploreView>
     with TickerProviderStateMixin {
   late TabController controller;
 
@@ -171,6 +180,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
   List<ExplorePagePart>? parts;
 
   late final String comicSourceKey;
+  bool missing = false;
 
   int key = 0;
 
@@ -187,11 +197,12 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
         }
       }
     }
-    throw "Explore Page ${widget.title} Not Found!";
+    missing = true;
   }
 
   @override
   Widget build(BuildContext context) {
+    if (missing) return const Center(child: Text(SourceSession.retry));
     if (data.loadMultiPart != null) {
       return buildMultiPart();
     } else if (data.loadPage != null) {
@@ -268,6 +279,7 @@ class _SingleExplorePageState extends StateWithController<_SingleExplorePage> {
 
   @override
   void refresh() {
+    if (missing) return;
     message = null;
     if (data.loadMultiPart != null) {
       setState(() {
@@ -407,7 +419,7 @@ Iterable<Widget> _buildExplorePagePart(
                         () => CategoryComicsPage(
                           category: c,
                           categoryKey:
-                              ComicSource.find(sourceKey)!.categoryData!.key,
+                              ComicSource.find(sourceKey)?.categoryData?.key ?? sourceKey,
                           param: p,
                         ),
                       );

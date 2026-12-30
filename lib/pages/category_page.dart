@@ -1,3 +1,4 @@
+import 'package:pica_comic/pages/source_view.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -13,7 +14,9 @@ class AllCategoryPage extends StatelessWidget {
   const AllCategoryPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SourceView(builder: _buildCategories);
+
+  Widget _buildCategories(BuildContext context) {
     return StateBuilder<SimpleController>(
       tag: "category",
       init: SimpleController(),

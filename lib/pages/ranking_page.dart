@@ -1,3 +1,4 @@
+import 'package:pica_comic/pages/source_view.dart';
 import "package:flutter/material.dart";
 import "package:pica_comic/comic_source/comic_source.dart";
 import "package:pica_comic/components/components.dart";
@@ -6,56 +7,44 @@ import "package:pica_comic/network/res.dart";
 import "package:pica_comic/tools/translations.dart";
 import 'package:pica_comic/network/base_comic.dart';
 
-class RankingPage extends StatefulWidget {
+class RankingPage extends StatelessWidget {
   const RankingPage({required this.sourceKey, super.key});
 
   final String sourceKey;
 
   @override
-  State<RankingPage> createState() => _RankingPageState();
+  Widget build(BuildContext context) => SourceView(builder: (_) {
+        final data = ComicSource.find(sourceKey)?.categoryComicsData?.rankingData;
+        return Scaffold(
+          appBar: Appbar(title: Text("排行榜".tl)),
+          body: data == null || data.options.isEmpty
+              ? const Center(child: Text(SourceSession.retry))
+              : _RankingView(sourceKey, data),
+        );
+      });
 }
 
-class _RankingPageState extends State<RankingPage> {
-  late final CategoryComicsData data;
-  late final Map<String, String> options;
-  late String optionValue;
+class _RankingView extends StatefulWidget {
+  const _RankingView(this.sourceKey, this.data);
 
-  void findData() {
-    for (final source in ComicSource.sources) {
-      if (source.categoryData?.key == widget.sourceKey) {
-        data = source.categoryComicsData!;
-        options = data.rankingData!.options;
-        optionValue = options.keys.first;
-        return;
-      }
-    }
-    throw "${widget.sourceKey} Not found";
-  }
+  final String sourceKey;
+  final RankingData data;
 
   @override
-  void initState() {
-    findData();
-    super.initState();
-  }
+  State<_RankingView> createState() => _RankingPageState();
+}
+
+class _RankingPageState extends State<_RankingView> {
+  late String optionValue = widget.data.options.keys.first;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: Appbar(
-        title: Text("排行榜".tl),
-      ),
-      body: Column(
-        children: [
-          Expanded(
-              child: _CustomCategoryComicsList(
-            key: ValueKey("RankingPage with $optionValue"),
-            loader: data.rankingData!.load,
-            optionValue: optionValue,
-            header: buildOptions(),
-            sourceKey: widget.sourceKey,
-          ))
-        ],
-      ),
+    return _CustomCategoryComicsList(
+      key: ValueKey("RankingPage with $optionValue"),
+      loader: widget.data.load,
+      optionValue: optionValue,
+      header: buildOptions(),
+      sourceKey: widget.sourceKey,
     );
   }
 
@@ -78,7 +67,7 @@ class _RankingPageState extends State<RankingPage> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        for (var option in options.entries)
+        for (var option in widget.data.options.entries)
           buildOptionItem(option.value.tl, option.key, context)
       ],
     ));

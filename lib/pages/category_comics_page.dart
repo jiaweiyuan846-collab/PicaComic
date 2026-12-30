@@ -1,3 +1,4 @@
+import 'package:pica_comic/pages/source_view.dart';
 import "package:flutter/material.dart";
 import "package:pica_comic/comic_source/comic_source.dart";
 import 'package:pica_comic/components/components.dart';
@@ -6,7 +7,7 @@ import 'package:pica_comic/network/base_comic.dart';
 import "package:pica_comic/network/res.dart";
 import "package:pica_comic/tools/translations.dart";
 
-class CategoryComicsPage extends StatefulWidget {
+class CategoryComicsPage extends StatelessWidget {
   const CategoryComicsPage({
     required this.category,
     this.param,
@@ -21,63 +22,50 @@ class CategoryComicsPage extends StatefulWidget {
   final String categoryKey;
 
   @override
-  State<CategoryComicsPage> createState() => _CategoryComicsPageState();
+  Widget build(BuildContext context) => SourceView(builder: (_) {
+        final source = ComicSource.sources
+            .where((s) => s.categoryData?.key == categoryKey)
+            .firstOrNull;
+        final data = source?.categoryComicsData;
+        return Scaffold(
+          appBar: Appbar(title: Text(category)),
+          body: source == null || data == null
+              ? const Center(child: Text(SourceSession.retry))
+              : _CategoryView(source.key, data, category, param),
+        );
+      });
 }
 
-class _CategoryComicsPageState extends State<CategoryComicsPage> {
-  late final CategoryComicsData data;
-  late final List<CategoryComicsOptions> options;
-  late List<String> optionsValue;
+class _CategoryView extends StatefulWidget {
+  const _CategoryView(this.sourceKey, this.data, this.category, this.param);
 
-  void findData() {
-    for (final source in ComicSource.sources) {
-      if (source.categoryData?.key == widget.categoryKey) {
-        data = source.categoryComicsData!;
-        options = data.options.where((element) {
-          if (element.notShowWhen.contains(widget.category)) {
-            return false;
-          } else if (element.showWhen != null) {
-            return element.showWhen!.contains(widget.category);
-          }
-          return true;
-        }).toList();
-        optionsValue = options.map((e) => e.options.keys.first).toList();
-        return;
-      }
-    }
-    throw "${widget.categoryKey} Not found";
-  }
+  final String sourceKey;
+  final CategoryComicsData data;
+  final String category;
+  final String? param;
 
   @override
-  void initState() {
-    findData();
-    super.initState();
-  }
+  State<_CategoryView> createState() => _CategoryComicsPageState();
+}
+
+class _CategoryComicsPageState extends State<_CategoryView> {
+  late final options = widget.data.options.where((element) =>
+      element.options.isNotEmpty &&
+      !element.notShowWhen.contains(widget.category) &&
+      (element.showWhen?.contains(widget.category) ?? true)).toList();
+  late final optionsValue = options.map((e) => e.options.keys.first).toList();
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: Appbar(
-        title: Text(widget.category),
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: _CategoryComicsList(
-              key: ValueKey(
-                  "${widget.category} with ${widget.param} and $optionsValue"),
-              loader: data.load,
-              category: widget.category,
-              options: optionsValue,
-              param: widget.param,
-              header: buildOptions(),
-              sourceKey: ComicSource.sources
-                  .firstWhere((e) => e.categoryData?.key == widget.categoryKey)
-                  .key,
-            ),
-          ),
-        ],
-      ),
+    return _CategoryComicsList(
+      key: ValueKey(
+          "${widget.category} with ${widget.param} and $optionsValue"),
+      loader: widget.data.load,
+      category: widget.category,
+      options: optionsValue,
+      param: widget.param,
+      header: buildOptions(),
+      sourceKey: widget.sourceKey,
     );
   }
 

@@ -839,15 +839,27 @@ class CustomComicTile extends ComicTile {
 
   @override
   get read => () async {
+        final comicSource = ComicSource.find(comic.sourceKey);
+        final load = comicSource?.loadComicInfo;
+        if (comicSource == null || load == null) {
+          showToast(message: SourceSession.retry);
+          return;
+        }
         bool cancel = false;
         var dialog = showLoadingDialog(
           App.globalContext!,
           onCancel: () => cancel = true,
         );
-        var comicSource = ComicSource.find(comic.sourceKey)!;
-        var res = await comicSource.loadComicInfo!(comic.id);
+        final Res<ComicInfoData> res;
+        try {
+          res = await load(comic.id);
+        } catch (e) {
+          if (!cancel) showToast(message: e.toString());
+          return;
+        } finally {
+          if (!cancel) dialog.close();
+        }
         if (cancel) return;
-        dialog.close();
         if (res.error) {
           showToast(message: res.errorMessage ?? "Error");
         } else {
@@ -872,7 +884,7 @@ Widget buildComicTile(BuildContext context, BaseComic item, String sourceKey,
     {List<ComicTileMenuOption>? addonMenuOptions}) {
   var source = ComicSource.find(sourceKey);
   if (source == null) {
-    throw "Comic Source $sourceKey Not Found";
+    return const Center(child: Text(SourceSession.retry));
   }
   if (!appdata.appSettings.fullyHideBlockedWorks || sourceKey == 'hitomi') {
     var blockWord = isBlocked(item);

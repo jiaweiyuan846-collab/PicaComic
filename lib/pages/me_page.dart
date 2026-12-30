@@ -1,3 +1,4 @@
+import 'package:pica_comic/pages/source_view.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
@@ -158,7 +159,10 @@ class MePage extends StatelessWidget {
     );
   }
 
-  Widget buildAccount(double width) {
+  Widget buildAccount(double width) =>
+      SourceView(builder: (_) => _buildAccount(width));
+
+  Widget _buildAccount(double width) {
     var accounts = findAccounts();
 
     Widget buildItem(String name) {
