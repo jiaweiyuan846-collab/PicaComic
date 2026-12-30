@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:pica_comic/pages/source_view.dart';
 import 'all_search.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
@@ -117,7 +118,18 @@ class PreSearchController extends StateController {
   SearchPageData get searchPageData =>
       ComicSource.find(target)?.searchPageData ?? const SearchPageData(null, null);
 
-  var options = <String>[];
+  var _options = <String>[];
+  int _optionsEpoch = SessionGate.restored.value;
+
+  List<String> get options {
+    if (_optionsEpoch != SessionGate.restored.value) updateOptions();
+    return _options;
+  }
+
+  set options(List<String> value) {
+    _optionsEpoch = SessionGate.restored.value;
+    _options = value;
+  }
 
   var suggestions = <Pair<String, TranslationType>>[];
 
@@ -126,6 +138,7 @@ class PreSearchController extends StateController {
   bool limitHistory = true;
 
   void updateOptions() {
+    options = [];
     for (var source in ComicSource.sources) {
       if (source.key == target &&
           source.searchPageData?.searchOptions != null) {
@@ -166,7 +179,7 @@ class PreSearchPage extends StatelessWidget {
 
   final searchController = StateController.put(PreSearchController());
 
-  final comicSources =
+  Iterable<ComicSource> get comicSources =>
       ComicSource.sources.where((element) => element.searchPageData != null);
 
   final FocusNode _focusNode = FocusNode();
@@ -312,7 +325,7 @@ class PreSearchPage extends StatelessWidget {
       },
     );
     return Expanded(
-      child: widget,
+      child: SourceView(builder: (_) => widget),
     );
   }
 
@@ -605,10 +618,11 @@ class PreSearchPage extends StatelessWidget {
       id: "mode",
       builder: (logic) {
         var children = <Widget>[];
+        final session = SourceSession(logic.target);
         if (logic.searchPageData.customOptionsBuilder != null) {
           children.add(
             logic.searchPageData.customOptionsBuilder!(context, [], (options) {
-              logic.options = options;
+              if (session.isCurrent) logic.options = options;
             }),
           );
         } else {
@@ -627,6 +641,7 @@ class PreSearchPage extends StatelessWidget {
                   text: e.value.tl,
                   isSelected: logic.options[i] == e.key,
                   onTap: () {
+                    if (!session.check()) return;
                     logic.options[i] = e.key;
                     logic.update();
                   },

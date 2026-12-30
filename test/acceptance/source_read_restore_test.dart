@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/pages/all_search.dart';
 import 'package:pica_comic/pages/category_comics_page.dart';
 import 'package:pica_comic/pages/explore_page.dart';
+import 'package:pica_comic/pages/pre_search_page.dart';
 import 'package:pica_comic/pages/ranking_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
 
@@ -49,6 +52,63 @@ void main() {
     pending.complete(const Res.error('old'));
     await tester.pumpAndSettle();
     expect(find.text('old'), findsNothing);
+  });
+
+  test('a new script can change search choices without losing the query', () async {
+    ComicSource source(List<String> keys) => ComicSource.named(
+          key: 'example',
+          name: 'Example',
+          filePath: '',
+          searchPageData: SearchPageData.named(
+            searchOptions: [
+              for (final key in keys)
+                SearchOptions(LinkedHashMap.of({key: key}), key),
+            ],
+          ),
+        );
+    ComicSource.sources = [source(['old'])];
+    appdata.appSettings.initialSearchTarget = 'example';
+    final page = PreSearchPage(initialValue: 'query');
+    addTearDown(page.searchController.dispose);
+    expect(page.searchController.options, ['old']);
+    await SessionGate.runRestore(() async {
+      ComicSource.sources = [source(['new', 'extra'])];
+    });
+    expect(page.searchController.options, ['new', 'extra']);
+    expect(page.controller.text, 'query');
+    expect(page.comicSources.single, same(ComicSource.sources.single));
+  });
+
+  testWidgets('all search refreshes the submitted query, never a draft',
+      (tester) async {
+    final requests = <String>[];
+    final pending = Completer<void>();
+    ComicSource source(String version) => ComicSource.named(
+          key: 'example',
+          name: version,
+          filePath: '',
+          searchPageData: SearchPageData.named(
+            loadPage: (keyword, page, options) async {
+              requests.add('$version/$keyword');
+              if (version == 'old') await pending.future;
+              return const Res([]);
+            },
+          ),
+        );
+    ComicSource.sources = [source('old')];
+    await tester.pumpWidget(const MaterialApp(home: AllSearch('sent')));
+    await tester.pump();
+    expect(requests, ['old/sent']);
+    await tester.enterText(find.byType(TextField), 'draft');
+    await SessionGate.runRestore(() async {
+      ComicSource.sources = [source('new')];
+    });
+    await tester.pump();
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(requests, ['old/sent', 'new/sent']);
+    expect(find.text('draft'), findsOneWidget);
+    expect(find.textContaining('加载中'), findsNothing);
   });
 
   for (final page in const [

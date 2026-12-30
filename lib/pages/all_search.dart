@@ -99,9 +99,8 @@ class AllSearch extends StatefulWidget {
 
 class _AllSearchState extends State<AllSearch> {
   late final text = TextEditingController(text: widget.keyword);
-  final sources = ComicSource.sources
-      .where((s) => s.searchPageData?.loadPage != null || s.key == 'hitomi')
-      .toList();
+  late String _submitted = widget.keyword.trim();
+  final sources = <ComicSource>[];
   final disabled = <String>{};
   final lanes = <SearchLane<_Version>>[];
   final selected = <VersionId>{};
@@ -112,14 +111,25 @@ class _AllSearchState extends State<AllSearch> {
   @override
   void initState() {
     super.initState();
+    SessionGate.restored.addListener(_refreshSources);
     prepare();
   }
 
   Future<void> prepare() async {
     prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
-    final order = prefs.getStringList('allSearch.order') ?? [];
     disabled.addAll(prefs.getStringList('allSearch.disabled') ?? []);
+    ready = true;
+    _refreshSources();
+  }
+
+  void _refreshSources() {
+    if (!ready) return;
+    sources
+      ..clear()
+      ..addAll(ComicSource.sources.where(
+          (s) => s.searchPageData?.loadPage != null || s.key == 'hitomi'));
+    final order = prefs.getStringList('allSearch.order') ?? [];
     int rank(String key) =>
         order.contains(key) ? order.indexOf(key) : order.length;
     final original = sources.toList();
@@ -129,12 +139,12 @@ class _AllSearchState extends State<AllSearch> {
           ? original.indexOf(a).compareTo(original.indexOf(b))
           : byPriority;
     });
-    ready = true;
-    run();
+    _searchSubmitted();
   }
 
   @override
   void dispose() {
+    SessionGate.restored.removeListener(_refreshSources);
     for (final lane in lanes) {
       lane.cancel();
     }
@@ -200,7 +210,12 @@ class _AllSearchState extends State<AllSearch> {
 
   void run() {
     if (!ready) return;
-    final query = text.text.trim();
+    _submitted = text.text.trim();
+    _searchSubmitted();
+  }
+
+  void _searchSubmitted() {
+    final query = _submitted;
     for (final lane in lanes) {
       lane.cancel();
     }
@@ -222,6 +237,7 @@ class _AllSearchState extends State<AllSearch> {
   }
 
   Future<void> configure() async {
+    final session = SourceSession();
     final order = sources.toList(), off = disabled.toSet();
     final apply = await showDialog<bool>(
       context: context,
@@ -278,7 +294,7 @@ class _AllSearchState extends State<AllSearch> {
         ),
       ),
     );
-    if (!mounted || apply != true) return;
+    if (!mounted || apply != true || !session.check()) return;
     sources
       ..clear()
       ..addAll(order);
