@@ -91,6 +91,10 @@ class AppHttpAdapter implements HttpClientAdapter{
   /// A few source APIs perform a write with GET.
   static const noRetry = 'pica.noRetry';
 
+  // A source action can outlive proxy setup, an interceptor or a redirect.
+  // Keep this predicate local to the request, never in a header or global.
+  static const canSend = 'pica.canSend';
+
   static Future<HttpClientAdapter> createAdapter(bool http2) async{
     return http2 ? Http2Adapter(ConnectionManager(
       idleTimeout: const Duration(seconds: 15),
@@ -234,6 +238,11 @@ class AppHttpAdapter implements HttpClientAdapter{
     var current = o.uri;
     var jar = RedirectSession.forRequest(o);
     while (true) {
+      final allowed = o.extra[canSend];
+      if (allowed is bool Function() && !allowed()) {
+        throw DioException.requestCancelled(
+            requestOptions: o, reason: 'Source session changed');
+      }
       final transport = _transport(options, requestStream != null);
       final res = await transport.fetch(options, requestStream, cancelFuture);
       final location = res.headers['location']?.firstOrNull;

@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:html/dom.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/built_in/nhentai.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cloudflare.dart';
@@ -110,12 +111,16 @@ class NhentaiNetwork {
 
   Future<Res<String>> post(String url, dynamic data,
       [Map<String, String>? headers]) async {
+    final session = SourceSession('nhentai');
     if (cookieJar == null) {
       await init();
     }
     try {
       final res = await dio.post<String>(url, data: data,
-          options: Options(headers: headers, followRedirects: false));
+          options: Options(
+              headers: headers,
+              followRedirects: false,
+              extra: {AppHttpAdapter.canSend: session.canSend}));
       if (res.statusCode != 200 || res.data == null || res.data!.isEmpty) {
         return const Res.error('Favorite change was not confirmed');
       }

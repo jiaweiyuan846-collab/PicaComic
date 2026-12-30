@@ -178,6 +178,8 @@ class PicacgNetwork {
     final current = token;
     var dio = logDio();
     dio.options = getHeaders("post", current, url.replaceAll("$apiUrl/", ""));
+    dio.options.extra[AppHttpAdapter.canSend] =
+        () => _sameSession(source, account, epoch);
     try {
       await setNetworkProxy();
       var res = await dio.post<String>(url,

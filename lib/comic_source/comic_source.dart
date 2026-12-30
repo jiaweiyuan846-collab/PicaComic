@@ -81,6 +81,8 @@ class SourceSession {
   bool get sameAccount =>
       isCurrent && identical(source?._data['account'], _account);
 
+  bool canSend() => sameAccount;
+
   /// UI entry points call this both at the tap and before committing a draft.
   bool check({VoidCallback? onStale, BuildContext? dismiss}) {
     if (sameAccount) return true;

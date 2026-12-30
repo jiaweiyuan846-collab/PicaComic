@@ -227,7 +227,11 @@ class JsEngine with _JSEngineApi{
         method: req['http_method'],
         responseType: req["bytes"] == true ? ResponseType.bytes : ResponseType.plain,
         headers: headers,
-        extra: {if (instanceId != null) 'jsInstanceId': instanceId},
+        extra: {
+          if (instanceId != null) 'jsInstanceId': instanceId,
+          if (instanceId != null && !isReadOnly)
+            AppHttpAdapter.canSend: () => _isCurrentInstance(instanceId),
+        },
       ));
     } catch (e) {
       error = e.toString();

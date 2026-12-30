@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
+import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/session_gate.dart';
@@ -231,13 +232,14 @@ class EhNetwork {
     Map<String, dynamic> data, {
     Map<String, String>? headers,
   }) async {
+    final session = SourceSession('ehentai');
     await getCookies(false, ehApiUrl);
     await setNetworkProxy();
 
     try {
       var res = await apiDio.post<String>(ehApiUrl,
           data: data,
-          options: Options(headers: {
+          options: Options(extra: {AppHttpAdapter.canSend: session.canSend}, headers: {
             "user-agent": webUA,
             ...?headers,
             "host": Uri.parse(ehBaseUrl).host,
@@ -266,6 +268,7 @@ class EhNetwork {
     dynamic data, {
     Map<String, String>? headers,
   }) async {
+    final session = SourceSession('ehentai');
     await getCookies(true, url);
     await setNetworkProxy(); //更新代理
     var options = BaseOptions(
@@ -279,7 +282,8 @@ class EhNetwork {
     var dio = logDio(options);
     dio.interceptors.add(CookieManagerSql(cookieJar));
     try {
-      var res = await dio.post<String>(url, data: data);
+      var res = await dio.post<String>(url, data: data,
+          options: Options(extra: {AppHttpAdapter.canSend: session.canSend}));
       return Res(res.data ?? "");
     } on DioException catch (e) {
       String? message;
@@ -1199,6 +1203,7 @@ class EhNetwork {
   }
 
   Future<Res<String>> getArchiveDownloadLink(String apiUrl, int type) async{
+    final session = SourceSession('ehentai');
     try {
       var data = type == 1
           ? "dltype=org&dlcheck=Download+Original+Archive"
@@ -1216,7 +1221,10 @@ class EhNetwork {
       if (link == null) {
         return const Res.error("Failed to get download link");
       }
-      var res2 = await logDio().get<String>(link);
+      if (!session.sameAccount) return const Res.error(SourceSession.retry);
+      var res2 = await logDio().get<String>(link,
+          options: Options(extra: {AppHttpAdapter.canSend: session.canSend}));
+      if (!session.sameAccount) return const Res.error(SourceSession.retry);
       document = parse(res2.data);
       var link2 = document
           .querySelector("a")

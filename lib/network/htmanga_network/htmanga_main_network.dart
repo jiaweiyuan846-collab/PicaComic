@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:pica_comic/comic_source/built_in/ht_manga.dart';
-import 'package:pica_comic/comic_source/comic_source.dart' show SessionGate;
+import 'package:pica_comic/comic_source/comic_source.dart' show SessionGate, SourceSession;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/cache_network.dart';
@@ -52,7 +52,10 @@ class HtmangaNetwork {
     try {
       var res = await dio.get(
           url,
-          BaseOptions(extra: {if (!retry) AppHttpAdapter.noRetry: true}, headers: {
+          BaseOptions(extra: {
+            if (!retry) AppHttpAdapter.noRetry: true,
+            if (!retry) AppHttpAdapter.canSend: SourceSession('htmanga').canSend,
+          }, headers: {
             "User-Agent": webUA,
             if (headers != null) ...headers
           }),
@@ -93,7 +96,10 @@ class HtmangaNetwork {
     }
     try {
       final res = await dio.post<String>(url, data: data,
-          options: Options(responseType: ResponseType.plain));
+          options: Options(
+            responseType: ResponseType.plain,
+            extra: {AppHttpAdapter.canSend: SourceSession('htmanga').canSend},
+          ));
       return Res(res.data, subData: res.headers['set-cookie']);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.connectionTimeout ||

@@ -321,6 +321,10 @@ class JmNetwork {
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var dio = CachedNetwork();
     var options = getApiOptions(time);
+    if (url.contains('/setting?app_img_shunt=')) {
+      options.extra[AppHttpAdapter.canSend] =
+          () => _sameSession(source, account, epoch);
+    }
     options.validateStatus = (i) => i == 200 || i == 401;
     try {
       var res = await dio.getJm(url, options, time,
@@ -390,6 +394,8 @@ class JmNetwork {
       await setNetworkProxy();
       int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       var dio = logDio(getApiOptions(time, post: true));
+      dio.options.extra[AppHttpAdapter.canSend] =
+          () => _sameSession(source, account, epoch);
       dio.interceptors.add(AppCookieManager(session));
       var res = await dio.post(url,
           options: Options(validateStatus: (i) => i == 200 || i == 401),
