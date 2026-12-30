@@ -18,6 +18,17 @@ class EhArchiveApproval {
 
   static final revoked = ValueNotifier<int>(0);
   static bool _invalid = false;
+  static bool _watching = false;
+
+  // This listener has the same lifetime as the login, not the library.
+  // Replacing a library disposes its manager while sessions can still change.
+  static void watchLogin() {
+    if (!_watching) {
+      SessionGate.restored.addListener(_reconcileLogin);
+      _watching = true;
+    }
+    _reconcileLogin();
+  }
 
   static Future<void> waitForSwap() async {
     while (SessionGate.isSwapping) {
@@ -89,7 +100,7 @@ class EhArchiveApproval {
 
   // A queue can be absent during a sync, then come back from an older export.
   // Revoke the installation's generation independently of the visible queue.
-  static void reconcileLogin() {
+  static void _reconcileLogin() {
     if (SessionGate.isSwapping || !_generation.existsSync()) return;
     try {
       final id = _activeMember();
@@ -132,7 +143,7 @@ class EhArchiveApproval {
     final id = _currentMember(endpoint);
     if (id == null) return null;
     try {
-      reconcileLogin();
+      watchLogin();
       final generation = const Uuid().v4();
       final login = _login(id) ??
           {

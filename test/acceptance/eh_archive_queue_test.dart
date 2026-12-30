@@ -881,6 +881,20 @@ void main() {
           File('${manager.path}/Archive1/partial.png').readAsBytesSync(), png);
     });
   }
+  test('switching members while the library is closed revokes old approvals',
+      () async {
+    await enqueue();
+    manager.dispose();
+    await manager.idle;
+    await SessionGate.runRestore(() async => signIn('402'));
+    await SessionGate.runRestore(() async => signIn('401'));
+    await manager.init();
+    manager.start();
+    await settled();
+    expect(unlocks, isEmpty);
+    expect(manager.waitingEhArchive('1'), isNotNull);
+  });
+
   for (final change in ['same', 'other', 'logout']) {
     test('restoring a full library after session change: $change', () async {
       await ehentai.saveData();

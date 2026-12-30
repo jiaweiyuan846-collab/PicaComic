@@ -1012,7 +1012,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       _getInfo();
       await _initDb();
       _reconcileQueue();
-      EhArchiveApproval.reconcileLogin();
+      EhArchiveApproval.watchLogin();
       SessionGate.restored.addListener(_afterRestore);
     } catch (_) {
       _db?.dispose();
@@ -1275,7 +1275,6 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool _waitingForRestore = false;
 
   void _afterRestore() {
-    EhArchiveApproval.reconcileLogin();
     var changed = false;
     for (final task in downloading.whereType<EhDownloadingItem>()) {
       if (task.discardObsoleteApproval()) changed = true;
