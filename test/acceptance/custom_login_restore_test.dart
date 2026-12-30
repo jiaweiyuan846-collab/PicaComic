@@ -590,23 +590,28 @@ class CustAuthSource extends ComicSource {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).at(0), 'userB');
       await tester.enterText(find.byType(TextField).at(1), 'passB');
-      final submit =
-          tester.widget<Button>(find.widgetWithText(Button, '继续')).onPressed!;
-      await tester.runAsync(() async {
-        submit();
-        await started.future.timeout(const Duration(seconds: 5));
-      });
-
-      // User closes the login page while login is still pending.
-      await tester.pumpWidget(const SizedBox.shrink());
-
-      // Restore waits for the orphaned login, then succeeds cleanly.
-      await tester.runAsync(() async {
-        final restoreFuture = importBackup(backupOut, manual: true);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        release.complete();
-        await restoreFuture.timeout(const Duration(seconds: 5));
-      });
+      final submit = tester
+          .widget<Button>(find.widgetWithText(Button, '继续'))
+          .onPressed as Future<void> Function();
+      Future<void>? login;
+      // Hold the reply until after the restore. Closing the page does not
+      // cancel the JS callback, which must finish before disposing QuickJS.
+      try {
+        await tester.runAsync(() async {
+          login = submit();
+          await started.future.timeout(const Duration(seconds: 5));
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await importBackup(backupOut, manual: true)
+              .timeout(const Duration(seconds: 5));
+        });
+      } finally {
+        await tester.runAsync(() async {
+          release.complete();
+          await login?.timeout(const Duration(seconds: 5));
+        });
+      }
       expect(tester.takeException(), isNull);
       expect(ComicSource.find('cust_auth')!.isLogin, isFalse);
       expect(ComicSource.find('cust_auth')!.data['token'], isNull);

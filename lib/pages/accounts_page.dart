@@ -297,7 +297,7 @@ class _LoginPageState extends State<_LoginPage> {
     );
   }
 
-  void login() async {
+  Future<void> login() async {
     if (loading) return;
     if (!widget.session.check(dismiss: context)) return;
     if (username.isEmpty || password.isEmpty) {
