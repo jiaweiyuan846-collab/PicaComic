@@ -966,6 +966,9 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   void dispose() {
+    SessionGate.restored.removeListener(_afterRestore);
+    _waitingForRestore = false;
+    _error = false;
     _runInit = false;
     _DownloadDb._cache.clear();
     _downloadedFileName.clear();
@@ -1007,6 +1010,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       _getInfo();
       await _initDb();
       _reconcileQueue();
+      SessionGate.restored.addListener(_afterRestore);
     } catch (_) {
       _db?.dispose();
       _db = null;
@@ -1249,12 +1253,58 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// Whether [_onFinish] still has to start the next download.
   var _nextWaits = false;
 
-  /// The next download waits until the finished one is in the library, it can
-  /// be for the same comic. [_onFinish] starts it then.
+  bool _waitingForRestore = false;
+
+  void _afterRestore() {
+    var changed = false;
+    for (final task in downloading.whereType<EhDownloadingItem>()) {
+      if (task.discardObsoleteApproval()) changed = true;
+    }
+    final first = downloading.firstOrNull;
+    if (isDownloading && (_waitingForRestore ||
+        (first is EhDownloadingItem && first.needsConfirmation))) {
+      first?.pause();
+      _startFirst();
+    }
+    if (changed) unawaited(_saveInfo(flush: true));
+  }
+
+  /// An account can change after scheduling, e.g. while the cover is loading.
+  /// A stale worker must never advance the queue of a different library.
+  bool deferArchive(EhDownloadingItem task) {
+    if (!isDownloading || !identical(downloading.firstOrNull, task)) return false;
+    task.pause();
+    _startFirst();
+    return true;
+  }
+
+  /// Keep the active download first. Visit waiting archives at most once,
+  /// preserving them in the same queue for persistence, export and cancellation.
   void _startFirst() {
     if (_finishing.isNotEmpty) return;
     _nextWaits = false;
-    downloading.first.start();
+    _waitingForRestore = false;
+    final count = downloading.length;
+    for (var i = 0; i < count; i++) {
+      final task = downloading.first;
+      if (task is EhDownloadingItem && task.awaitingUnlock) {
+        if (SessionGate.isSwapping) {
+          _waitingForRestore = true;
+          return;
+        }
+        if (task.needsConfirmation) {
+          downloading.addLast(downloading.removeFirst());
+          continue;
+        }
+      }
+      task.start();
+      if (i != 0) unawaited(_saveInfo(flush: true));
+      return;
+    }
+    isDownloading = false;
+    _error = false;
+    notifications.endProgress();
+    notifyListeners();
   }
 
   ///当一个下载任务完成时, 调用此函数
@@ -1300,8 +1350,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (_changingPath) return;
     _error = false;
     if (isDownloading) return;
-    _startFirst();
     isDownloading = true;
+    _startFirst();
   }
 
   ///取消指定的下载. 取消第一个时开始下一个, 已暂停的队列保持暂停
@@ -1740,17 +1790,40 @@ extension AddDownloadExt on DownloadManager {
 
   void _startQueue() {
     _saveInfo(flush: true);
-    if (!isDownloading) {
-      _error = false;
-      _startFirst();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   ///添加哔咔漫画下载
   void addPicDownload(ComicItem comic, List<int> downloadEps) {
     _enqueue(PicDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, comic.id));
+  }
+
+  EhDownloadingItem? waitingEhArchive(String id) => downloading
+      .whereType<EhDownloadingItem>()
+      .where((task) => task.id == id && task.needsConfirmation)
+      .firstOrNull;
+
+  bool confirmEhArchive(EhDownloadingItem pending, Gallery gallery, int type) {
+    if (_changingPath || SessionGate.isSwapping ||
+        !identical(waitingEhArchive(pending.id), pending)) {
+      return false;
+    }
+    final replacement = pending.reconfirmed(gallery, type);
+    if (replacement == null) return false;
+    final first = identical(downloading.first, pending);
+    if (first) {
+      pending.pause();
+      isDownloading = false;
+    }
+    downloading.removeWhere((task) => identical(task, pending));
+    if (isDownloading) {
+      downloading.addLast(replacement);
+    } else {
+      downloading.addFirst(replacement);
+    }
+    _startQueue();
+    return true;
   }
 
   ///添加E-Hentai下载

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -15,13 +16,17 @@ import 'package:uuid/uuid.dart';
 class EhArchiveApproval {
   static File get _generation => File('${App.dataPath}/eh_archive_generation');
 
+  static final revoked = ValueNotifier<int>(0);
+
   static void revoke() {
     final file = _generation;
     if (file.existsSync()) file.deleteSync();
+    revoked.value++;
   }
 
   static String? _member(Uri uri, CookieJarSql jar) {
-    final ids = jar.loadForRequest(uri)
+    final ids = jar
+        .loadForRequest(uri)
         .where((c) => c.name == 'ipb_member_id')
         .map((c) => c.value)
         .toSet();
@@ -31,19 +36,40 @@ class EhArchiveApproval {
 
   // Never trust the cached UI name, the fixed 'ok' profile flag, or the
   // identity of the Dart singleton. Check the actual destination as well.
-  static String? _fingerprint(String? endpoint, int type, {bool issue = false}) {
-    if (SessionGate.isSwapping || type == 0 || endpoint == null) return null;
+  static String? _currentMember(String? endpoint) {
+    if (SessionGate.isSwapping || endpoint == null) return null;
     try {
       final source = ComicSource.find('ehentai');
       final jar = SingleInstanceCookieJar.instance;
       final target = Uri.tryParse(endpoint);
-      if (source?.isLogin != true || jar == null ||
-          target == null || target.host.isEmpty) return null;
-      final active = Uri.https(appdata.settings[20] == '0'
-          ? 'e-hentai.org'
-          : 'exhentai.org', '/');
+      if (source?.isLogin != true ||
+          jar == null ||
+          target == null ||
+          target.host.isEmpty) {
+        return null;
+      }
+      final active = Uri.https(
+          appdata.settings[20] == '0' ? 'e-hentai.org' : 'exhentai.org', '/');
       final id = _member(active, jar);
-      if (id == null || id != _member(target, jar)) return null;
+      return id != null && id == _member(target, jar) ? id : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Bind displayed prices to the person who fetched them. Even a cookie
+  /// replacement that left the profile object untouched invalidates the dialog.
+  static bool Function() watchMember(String? endpoint) {
+    final member = _currentMember(endpoint);
+    return () => member != null && member == _currentMember(endpoint);
+  }
+
+  static String? _fingerprint(String? endpoint, int type,
+      {bool issue = false}) {
+    if (type != 1 && type != 2) return null;
+    final id = _currentMember(endpoint);
+    if (id == null) return null;
+    try {
       final file = _generation;
       if (!file.existsSync()) {
         if (!issue) return null;

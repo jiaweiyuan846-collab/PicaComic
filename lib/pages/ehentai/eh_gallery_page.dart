@@ -1,4 +1,4 @@
-import 'package:pica_comic/comic_source/comic_source.dart' show SourceSession;
+import 'eh_download_dialog.dart';
 import 'package:pica_comic/comic_source/built_in/ehentai.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'dart:ui' as ui;
@@ -6,7 +6,6 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
-import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
 import 'package:pica_comic/network/res.dart';
@@ -328,132 +327,7 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
   void download() {
     final session = detailSession;
     if (!session.check(onStale: reloadDetail)) return;
-    int current = 0;
-    final archive = data?.auth?["archiveDownload"];
-    bool loading = true;
-    bool requesting = false;
-    ArchiveDownloadInfo? info;
-    bool cancelUnlock = false;
-
-    showDialog(
-        context: App.globalContext!,
-        builder: (dialogContext) => Dialog(
-              child: StatefulBuilder(
-                builder: (context, setState) {
-                  void load() async {
-                    if (requesting || archive == null || !session.sameAccount) return;
-                    requesting = true;
-                    try {
-                      final res = cancelUnlock
-                          ? await EhNetwork().cancelAndReloadArchiveInfo(info!)
-                          : await EhNetwork().getArchiveDownloadInfo(archive);
-                      if (!context.mounted || !session.check(dismiss: context)) return;
-                      if (res.error) {
-                        showToast(message: "网络错误".tl);
-                      } else {
-                        info = res.data;
-                      }
-                    } finally {
-                      cancelUnlock = requesting = loading = false;
-                      if (context.mounted) setState(() {});
-                    }
-                  }
-
-                  if (loading) load();
-
-                  return Container(
-                    width: 350,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text("下载".tl, style: const TextStyle(fontSize: 20))
-                            .paddingLeft(16),
-                        const Divider(),
-                        RadioListTile(
-                            value: 0,
-                            groupValue: current,
-                            onChanged: (value) =>
-                                setState(() => current = value as int),
-                            title: Text("普通下载".tl)),
-                        ExpansionTile(
-                          title: Text("归档下载".tl),
-                          shape: Border.all(color: Colors.transparent),
-                          children: [
-                            if (!session.sameAccount || archive == null || (!loading && info == null))
-                              Text(!session.sameAccount ? SourceSession.retry : "加载失败".tl)
-                            else if (loading)
-                              const CircularProgressIndicator()
-                                  .paddingVertical(8)
-                                  .toCenter()
-                            else
-                              Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  RadioListTile(
-                                    value: 1,
-                                    groupValue: current,
-                                    onChanged: (value) =>
-                                        setState(() => current = value as int),
-                                    title: Text("Original".tl),
-                                    subtitle: Text(
-                                        "${info!.originCost} ${info!.originSize}"),
-                                  ),
-                                  RadioListTile(
-                                    value: 2,
-                                    groupValue: current,
-                                    onChanged: (value) =>
-                                        setState(() => current = value as int),
-                                    title: Text("Resample".tl),
-                                    subtitle: Text(
-                                        "${info!.resampleCost} ${info!.resampleSize}"),
-                                  ),
-                                  if (info!.cancelUnlockUrl != null)
-                                    ListTile(
-                                      leading: const Icon(Icons.lock_open),
-                                      title: Text("取消解锁".tl),
-                                      subtitle: Text("长按执行此操作".tl),
-                                      onLongPress: () {
-                                        if (!session.check(dismiss: context)) return;
-                                        setState(() {
-                                          cancelUnlock = true;
-                                          loading = true;
-                                        });
-                                      },
-                                    ).paddingLeft(6),
-                                ],
-                              )
-                          ],
-                        ),
-                        FilledButton(
-                          onPressed: () {
-                            if (!session.check(dismiss: context)) return;
-                            startDownload(current);
-                            context.pop();
-                          },
-                          child: Text("确认".tl),
-                        ).toCenter()
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ));
-  }
-
-  void startDownload(int type) {
-    final id = getGalleryId(data!.link);
-    if (downloadManager.isExists(id)) {
-      showToast(message: "已下载".tl);
-      return;
-    }
-    if (downloadManager.isQueued(id)) {
-      showToast(message: "下载中".tl);
-      return;
-    }
-    downloadManager.addEhDownload(data!, type);
-    showToast(message: "已加入下载队列".tl);
+    showEhDownloadDialog(App.globalContext!, data!);
   }
 
   @override

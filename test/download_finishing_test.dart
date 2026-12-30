@@ -999,11 +999,15 @@ void main() {
       await manager.init();
       expect(manager.downloading.single.id, '1');
       manager.start();
-      await until(() => manager.error || manager.isExists('1'));
+      await until(() => !manager.isDownloading);
       await settle();
       final shouldFinish = variant == 'ok' || variant == 'gifNoTrailer';
       expect(manager.isExists('1'), shouldFinish);
       expect(manager.isQueued('1'), !shouldFinish);
+      // A damaged page still prevents completion. A legacy task without an
+      // unlock approval is now held for confirmation, not a queue-wide error.
+      expect(manager.error, isFalse);
+      expect(manager.waitingEhArchive('1') != null, !shouldFinish);
     });
   }
 }

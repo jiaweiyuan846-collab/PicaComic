@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -276,9 +277,19 @@ class EhNetwork {
     dynamic data, {
     Map<String, String>? headers,
     bool Function()? approved,
+    void Function()? onRefused,
   }) async {
     final session = SourceSession('ehentai');
-    bool maySend() => session.sameAccount && (approved?.call() ?? true);
+    bool maySend() => session.sameAccount && (approved == null ||
+        (identical(cookieJar, SingleInstanceCookieJar.instance) && approved()));
+
+    bool dispatch() {
+      if (maySend()) return true;
+      // Only the adapter's final, pre-transport refusal proves no POST left.
+      onRefused?.call();
+      return false;
+    }
+
     await getCookies(true, url);
     await setNetworkProxy(); //更新代理
     var options = BaseOptions(
@@ -293,7 +304,7 @@ class EhNetwork {
     dio.interceptors.add(CookieManagerSql(cookieJar, canSave: (_) => maySend()));
     try {
       var res = await dio.post<String>(url, data: data,
-          options: Options(extra: {AppHttpAdapter.canSend: maySend}));
+          options: Options(extra: {AppHttpAdapter.canSend: dispatch}));
       return Res(res.data ?? "");
     } on DioException catch (e) {
       String? message;
@@ -304,7 +315,7 @@ class EhNetwork {
       }
       return Res(null, errorMessage: message ?? "Network Error");
     } catch (e, s) {
-      LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
       String? message;
       if (e.toString() != "null") {
         message = e.toString();
@@ -1214,14 +1225,37 @@ class EhNetwork {
 
   Future<Res<String>> getArchiveDownloadLink(String apiUrl, int type,
       {required bool Function() approved}) async {
-    final session = SourceSession('ehentai');
+    // A paid POST must not be repeated if a restore occurred while awaiting
+    // its response. Only finish the read for a still-approved account.
+    Future<void> waitForSwap() async {
+      while (SessionGate.isSwapping) {
+        final done = Completer<void>();
+        void listener() {
+          SessionGate.restored.removeListener(listener);
+          done.complete();
+        }
+        SessionGate.restored.addListener(listener);
+        await done.future;
+      }
+    }
     try {
       var data = type == 1
           ? "dltype=org&dlcheck=Download+Original+Archive"
           : "dltype=res&dlcheck=Download+Resample+Archive";
-      var res = await _post(apiUrl, data, approved: approved, headers: {
-        "content-type": "application/x-www-form-urlencoded",
-      });
+      bool refused = false;
+      Future<Res<String>> unlock() => EhNetwork()._post(
+            apiUrl,
+            data,
+            approved: approved,
+            onRefused: () => refused = true,
+            headers: {"content-type": "application/x-www-form-urlencoded"},
+          );
+      var res = await unlock();
+      if (refused) {
+        await waitForSwap();
+        if (!approved()) return const Res.error(SourceSession.retry);
+        res = await unlock();
+      }
       if (res.error) {
         return Res.fromErrorRes(res);
       }
@@ -1232,10 +1266,12 @@ class EhNetwork {
       if (link == null) {
         return const Res.error("Failed to get download link");
       }
-      if (!session.sameAccount) return const Res.error(SourceSession.retry);
+      await waitForSwap();
+      if (!approved()) return const Res.error(SourceSession.retry);
       var res2 = await logDio().get<String>(link,
-          options: Options(extra: {AppHttpAdapter.canSend: session.canSend}));
-      if (!session.sameAccount) return const Res.error(SourceSession.retry);
+          options: Options(extra: {AppHttpAdapter.canSend: approved}));
+      await waitForSwap();
+      if (!approved()) return const Res.error(SourceSession.retry);
       document = parse(res2.data);
       var link2 = document
           .querySelector("a")

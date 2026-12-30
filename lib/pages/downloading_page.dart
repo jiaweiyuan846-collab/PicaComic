@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/session_gate.dart';
+import 'package:pica_comic/pages/ehentai/eh_download_dialog.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
 import 'package:pica_comic/network/download.dart';
+import 'package:pica_comic/network/eh_network/archive_approval.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
 import 'package:pica_comic/tools/translations.dart';
 import 'package:pica_comic/network/download_model.dart';
@@ -20,21 +23,27 @@ class _DownloadingPageState extends State<DownloadingPage> {
 
   @override
   void dispose() {
+    SessionGate.restored.removeListener(rebuild);
+    EhArchiveApproval.revoked.removeListener(rebuild);
     downloadManager.removeListener(onChange);
     super.dispose();
   }
 
   @override
   void initState() {
+    SessionGate.restored.addListener(rebuild);
+    EhArchiveApproval.revoked.addListener(rebuild);
     downloadManager.addListener(onChange);
     comics = List.from(downloadManager.downloading);
     super.initState();
   }
 
   void onChange() {
-    if(downloadManager.error) {
-      setState(() {});
-    } else if (downloadManager.downloading.length != comics.length) {
+    // Re-confirmation can replace a non-head task with the same id.
+    var index = 0;
+    if (downloadManager.error || !downloadManager.isDownloading ||
+        downloadManager.downloading.length != comics.length ||
+        downloadManager.downloading.any((e) => !identical(e, comics[index++]))) {
       rebuild();
     } else if (key.currentState != null){
       key.currentState!.updateUi();
@@ -52,6 +61,8 @@ class _DownloadingPageState extends State<DownloadingPage> {
 
   @override
   Widget build(BuildContext context) {
+    final waitingOnly = comics.isNotEmpty && comics.every((item) =>
+        item is EhDownloadingItem && item.needsConfirmation);
     var widgets = <Widget>[];
     for (var i in comics) {
       var key = Key(i.id);
@@ -124,14 +135,19 @@ class _DownloadingPageState extends State<DownloadingPage> {
                     if (downloadManager.downloading.isNotEmpty)
                       TextButton(
                         onPressed: () {
-                          downloadManager.isDownloading
-                              ? downloadManager.pause()
-                              : downloadManager.start();
+                          if (downloadManager.isDownloading) {
+                            downloadManager.pause();
+                          } else if (waitingOnly) {
+                            final pending = comics.first as EhDownloadingItem;
+                            showEhDownloadDialog(context, pending.gallery, pending: pending);
+                          } else {
+                            downloadManager.start();
+                          }
                           setState(() {});
                         },
                         child: downloadManager.isDownloading
                             ? Text("暂停".tl)
-                            : (downloadManager.error
+                            : (downloadManager.error || waitingOnly
                                 ? Text("重试".tl)
                                 : Text("继续".tl)),
                       ),
@@ -188,10 +204,9 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   @override
   void didUpdateWidget(covariant _DownloadingTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.comic != comic) {
-      setState(() {
-        comic = widget.comic;
-      });
+    if (!identical(widget.comic, comic)) {
+      comic = widget.comic;
+      updateStatistic();
     }
   }
 
@@ -219,7 +234,9 @@ class _DownloadingTileState extends State<_DownloadingTile> {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    final task = comic;
+    final waiting = task is EhDownloadingItem && task.needsConfirmation;
+    final row = Padding(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       child: SizedBox(
         height: 114,
@@ -256,7 +273,7 @@ class _DownloadingTileState extends State<_DownloadingTile> {
                   ),
                   const Spacer(),
                   Text(
-                    getProgressText(),
+                    waiting ? archiveConfirmationNeeded : getProgressText(),
                     style: const TextStyle(fontSize: 12),
                   ),
                   const SizedBox(height: 4),
@@ -290,6 +307,12 @@ class _DownloadingTileState extends State<_DownloadingTile> {
           ],
         ),
       ),
+    );
+    if (!waiting) return row;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => showEhDownloadDialog(context, task.gallery, pending: task),
+      child: row,
     );
   }
 

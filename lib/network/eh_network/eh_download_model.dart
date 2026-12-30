@@ -208,7 +208,39 @@ class EhDownloadingItem extends DownloadingItem{
   // An unlock can spend account credits. Its authorization belongs to the
   // queued item, not to whichever profile is active when it reaches the head.
   // Already unlocked archives and individual images only need reads.
-  final String? _approval;
+  String? _approval;
+  bool _checkedUnpacked = false;
+
+  // The final byte marker is only a hint. Let start() verify the local
+  // pages before deciding that a new unlock would be required.
+  bool get awaitingUnlock => downloadType != 0 && _downloadLink == null &&
+      (_checkedUnpacked || (_totalBytes ?? 0) <= 0 || _currentBytes != _totalBytes);
+
+  bool get needsConfirmation => awaitingUnlock && !_approved();
+
+  bool discardObsoleteApproval() {
+    if (_approval == null || _downloadLink != null || _approved()) return false;
+    _approval = null;
+    return true;
+  }
+
+  void _waitForConfirmation() {
+    if (!DownloadManager().deferArchive(this)) onError?.call();
+  }
+
+  /// Only an explicit choice in the current price dialog can call this.
+  /// Retain the directory, progress and file ownership stamps on replacement.
+  EhDownloadingItem? reconfirmed(Gallery current, int type) {
+    if (!needsConfirmation || getGalleryId(current.link) != id) return null;
+    final approval = EhArchiveApproval.confirm(current.auth?['archiveDownload'], type);
+    if (type != 0 && approval == null) return null;
+    return EhDownloadingItem.fromMap({
+      ...toMap(),
+      'gallery': current.toJson(),
+      'downloadType': type,
+      'archiveApproval': approval,
+    }, onFinish!, onError!, updateInfo!, id)..restored = restored;
+  }
 
   bool _approved() => EhArchiveApproval.matches(
       _approval, gallery.auth?['archiveDownload'], downloadType);
@@ -242,19 +274,25 @@ class EhDownloadingItem extends DownloadingItem{
         finish();
         return;
       }
+      _checkedUnpacked = true;
+      if (needsConfirmation) {
+        _waitForConfirmation();
+        return;
+      }
       try{
         await downloadCover();
         if (run != _run) return;
         if (_downloadLink == null) {
           if (!_approved()) {
-            onError?.call();
+            _waitForConfirmation();
             return;
           }
           var res = await EhNetwork().getArchiveDownloadLink(
-              gallery.auth!["archiveDownload"]!, downloadType, approved: _approved);
+              gallery.auth!["archiveDownload"]!, downloadType,
+              approved: () => run == _run && _approved());
           if (run != _run) return;
           if (!_approved()) {
-            onError?.call();
+            _waitForConfirmation();
             return;
           }
           if (res.error) {
