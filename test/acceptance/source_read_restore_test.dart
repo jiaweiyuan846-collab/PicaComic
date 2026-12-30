@@ -111,6 +111,57 @@ void main() {
     expect(find.textContaining('加载中'), findsNothing);
   });
 
+  for (final rollback in [false, true]) {
+    testWidgets('one source preserves selected source, query and draft on '
+        'restore (rollback=$rollback)', (tester) async {
+      final requests = <String>[];
+      ComicSource source(String key, String generation) => ComicSource.named(
+            key: key,
+            name: key,
+            filePath: '',
+            searchPageData: SearchPageData.named(
+              loadPage: (keyword, page, options) async {
+                requests.add('$generation/$key/$keyword');
+                return const Res([]);
+              },
+            ),
+          );
+      ComicSource.sources = [source('first', 'old'), source('second', 'old')];
+      await tester.pumpWidget(const MaterialApp(
+        home: SearchResultPage(keyword: 'initial', sourceKey: 'first'),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.dataset_outlined));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('second'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认'));
+      await tester.pumpAndSettle();
+      TextEditingController field() =>
+          tester.widget<EditableText>(find.byType(EditableText)).controller;
+      field().text = 'submitted';
+      await tester.tap(find.byType(FloatingActionButton));
+      await tester.pumpAndSettle();
+      expect(requests.last, 'old/second/submitted');
+      field().text = 'draft';
+      field().selection = const TextSelection.collapsed(offset: 2);
+      requests.clear();
+      final changed = SessionGate.runRestore(() async {
+        ComicSource.sources = [source('first', 'new'), source('second', 'new')];
+        if (rollback) throw StateError('rollback');
+      });
+      if (rollback) {
+        await expectLater(changed, throwsStateError);
+      } else {
+        await changed;
+      }
+      await tester.pumpAndSettle();
+      expect(requests, ['new/second/submitted']);
+      expect(field().text, 'draft');
+      expect(field().selection.baseOffset, 2);
+    });
+  }
+
   for (final page in const [
     SearchResultPage(keyword: 'title', sourceKey: 'gone'),
     RankingPage(sourceKey: 'gone'),

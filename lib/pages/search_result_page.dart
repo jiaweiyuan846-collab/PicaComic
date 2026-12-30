@@ -1,4 +1,3 @@
-import 'package:pica_comic/pages/source_view.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -72,7 +71,7 @@ class _SearchPageComicList extends ComicsPage<BaseComic> {
   String? get title => null;
 }
 
-class SearchResultPage extends StatelessWidget {
+class SearchResultPage extends StatefulWidget {
   const SearchResultPage({
     super.key,
     required this.keyword,
@@ -87,56 +86,10 @@ class SearchResultPage extends StatelessWidget {
   final String sourceKey;
 
   @override
-  Widget build(BuildContext context) => SourceView(builder: _buildResults);
-
-  Widget _buildResults(BuildContext context) {
-    final comicSource = ComicSource.find(sourceKey);
-    if (comicSource == null || comicSource.searchPageData == null) {
-      return Scaffold(
-        appBar: Appbar(title: Text(keyword)),
-        body: const Center(child: Text(SourceSession.retry)),
-      );
-    }
-    var options = this.options;
-    if (comicSource.searchPageData?.searchOptions != null) {
-      var searchOptions = comicSource.searchPageData!.searchOptions!;
-      if (searchOptions.length != options.length) {
-        options = searchOptions.map((e) => e.defaultValue).toList();
-      }
-    }
-    if (comicSource.searchPageData?.overrideSearchResultBuilder != null) {
-      return comicSource.searchPageData!.overrideSearchResultBuilder!(
-        keyword,
-        options,
-      );
-    } else {
-      return _SearchResultPage(
-        keyword: keyword,
-        options: options,
-        sourceKey: sourceKey,
-      );
-    }
-  }
+  State<SearchResultPage> createState() => _SearchResultPageState();
 }
 
-class _SearchResultPage extends StatefulWidget {
-  const _SearchResultPage({
-    required this.keyword,
-    required this.options,
-    required this.sourceKey,
-  });
-
-  final String keyword;
-
-  final List<String> options;
-
-  final String sourceKey;
-
-  @override
-  State<_SearchResultPage> createState() => _SearchResultPageState();
-}
-
-class _SearchResultPageState extends State<_SearchResultPage> {
+class _SearchResultPageState extends State<SearchResultPage> {
   var controller = TextEditingController();
   final _showFab = ValueNotifier(true);
   final selection = DownloadSelection();
@@ -151,7 +104,8 @@ class _SearchResultPageState extends State<_SearchResultPage> {
   @override
   void initState() {
     controller.text = keyword.trim();
-    if (!keyword.contains('language') &&
+    if (ComicSource.find(sourceKey)?.searchPageData?.overrideSearchResultBuilder == null &&
+        !keyword.contains('language') &&
         ComicSource.find(sourceKey)?.searchPageData?.enableLanguageFilter ==
             true) {
       var lang = int.tryParse(appdata.settings[69]) ?? 0;
@@ -168,6 +122,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     if (suggestionOverlay != null) {
       suggestionsController.remove();
     }
+    controller.dispose();
     _showFab.dispose();
     selection.dispose();
     super.dispose();
@@ -210,7 +165,29 @@ class _SearchResultPageState extends State<_SearchResultPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+        valueListenable: SessionGate.restored,
+        builder: (context, epoch, _) => _buildResults(context, epoch),
+      );
+
+  // Only the results depend on the script generation. Keep the live source,
+  // submitted query and editing controller above the keyed list.
+  Widget _buildResults(BuildContext context, int epoch) {
+    final data = ComicSource.find(sourceKey)?.searchPageData;
+    if (data == null) {
+      return Scaffold(
+        appBar: Appbar(title: Text(keyword)),
+        body: const Center(child: Text(SourceSession.retry)),
+      );
+    }
+    final choices = data.searchOptions;
+    if (choices != null &&
+        (choices.length != options.length ||
+            choices.indexed.any((e) => !e.$2.options.containsKey(options[e.$1])))) {
+      options = choices.map((e) => e.defaultValue).toList();
+    }
+    final custom = data.overrideSearchResultBuilder;
+    if (custom != null) return custom(keyword, options);
     Widget trailing;
     if (context.width < 400) {
       trailing = Button.icon(
@@ -240,7 +217,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
       children: [SelectionButton(selection), trailing],
     );
 
-    final listKey = keyword + options.toString() + sourceKey;
+    final listKey = '$epoch/$sourceKey/$keyword/$options';
     if (_listKey != listKey) {
       _listKey = listKey;
       selection.reset();
