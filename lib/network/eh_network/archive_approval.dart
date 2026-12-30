@@ -8,7 +8,6 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
-import 'package:pica_comic/tools/io_extensions.dart';
 import 'package:uuid/uuid.dart';
 
 /// Only a confirmation in the current EH login may authorize an unlock.
@@ -27,6 +26,7 @@ class EhArchiveApproval {
         SessionGate.restored.removeListener(listener);
         done.complete();
       }
+
       SessionGate.restored.addListener(listener);
       await done.future;
     }
@@ -54,7 +54,8 @@ class EhArchiveApproval {
 
   static String? _activeMember() {
     final jar = SingleInstanceCookieJar.instance;
-    if (ComicSource.find('ehentai')?.isLogin != true || jar == null) return null;
+    if (ComicSource.find('ehentai')?.isLogin != true || jar == null)
+      return null;
     final active = Uri.https(
         appdata.settings[20] == '0' ? 'e-hentai.org' : 'exhentai.org', '/');
     return _member(active, jar);
@@ -110,31 +111,75 @@ class EhArchiveApproval {
     return () => member != null && member == _currentMember(endpoint);
   }
 
-  static String? _fingerprint(String? endpoint, int type,
-      {bool issue = false}) {
-    if (type != 1 && type != 2) return null;
+  // Keep unused approvals on this installation only. Importing a queue
+  // exported before the POST must not restore the right to send it again.
+  static void _store(Map<String, dynamic> login) {
+    final file = _generation;
+    final temp = File('${file.path}.tmp');
+    temp.writeAsStringSync(jsonEncode(login), flush: true);
+    temp.renameSync(file.path);
+    _invalid = false;
+  }
+
+  static String _key(Map<String, dynamic> login, String id, String endpoint,
+      int type, String nonce) {
+    final digest = _digest([login['generation'], id, endpoint, type, nonce]);
+    return '$nonce.$digest';
+  }
+
+  static String? confirm(String? endpoint, int type) {
+    if (endpoint == null || (type != 1 && type != 2)) return null;
     final id = _currentMember(endpoint);
     if (id == null) return null;
     try {
-      if (issue) reconcileLogin();
-      var login = _login(id);
-      if (login == null) {
-        if (!issue) return null;
-        final nonce = const Uuid().v4();
-        login = {'generation': nonce, 'owner': _digest([nonce, id])};
-        _generation.replaceWithStringSync(jsonEncode(login));
-        _invalid = false;
-      }
-      return _digest([login['generation'], id, endpoint!, type]);
+      reconcileLogin();
+      final generation = const Uuid().v4();
+      final login = _login(id) ??
+          {
+            'generation': generation,
+            'owner': _digest([generation, id]),
+            'unused': <String>[],
+          };
+      final key = _key(login, id, endpoint, type, const Uuid().v4());
+      (login['unused'] as List).add(key);
+      _store(login);
+      return key;
     } catch (_) {
-      // No durable approval when the session database or generation is unreadable.
       return null;
     }
   }
 
-  static String? confirm(String? endpoint, int type) =>
-      _fingerprint(endpoint, type, issue: true);
+  // A valid approval always permits a status check. Only an unused one
+  // permits an unlock, and only after both durable writes have succeeded.
+  static Map<String, dynamic>? _validated(
+      String? approval, String? endpoint, int type) {
+    if (approval == null || endpoint == null || (type != 1 && type != 2)) {
+      return null;
+    }
+    final id = _currentMember(endpoint);
+    if (id == null) return null;
+    try {
+      final login = _login(id);
+      if (login == null ||
+          approval !=
+              _key(login, id, endpoint, type, approval.split('.').first)) {
+        return null;
+      }
+      return login;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static bool matches(String? approval, String? endpoint, int type) =>
-      approval != null && approval == _fingerprint(endpoint, type);
+      _validated(approval, endpoint, type) != null;
+
+  static bool consume(String approval, String endpoint, int type) {
+    final login = _validated(approval, endpoint, type);
+    if (login == null || !(login['unused'] as List).remove(approval)) {
+      return false;
+    }
+    _store(login);
+    return true;
+  }
 }

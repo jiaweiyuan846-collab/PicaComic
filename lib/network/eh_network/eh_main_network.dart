@@ -1222,54 +1222,121 @@ class EhNetwork {
     }
   }
 
-  Future<Res<String>> getArchiveDownloadLink(String apiUrl, int type,
-      {required bool Function() approved}) async {
-    // A paid POST must not be repeated if a restore occurred while awaiting
-    // its response. Only finish the read for a still-approved account.
+  // The status endpoint may return the same two steps as an unlock. Only
+  // the original archive endpoint sees account cookies, never the file host.
+  Future<String?> _archiveGet(String url, bool Function() approved,
+      {bool withSession = false}) async {
+    await EhArchiveApproval.waitForSwap();
+    if (!approved()) return null;
+    final session = SourceSession('ehentai');
+    bool allowed() =>
+        approved() &&
+        (!withSession ||
+            (session.sameAccount &&
+                identical(cookieJar, SingleInstanceCookieJar.instance)));
+    const timeout = Duration(seconds: 8);
+    final dio = logDio(BaseOptions(
+        connectTimeout: timeout,
+        receiveTimeout: timeout,
+        sendTimeout: timeout,
+        headers: {'user-agent': webUA}));
     try {
-      var data = type == 1
+      if (withSession) {
+        dio.interceptors
+            .add(CookieManagerSql(cookieJar, canSave: (_) => allowed()));
+      }
+      final response = await dio.get<String>(url,
+          options: Options(
+              responseType: ResponseType.plain,
+              extra: {AppHttpAdapter.canSend: allowed}));
+      return response.data;
+    } catch (_) {
+      return null;
+    } finally {
+      dio.close();
+      await EhArchiveApproval.waitForSwap();
+    }
+  }
+
+  static Uri? _archiveLink(String? html, Uri base, {bool status = false}) {
+    if (html == null) return null;
+    final page = parse(html);
+    // A price form is not proof of a previous unlock.
+    if (page.querySelector('[name=dltype]') != null) return null;
+    for (final anchor in page.querySelectorAll('a[href]')) {
+      final href = anchor.attributes['href']!;
+      if (href.isEmpty || href.startsWith('#')) continue;
+      final link = base.resolve(href);
+      if (!const {'https', 'http'}.contains(link.scheme) ||
+          (base.scheme == 'https' && link.scheme != 'https') ||
+          link.host.isEmpty ||
+          link.userInfo.isNotEmpty) continue;
+      // A status page can contain navigation, login or help links too.
+      if (status &&
+          !anchor.text.toLowerCase().contains('download') &&
+          !link.path.endsWith('.zip') &&
+          !link.path.contains('/archive/')) {
+        continue;
+      }
+      return link;
+    }
+    return null;
+  }
+
+  Future<String?> _archiveFile(
+      String? html, String endpoint, bool Function() approved,
+      {bool status = false}) async {
+    final next = _archiveLink(html, Uri.parse(endpoint), status: status);
+    if (next == null) return null;
+    if (next.path.endsWith('.zip')) return next.toString();
+    final page = await _archiveGet(next.toString(), approved);
+    return _archiveLink(page, next)?.toString();
+  }
+
+  Future<String?> getArchiveDownloadLink(
+    String apiUrl,
+    int type, {
+    required bool Function() approved,
+    required bool Function() mayUnlock,
+  }) async {
+    // Only an explicit refusal before the adapter touched the transport
+    // permits preparing the same POST again after a same-member restore.
+    if (mayUnlock()) {
+      final data = type == 1
           ? "dltype=org&dlcheck=Download+Original+Archive"
           : "dltype=res&dlcheck=Download+Resample+Archive";
-      bool refused = false;
-      Future<Res<String>> unlock() => EhNetwork()._post(
-            apiUrl,
-            data,
-            approved: approved,
-            onRefused: () => refused = true,
-            headers: {"content-type": "application/x-www-form-urlencoded"},
-          );
-      var res = await unlock();
-      if (refused) {
+      try {
+        var refused = false;
+        Future<Res<String>> unlock() => EhNetwork()._post(
+              apiUrl,
+              data,
+              approved: mayUnlock,
+              onRefused: () => refused = true,
+              headers: {"content-type": "application/x-www-form-urlencoded"},
+            );
+        var res = await unlock();
         await EhArchiveApproval.waitForSwap();
-        if (!approved()) return const Res.error(SourceSession.retry);
-        res = await unlock();
+        if (refused && mayUnlock()) {
+          res = await unlock();
+          await EhArchiveApproval.waitForSwap();
+        }
+        if (!approved()) return null;
+        final link = await _archiveFile(res.dataOrNull, apiUrl, approved);
+        if (link != null) return link;
+      } catch (_) {
+        // An ambiguous transport or parsing error permits only a GET.
       }
-      if (res.error) {
-        return Res.fromErrorRes(res);
-      }
-      var document = parse(res.data);
-      var link = document
-          .querySelector("a")
-          ?.attributes["href"];
-      if (link == null) {
-        return const Res.error("Failed to get download link");
-      }
-      await EhArchiveApproval.waitForSwap();
-      if (!approved()) return const Res.error(SourceSession.retry);
-      var res2 = await logDio().get<String>(link,
-          options: Options(extra: {AppHttpAdapter.canSend: approved}));
-      await EhArchiveApproval.waitForSwap();
-      if (!approved()) return const Res.error(SourceSession.retry);
-      document = parse(res2.data);
-      var link2 = document
-          .querySelector("a")
-          ?.attributes["href"];
-      var host = Uri.parse(link).host;
-      return Res("https://$host$link2");
-    } catch (e) {
-      return Res.error(e.toString());
+    }
+    await EhArchiveApproval.waitForSwap();
+    if (!approved()) return null;
+    try {
+      final network = EhNetwork();
+      final status =
+          await network._archiveGet(apiUrl, approved, withSession: true);
+      return await network._archiveFile(status, apiUrl, approved, status: true);
+    } catch (_) {
+      return null;
     } finally {
-      // An HTTP error can arrive while the owner is temporarily unreadable.
       await EhArchiveApproval.waitForSwap();
     }
   }

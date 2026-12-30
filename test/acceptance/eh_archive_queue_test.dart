@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:zip_flutter/zip_flutter.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +52,29 @@ class _Prices extends EhNetwork {
       const Res(ArchiveDownloadInfo('9 MB', '4 MB', '3 GP', '1 GP', null));
 }
 
+// Count scheduler calls as well as requests. A shared Future could otherwise
+// hide a needless pause/restart of the active item.
+class _ObservedArchive extends EhDownloadingItem {
+  _ObservedArchive(EhDownloadingItem item)
+      : super.fromMap(item.toMap(), item.onFinish!, item.onError!,
+            item.updateInfo!, item.id);
+
+  int starts = 0;
+  int pauses = 0;
+
+  @override
+  void start() {
+    starts++;
+    super.start();
+  }
+
+  @override
+  void pause() {
+    pauses++;
+    super.pause();
+  }
+}
+
 void main() {
   late Directory root;
   late HttpServer server;
@@ -58,11 +84,26 @@ void main() {
   final manager = DownloadManager();
   final unlocks = <String>[];
   Completer<void>? sent, release;
-  int followUps = 0;
+  int followUps = 0, probes = 0;
+  late Uint8List archive;
+  var recovered = false, unrelated = false;
+  Completer<void>? coverStarted, allowCover;
+  var nextSucceeds = false;
+  var probingDuringSwap = false;
   Completer<void>? fetching, respond;
+  final sentSnapshots = <String>[];
+
+  File queueFile() => File('${manager.path}/newDownload.json');
 
   setUpAll(() async {
     root = await initTestApp();
+    if (zipMissing == null) {
+      final file = File('${root.path}/archive.zip');
+      final zip = ZipFile.open(file.path);
+      zip.addFileFromBytes('0.png', Uint8List.fromList(png));
+      zip.close();
+      archive = file.readAsBytesSync();
+    }
     previous = HttpOverrides.current;
     HttpOverrides.global = null;
     appdata.settings[8] = '';
@@ -76,6 +117,7 @@ void main() {
     origin = 'http://127.0.0.1:${server.port}';
     server.listen((request) async {
       if (request.method == 'POST') {
+        sentSnapshots.add(queueFile().readAsStringSync());
         final body = await utf8.decoder.bind(request).join();
         unlocks.add(body.contains('dltype=res') ? 'resample' : 'original');
         if (sent != null) {
@@ -91,7 +133,37 @@ void main() {
           if (!fetching!.isCompleted) fetching!.complete();
           await respond!.future;
         }
-        request.response.statusCode = HttpStatus.serviceUnavailable;
+        if (nextSucceeds) {
+          request.response.write('<a href="/file.zip">download</a>');
+        } else {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+        }
+      } else if (request.uri.path.startsWith('/unlock/')) {
+        probes++;
+        if (SessionGate.isSwapping) probingDuringSwap = true;
+        request.response.write(unrelated
+            ? '<a href="$origin/help">Help</a>'
+            : recovered
+                ? '<a href="$origin/recovered">Download archive</a>'
+                : '<form method="post"><input name="dltype"></form>');
+      } else if (request.uri.path == '/help') {
+        request.response.write('<a href="/login">Sign in</a>');
+      } else if (request.uri.path == '/cover' && coverStarted != null) {
+        if (!coverStarted!.isCompleted) coverStarted!.complete();
+        await allowCover!.future;
+        request.response.add(png);
+      } else if (request.uri.path == '/recovered') {
+        request.response.write('<a href="/file.zip">download</a>');
+      } else if (request.uri.path == '/file.zip') {
+        if (request.method == 'HEAD') {
+          request.response.contentLength = archive.length;
+        } else {
+          final range = RegExp(r'bytes=(\d+)-(\d+)')
+              .firstMatch(request.headers.value('range')!)!;
+          request.response.statusCode = 206;
+          request.response.add(
+              archive.sublist(int.parse(range[1]!), int.parse(range[2]!) + 1));
+        }
       } else {
         request.response.add(png);
       }
@@ -142,8 +214,11 @@ void main() {
   setUp(() async {
     unlocks.clear();
     sent = release = null;
+    sentSnapshots.clear();
     fetching = respond = null;
-    followUps = 0;
+    coverStarted = allowCover = null;
+    nextSucceeds = recovered = unrelated = probingDuringSwap = false;
+    followUps = probes = 0;
     appdata.settings[22] = createLibrary().path;
     await manager.init();
     signIn('401');
@@ -231,6 +306,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(unlocks, ['original']);
       expect(followUps, same ? 1 : 0);
+      expect(probes, same ? 1 : 0);
       if (!same) expect(manager.error, isFalse);
     });
 
@@ -288,9 +364,221 @@ void main() {
     await settled();
     expect(followUps, 1);
     expect(unlocks, ['original']);
+    expect(probingDuringSwap, isFalse);
+    expect(probes, 1);
+    expect(manager.waitingEhArchive('1'), isNotNull);
   });
 
-  test('a skipped archive keeps its slot across completion and restart', () async {
+  group('one confirmation', () {
+    Future<void> holdUnlock() async {
+      await enqueue();
+      sent = Completer<void>();
+      release = Completer<void>();
+      manager.start();
+      await sent!.future.timeout(const Duration(seconds: 5));
+    }
+
+    Future<void> replay(String snapshot) async {
+      manager.dispose();
+      await manager.idle;
+      queueFile().writeAsStringSync(snapshot);
+      await manager.init();
+      manager.start();
+      await settled();
+    }
+
+    test('a pre-send queue write failure cannot spend the approval', () async {
+      await enqueue();
+      File('${manager.path}/Archive1/cover.jpg').deleteSync();
+      coverStarted = Completer<void>();
+      allowCover = Completer<void>();
+      manager.start();
+      await coverStarted!.future.timeout(const Duration(seconds: 5));
+      final block = Directory('${queueFile().path}.tmp')..createSync();
+      try {
+        allowCover!.complete();
+        await settled();
+        expect(unlocks, isEmpty);
+        expect(manager.isQueued('1'), isTrue);
+      } finally {
+        block.deleteSync();
+      }
+      manager.start();
+      await settled();
+      expect(unlocks, ['original']);
+    });
+
+    test('ordinary gallery pages need no unlock', () async {
+      manager.isDownloading = true;
+      manager.addEhDownload(gallery());
+      final item = manager.downloading.single..directory = 'Archive1';
+      item.links = {
+        0: ['page']
+      };
+      page('${item.path}/cover.jpg');
+      page('${item.path}/0.png');
+      manager.pause();
+      manager.start();
+      await settled();
+      expect(manager.isExists('1'), isTrue);
+      expect(unlocks, isEmpty);
+      expect(probes, 0);
+    });
+
+    test('an existing archive link resumes without post or probe', () async {
+      await enqueue();
+      final snapshot = jsonDecode(queueFile().readAsStringSync());
+      final record = snapshot['downloading'].single;
+      record.remove('archiveApproval');
+      record['_downloadLink'] = '$origin/file.zip';
+      await replay(jsonEncode(snapshot));
+      expect(manager.isExists('1'), isTrue);
+      expect(unlocks, isEmpty);
+      expect(probes, 0);
+    }, skip: zipMissing);
+
+    test('a help link is not evidence of a paid archive', () async {
+      await enqueue();
+      unrelated = true;
+      manager.start();
+      await settled();
+      expect(unlocks, ['original']);
+      expect(probes, 1);
+      expect(manager.waitingEhArchive('1'), isNotNull);
+      expect(manager.error, isFalse);
+    });
+
+    for (final trigger in ['finish', 'cancel', 'add']) {
+      test('the next archive starts once after $trigger', () async {
+        if (trigger == 'add') {
+          await enqueue();
+          ordinary();
+        } else {
+          manager.isDownloading = true;
+          ordinary();
+          await enqueue();
+          manager.start();
+          if (trigger == 'cancel') manager.cancel('Ht201');
+        }
+        await settled();
+        manager.start();
+        await settled();
+        expect(unlocks, ['original']);
+        expect(probes, 1);
+        expect(manager.isExists('Ht201'), trigger != 'cancel');
+        expect(manager.waitingEhArchive('1'), isNotNull);
+      });
+    }
+
+    test('the server sees the sent marker and the approval already saved',
+        () async {
+      await enqueue();
+      manager.start();
+      await settled();
+      final record = jsonDecode(sentSnapshots.single)['downloading'].single;
+      expect(record['archiveApproval'], isA<String>());
+      expect(record['archiveSent'], isTrue);
+      expect(unlocks, ['original']);
+    });
+
+    test('a blocked local confirmation write sends nothing', () async {
+      await enqueue();
+      final block = Directory('${App.dataPath}/eh_archive_generation.tmp')
+        ..createSync();
+      try {
+        manager.start();
+        await settled();
+      } finally {
+        block.deleteSync();
+      }
+      expect(unlocks, isEmpty);
+      expect(manager.isQueued('1'), isTrue);
+    });
+
+    for (final reload in [false, true]) {
+      test('resume shares the in-flight result (reload=$reload)', () async {
+        await holdUnlock();
+        manager.pause();
+        if (reload) await restart();
+        nextSucceeds = true;
+        manager.start();
+        await manager.idle;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        release!.complete();
+        await settled();
+        expect(unlocks, ['original']);
+        expect(followUps, 1);
+        expect(probes, 0);
+        expect(manager.isExists('1'), isTrue);
+      }, skip: zipMissing);
+    }
+
+    test('a failed unlock is checked by GET before holding the task', () async {
+      await enqueue();
+      manager.start();
+      await settled();
+      manager.start();
+      await settled();
+      await restart();
+      manager.start();
+      await settled();
+      expect(unlocks, ['original']);
+      expect(probes, 1);
+      expect(manager.waitingEhArchive('1'), isNotNull);
+      expect(manager.error, isFalse);
+    });
+
+    for (final before in [true, false]) {
+      test('reopening a snapshot only reads (before send=$before)', () async {
+        await enqueue();
+        final saved = queueFile().readAsStringSync();
+        manager.start();
+        await settled();
+        recovered = true;
+        await replay(before ? saved : sentSnapshots.first);
+        expect(unlocks, ['original']);
+        expect(probes, 2);
+        expect(manager.isExists('1'), isTrue);
+      }, skip: zipMissing);
+    }
+
+    for (final afterPost in [false, true]) {
+      test('read-only recovery finishes a real ZIP (link failed=$afterPost)',
+          () async {
+        recovered = true;
+        if (afterPost) {
+          await holdUnlock();
+          release!.complete();
+        } else {
+          await enqueue();
+          manager.start();
+        }
+        await settled();
+        expect(unlocks, ['original']);
+        expect(probes, 1);
+        expect(followUps, afterPost ? 1 : 0);
+        expect(manager.isExists('1'), isTrue);
+        expect(manager.isQueued('1'), isFalse);
+        expect(File('${manager.path}/Archive1/0.png').readAsBytesSync(), png);
+      }, skip: zipMissing);
+    }
+
+    test('a failed link lets the next item finish without replay', () async {
+      await holdUnlock();
+      ordinary();
+      release!.complete();
+      await settled();
+      manager.start();
+      await settled();
+      expect(unlocks, ['original']);
+      expect(probes, 1);
+      expect(manager.isExists('Ht201'), isTrue);
+      expect(manager.waitingEhArchive('1'), isNotNull);
+    });
+  });
+
+  test('a skipped archive keeps its slot across completion and restart',
+      () async {
     await enqueue();
     manager.isDownloading = true;
     ordinary();
@@ -306,19 +594,21 @@ void main() {
     expect(unlocks, isEmpty);
   });
 
-  Future<void> approvedThenWaiting() async {
+  Future<_ObservedArchive> approvedThenWaiting() async {
     await enqueue('2');
     await SessionGate.runRestore(() async => signIn('402'));
     await enqueue();
-    manager.downloading.addFirst(manager.downloading.removeLast());
+    final first =
+        _ObservedArchive(manager.downloading.removeLast() as EhDownloadingItem);
+    manager.downloading.addFirst(first);
     manager.pause();
     await manager.idle;
+    return first;
   }
 
   for (final moment in ['paused', 'in flight', 'after failure']) {
     test('pinning a waiting item does not run another item: $moment', () async {
-      await approvedThenWaiting();
-      final task = manager.downloading.first;
+      final task = await approvedThenWaiting();
       if (moment != 'paused') {
         sent = Completer<void>();
         release = Completer<void>();
@@ -329,12 +619,13 @@ void main() {
           await settled();
         }
       }
-      final run = task.currentRun;
+      final runs = (task.starts, task.pauses);
       manager.moveToFirst(manager.downloading.last);
       if (moment == 'in flight') release!.complete();
       await settled();
       expect(unlocks, moment == 'paused' ? isEmpty : ['original']);
-      if (moment != 'in flight') expect(task.currentRun, run);
+      if (moment != 'in flight') expect((task.starts, task.pauses), runs);
+      expect(task.starts, moment == 'paused' ? 0 : 1);
       expect(manager.downloading.map((item) => item.id), ['2', '1']);
       await restart();
       expect(manager.downloading.map((item) => item.id), ['2', '1']);
@@ -343,16 +634,15 @@ void main() {
 
   test('canceling a pinned waiting row leaves the active download alone',
       () async {
-    await approvedThenWaiting();
-    final task = manager.downloading.first;
+    final task = await approvedThenWaiting();
     sent = Completer<void>();
     release = Completer<void>();
     manager.start();
     await sent!.future.timeout(const Duration(seconds: 5));
-    final run = task.currentRun;
+    final runs = (task.starts, task.pauses);
     manager.moveToFirst(manager.downloading.last);
     manager.cancel('2');
-    final sameRun = task.currentRun == run;
+    final sameRun = (task.starts, task.pauses) == runs;
     release!.complete();
     await settled();
     expect(sameRun, isTrue);
@@ -396,7 +686,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('pin a waiting row while an unlock is on the wire', (tester) async {
+  testWidgets('pin a waiting row while an unlock is on the wire',
+      (tester) async {
     await tester.runAsync(() async {
       await approvedThenWaiting();
       sent = Completer<void>();
@@ -421,6 +712,48 @@ void main() {
     expect(tester.getTopLeft(find.text('Archive 2')).dy,
         lessThan(tester.getTopLeft(find.text('Archive 1')).dy));
     expect(find.text('归档下载'), findsNothing);
+  });
+
+  testWidgets('only a new explicit confirmation may submit another unlock',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: App.navigatorKey,
+      builder: (_, child) => OverlayWidget(child!),
+      home: const Scaffold(body: SizedBox.shrink()),
+    ));
+    final detail = EhGalleryPage.fromLink(gallery().link);
+    final logic = StateController.put(
+        ComicPageLogic<Gallery>()
+          ..data = gallery()
+          ..session = SourceSession('ehentai'),
+        tag: detail.tag);
+    addTearDown(logic.dispose);
+    for (var i = 1; i <= 2; i++) {
+      detail.download();
+      await tester.pumpAndSettle();
+      if (i == 1) {
+        await tester.tap(find.text('归档下载'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Original'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('确认'));
+        await settled();
+        manager.start();
+        await settled();
+      });
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(unlocks, List.filled(i, 'original'));
+      expect(probes, i);
+      expect(manager.waitingEhArchive('1'), isNotNull);
+    }
+    final approvals = {
+      for (final saved in sentSnapshots)
+        jsonDecode(saved)['downloading'].single['archiveApproval'],
+    };
+    expect(approvals.length, 2);
   });
 
   for (final entry in ['row', 'retry', 'detail']) {

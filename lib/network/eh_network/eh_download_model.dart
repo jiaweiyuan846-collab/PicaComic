@@ -128,6 +128,7 @@ class EhDownloadingItem extends DownloadingItem{
     "gallery": gallery.toJson(),
     "downloadType": downloadType,
     if (_approval != null) "archiveApproval": _approval,
+    if (_unlockSent) "archiveSent": true,
     "_downloadLink": _downloadLink,
     "_currentBytes": _currentBytes,
     "_totalBytes": _totalBytes,
@@ -241,11 +242,65 @@ class EhDownloadingItem extends DownloadingItem{
       'gallery': current.toJson(),
       'downloadType': type,
       'archiveApproval': approval,
+      'archiveSent': false,
     }, onFinish!, onError!, updateInfo!, id)..restored = restored;
   }
 
   bool _approved() => EhArchiveApproval.matches(
       _approval, gallery.auth?['archiveDownload'], downloadType);
+
+  bool _unlockSent = false;
+
+  // A pause only stops the download worker. While an unlock is in flight a
+  // resumed worker (even one reloaded from disk) must join that same result.
+  static final _unlocking = <String, Future<String?>>{};
+
+  Future<String?> _resolve(String approval, int run) async {
+    final url = gallery.auth!['archiveDownload']!;
+    bool approved() => _approval == approval && _approved();
+    bool running() =>
+        run == _run && identical(downloadManager.currentTask, this);
+    var mayPost = false;
+    if (!_unlockSent && running()) {
+      // A crash from this point on is ambiguous. Both the queued snapshot
+      // and any earlier export must be unable to replay a dispatched POST.
+      _unlockSent = true;
+      try {
+        await downloadManager.saveDownloadStart(this);
+        await EhArchiveApproval.waitForSwap();
+        if (running() && approved()) {
+          mayPost = EhArchiveApproval.consume(approval, url, downloadType);
+        }
+      } catch (_) {
+        // No request was prepared. A failed durable write cannot authorize one.
+        _unlockSent = false;
+        rethrow;
+      }
+    }
+    return EhNetwork().getArchiveDownloadLink(url, downloadType,
+        approved: approved,
+        mayUnlock: () => mayPost && running() && approved());
+  }
+
+  Future<void> _ensureLink(int run) async {
+    final approval = _approval!;
+    final link = await _unlocking.putIfAbsent(
+        approval,
+        () => _resolve(approval, run).whenComplete(() {
+              _unlocking.remove(approval);
+            }));
+    await EhArchiveApproval.waitForSwap();
+    if (_approval != approval || !_approved() || _downloadLink != null) return;
+    _unlockSent = true;
+    _downloadLink = link;
+    if (link == null) _approval = null;
+    // Retain the outcome even if the user paused while the POST was in flight.
+    await downloadManager.saveDownloadStart(this);
+    if (run != _run &&
+        downloadManager.downloading.any((e) => identical(e, this))) {
+      downloadManager.notifyListeners();
+    }
+  }
 
   int _currentSpeed = 0;
 
@@ -285,22 +340,14 @@ class EhDownloadingItem extends DownloadingItem{
         await downloadCover();
         if (run != _run) return;
         if (_downloadLink == null) {
-          if (!_approved()) {
-            _waitForConfirmation();
-            return;
-          }
-          var res = await EhNetwork().getArchiveDownloadLink(
-              gallery.auth!["archiveDownload"]!, downloadType,
-              approved: () => run == _run && _approved());
+          await EhArchiveApproval.waitForSwap();
           if (run != _run) return;
-          if (!_approved()) {
+          if (_approved()) await _ensureLink(run);
+          if (run != _run) return;
+          if (_downloadLink == null) {
             _waitForConfirmation();
             return;
           }
-          if (res.error) {
-            throw res.errorMessage!;
-          }
-          _downloadLink = res.data;
         }
         await _reserveArchiveParts();
         if (run != _run) return;
@@ -412,6 +459,7 @@ class EhDownloadingItem extends DownloadingItem{
         _downloadLink = map["_downloadLink"],
         _approval = map['archiveApproval'] is String ? map['archiveApproval'] : null,
         super.fromMap(map, whenFinish, whenError, updateInfo) {
+    _unlockSent = map['archiveSent'] == true;
     if (map['archiveParts'] case List parts) {
       _newArchiveParts.addAll(_parts.where(parts.contains));
     }
