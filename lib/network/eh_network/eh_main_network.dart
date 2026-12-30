@@ -1167,58 +1167,69 @@ class EhNetwork {
     }
   }
 
-  Future<Res<ArchiveDownloadInfo>> getArchiveDownloadInfo(String url) async{
-    var res = await request(url, expiredTime: CacheExpiredTime.no);
-    if (res.error) {
-      return Res.fromErrorRes(res);
-    }
+  Future<Res<ArchiveCheck>> getArchiveDownloadInfo(String url) async {
+    final session = SourceSession('ehentai');
+    final res = await request(url, expiredTime: CacheExpiredTime.no);
+    if (res.error) return Res.fromErrorRes(res);
+    return Res(await _parseArchive(res.data, url, session.canSend));
+  }
+
+  Future<Res<ArchiveCheck>> cancelAndReloadArchiveInfo(
+      ArchiveDownloadInfo info) async {
+    final session = SourceSession('ehentai');
+    final url = info.cancelUnlockUrl!;
+    final res = await post(url, "invalidate_sessions=1", headers: {
+      "content-type": "application/x-www-form-urlencoded",
+    });
+    if (res.error) return Res.fromErrorRes(res);
+    return Res(await _parseArchive(res.data, url, session.canSend));
+  }
+
+  Future<ArchiveCheck> _parseArchive(
+      String? html, String url, bool Function() approved) async {
+    if (html == null || !approved()) return const ArchiveUnavailable();
     try {
-      var document = parse(res.data);
-      var body = document.querySelector("div#db")!;
-      int index = url.contains("exhentai") ? 1 : 3;
-      var origin = body.children[index].children[0];
-      var originCost = origin.querySelector("div > strong")!.text;
-      var originSize = origin.querySelector("p > strong")!.text;
-      var resample = body.children[index].children[1];
-      var resampleCost = resample.querySelector("div > strong")!.text;
-      var resampleSize = resample.querySelector("p > strong")!.text;
-      return Res(ArchiveDownloadInfo(originSize, resampleSize,
-          originCost, resampleCost,
-          document.querySelector("form#invalidate_form")?.attributes["action"],
-      ));
-    }
-    catch(e, s){
-      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
-      return Res.error(e.toString());
+      final page = parse(html);
+      final next = _archiveLink(page, Uri.parse(url), status: true);
+      if (next != null) {
+        final link = await _archiveFile(next, approved);
+        return link == null || !approved()
+            ? const ArchiveUnavailable()
+            : ArchiveReady(link);
+      }
+
+      final body = page.querySelector("div#db")!;
+      final choices = body.children[url.contains("exhentai") ? 1 : 3];
+      final origin = choices.children[0];
+      final resample = choices.children[1];
+      final prices = [
+        for (final item in [origin, resample]) ...[
+          item.querySelector("p > strong")!.text.trim(),
+          item.querySelector("div > strong")!.text.trim(),
+        ],
+      ];
+      if (prices.any((value) => value.isEmpty)) {
+        return const ArchiveUnavailable();
+      }
+      return ArchiveDownloadInfo(prices[0], prices[2], prices[1], prices[3],
+          page.querySelector("form#invalidate_form")?.attributes["action"]);
+    } catch (_) {
+      return const ArchiveUnavailable();
     }
   }
 
-  Future<Res<ArchiveDownloadInfo>> cancelAndReloadArchiveInfo(ArchiveDownloadInfo info) async{
-    var url = info.cancelUnlockUrl!;
-    var res = await post(url, "invalidate_sessions=1", headers: {
-      "content-type": "application/x-www-form-urlencoded",
-    });
-    if (res.error) {
-      return Res.fromErrorRes(res);
-    }
+  Future<ArchiveCheck> checkArchive(
+      String url, bool Function() approved) async {
+    final session = SourceSession('ehentai');
+    bool current() => session.sameAccount && approved();
     try {
-      var document = parse(res.data);
-      var body = document.querySelector("div#db")!;
-      int index = url.contains("exhentai") ? 1 : 3;
-      var origin = body.children[index].children[0];
-      var originCost = origin.querySelector("div > strong")!.text;
-      var originSize = origin.querySelector("p > strong")!.text;
-      var resample = body.children[index].children[1];
-      var resampleCost = resample.querySelector("div > strong")!.text;
-      var resampleSize = resample.querySelector("p > strong")!.text;
-      return Res(ArchiveDownloadInfo(originSize, resampleSize,
-          originCost, resampleCost,
-          document.querySelector("form#invalidate_form")?.attributes["action"],
-      ));
-    }
-    catch(e, s){
-      LogManager.addLog(LogLevel.error, "Network", "${e.runtimeType}\n$s");
-      return Res.error(e.toString());
+      if (!current()) return const ArchiveUnavailable();
+      final status = await _archiveGet(url, current, withSession: true);
+      return await _parseArchive(status, url, current);
+    } catch (_) {
+      return const ArchiveUnavailable();
+    } finally {
+      await EhArchiveApproval.waitForSwap();
     }
   }
 
@@ -1258,11 +1269,7 @@ class EhNetwork {
     }
   }
 
-  static Uri? _archiveLink(String? html, Uri base, {bool status = false}) {
-    if (html == null) return null;
-    final page = parse(html);
-    // A price form is not proof of a previous unlock.
-    if (page.querySelector('[name=dltype]') != null) return null;
+  static Uri? _archiveLink(dom.Document page, Uri base, {bool status = false}) {
     for (final anchor in page.querySelectorAll('a[href]')) {
       final href = anchor.attributes['href']!;
       if (href.isEmpty || href.startsWith('#')) continue;
@@ -1285,17 +1292,14 @@ class EhNetwork {
     return null;
   }
 
-  Future<String?> _archiveFile(
-      String? html, String endpoint, bool Function() approved,
-      {bool status = false}) async {
-    final next = _archiveLink(html, Uri.parse(endpoint), status: status);
-    if (next == null) return null;
+  Future<String?> _archiveFile(Uri next, bool Function() approved) async {
     if (next.path.endsWith('.zip')) return next.toString();
-    final page = await _archiveGet(next.toString(), approved);
-    return _archiveLink(page, next)?.toString();
+    final html = await _archiveGet(next.toString(), approved);
+    if (html == null || !approved()) return null;
+    return _archiveLink(parse(html), next, status: true)?.toString();
   }
 
-  Future<String?> getArchiveDownloadLink(
+  Future<ArchiveCheck> getArchiveDownloadLink(
     String apiUrl,
     int type, {
     required bool Function() approved,
@@ -1322,25 +1326,21 @@ class EhNetwork {
           res = await unlock();
           await EhArchiveApproval.waitForSwap();
         }
-        if (!approved()) return null;
-        final link = await _archiveFile(res.dataOrNull, apiUrl, approved);
-        if (link != null) return link;
+        if (!approved()) return const ArchiveUnavailable();
+        if (!res.error) {
+          final next = _archiveLink(parse(res.data), Uri.parse(apiUrl));
+          if (next != null) {
+            final link = await _archiveFile(next, approved);
+            if (link != null) return ArchiveReady(link);
+          }
+        }
       } catch (_) {
         // An ambiguous transport or parsing error permits only a GET.
       }
     }
     await EhArchiveApproval.waitForSwap();
-    if (!approved()) return null;
-    try {
-      final network = EhNetwork();
-      final status =
-          await network._archiveGet(apiUrl, approved, withSession: true);
-      return await network._archiveFile(status, apiUrl, approved, status: true);
-    } catch (_) {
-      return null;
-    } finally {
-      await EhArchiveApproval.waitForSwap();
-    }
+    if (!approved()) return const ArchiveUnavailable();
+    return EhNetwork().checkArchive(apiUrl, approved);
   }
 
   Future<Res<int>> voteComment(Map<String, String> auth, String cid, bool isUp) async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
@@ -87,6 +88,12 @@ class AppHttpAdapter implements HttpClientAdapter{
 
   /// 收到过的回应的数量, 包含错误的状态码. 请求失败时不变则没有连上服务器
   static int responses = 0;
+
+  // A later successful response is evidence of recovery. Don't poll a
+  // disconnected device or treat the failed request itself as a signal.
+  static final _recovered = StreamController<void>.broadcast();
+  static Stream<void> get recovered => _recovered.stream;
+  static bool _unavailable = false;
 
   /// A few source APIs perform a write with GET.
   static const noRetry = 'pica.noRetry';
@@ -203,6 +210,12 @@ class AppHttpAdapter implements HttpClientAdapter{
       try {
         final res = await fetchOnce(o, requestStream, cancelFuture);
         responses++;
+        if (res.statusCode >= 500) {
+          _unavailable = true;
+        } else if (_unavailable && res.statusCode >= 200 && res.statusCode < 300) {
+          _unavailable = false;
+          _recovered.add(null);
+        }
         return res;
       } catch (e) {
         // The server may have applied a write before the connection failed.
@@ -213,6 +226,10 @@ class AppHttpAdapter implements HttpClientAdapter{
                   DioExceptionType.receiveTimeout,
                   DioExceptionType.connectionError,
                 }.contains(e.type);
+        if (transient || e is HttpException ||
+            (e is DioException && e.error is HttpException)) {
+          _unavailable = true;
+        }
         if (!transient || attempt > 0 || o.extra[noRetry] == true ||
             requestStream != null ||
             (o.method != 'GET' && o.method != 'HEAD')) {

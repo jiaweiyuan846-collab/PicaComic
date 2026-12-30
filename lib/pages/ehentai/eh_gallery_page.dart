@@ -324,10 +324,10 @@ class EhGalleryPage extends BaseComicPage<Gallery> {
       FavoriteItem.fromEhentai(data!.toBrief());
 
   @override
-  void download() {
+  Future<void> download() async {
     final session = detailSession;
     if (!session.check(onStale: reloadDetail)) return;
-    showEhDownloadDialog(App.globalContext!, data!);
+    await showEhDownloadDialog(App.globalContext!, data!);
   }
 
   @override

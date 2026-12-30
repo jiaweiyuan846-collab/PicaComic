@@ -217,7 +217,22 @@ class EhImageLimit{
   const EhImageLimit(this.current, this.max, this.resetCost, this.kGP, this.credits);
 }
 
-class ArchiveDownloadInfo{
+/// A price quote is the only evidence that a new unlock may be offered.
+/// A failed request or an unfamiliar page says nothing about a past payment.
+sealed class ArchiveCheck {
+  const ArchiveCheck();
+}
+
+final class ArchiveUnavailable extends ArchiveCheck {
+  const ArchiveUnavailable();
+}
+
+final class ArchiveReady extends ArchiveCheck {
+  const ArchiveReady(this.link);
+  final String link;
+}
+
+final class ArchiveDownloadInfo extends ArchiveCheck {
   final String originSize;
   final String resampleSize;
   final String originCost;

@@ -16,6 +16,7 @@ import 'package:pica_comic/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/custom_download_model.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/network/eh_network/archive_approval.dart';
@@ -967,7 +968,9 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   void dispose() {
+    _stopArchiveRecovery();
     SessionGate.restored.removeListener(_afterRestore);
+    EhArchiveApproval.revoked.removeListener(_afterRestore);
     _waitingForRestore = false;
     _error = false;
     _runInit = false;
@@ -1014,6 +1017,8 @@ class DownloadManager with _DownloadDb implements Listenable {
       _reconcileQueue();
       EhArchiveApproval.watchLogin();
       SessionGate.restored.addListener(_afterRestore);
+      EhArchiveApproval.revoked.addListener(_afterRestore);
+      _afterRestore();
     } catch (_) {
       _db?.dispose();
       _db = null;
@@ -1276,19 +1281,58 @@ class DownloadManager with _DownloadDb implements Listenable {
   var _nextWaits = false;
 
   bool _waitingForRestore = false;
+  StreamSubscription<void>? _archiveRecovery;
+
+  void _stopArchiveRecovery() {
+    _archiveRecovery?.cancel();
+    _archiveRecovery = null;
+  }
+
+  void _watchArchiveRecovery() {
+    _archiveRecovery ??= AppHttpAdapter.recovered.listen((_) {
+      if (_changingPath || SessionGate.isSwapping || _error) return;
+      final pending = downloading
+          .whereType<EhDownloadingItem>()
+          .where((item) => item.statusUnknown)
+          .toList();
+      _stopArchiveRecovery();
+      if (pending.isEmpty) return;
+      // A dialog may have rechecked just one item in a paused queue.
+      if (!isDownloading &&
+          !downloading
+              .every((item) => item is EhDownloadingItem && item.waiting)) {
+        return;
+      }
+      for (final task in pending) {
+        task.retryStatus();
+      }
+      // Leave any running task alone. The next selection will see the
+      // re-enabled status checks without disturbing the queue's order.
+      if (!isDownloading) start();
+    });
+  }
 
   void _afterRestore() {
+    if (SessionGate.isSwapping) return;
     var changed = false;
     for (final task in downloading.whereType<EhDownloadingItem>()) {
       if (task.discardObsoleteApproval()) changed = true;
     }
     final first = currentTask;
-    if (isDownloading && (_waitingForRestore ||
-        (first is EhDownloadingItem && first.needsConfirmation))) {
+    if (isDownloading &&
+        (_waitingForRestore ||
+            (first is EhDownloadingItem && first.needsConfirmation))) {
       first?.pause();
       _startFirst();
     }
-    if (changed) unawaited(_saveInfo(flush: true));
+    if (changed) {
+      if (!downloading
+          .whereType<EhDownloadingItem>()
+          .any((e) => e.statusUnknown)) {
+        _stopArchiveRecovery();
+      }
+      unawaited(_saveInfo(flush: true));
+    }
   }
 
   /// An account can change after scheduling, e.g. while the cover is loading.
@@ -1296,6 +1340,7 @@ class DownloadManager with _DownloadDb implements Listenable {
   bool deferArchive(EhDownloadingItem task) {
     if (!isDownloading || !identical(currentTask, task)) return false;
     task.pause();
+    if (task.statusUnknown) _watchArchiveRecovery();
     _startFirst();
     return true;
   }
@@ -1312,7 +1357,7 @@ class DownloadManager with _DownloadDb implements Listenable {
           _waitingForRestore = true;
           return;
         }
-        if (task.needsConfirmation) continue;
+        if (task.skipForNow) continue;
       }
       _active = task;
       task.start();
@@ -1351,6 +1396,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///暂停下载
   void pause() {
+    _stopArchiveRecovery();
     isDownloading = false;
     // Empty while the last one is added to the library.
     currentTask?.pause();
@@ -1370,6 +1416,10 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (_changingPath) return;
     _error = false;
     if (isDownloading) return;
+    _stopArchiveRecovery();
+    for (final item in downloading.whereType<EhDownloadingItem>()) {
+      item.retryStatus();
+    }
     isDownloading = true;
     _startFirst();
   }
@@ -1823,15 +1873,30 @@ extension AddDownloadExt on DownloadManager {
 
   EhDownloadingItem? waitingEhArchive(String id) => downloading
       .whereType<EhDownloadingItem>()
-      .where((task) => task.id == id && task.needsConfirmation)
+      .where((task) => task.id == id && task.waiting)
       .firstOrNull;
 
-  bool confirmEhArchive(EhDownloadingItem pending, Gallery gallery, int type) {
-    if (_changingPath || SessionGate.isSwapping ||
+  Future<ArchiveCheck?> recheckEhArchive(EhDownloadingItem pending) async {
+    if (_changingPath || !identical(waitingEhArchive(pending.id), pending)) {
+      return null;
+    }
+    final result = await pending.checkSubmitted();
+    if (_changingPath || !downloading.any((task) => identical(task, pending))) {
+      return null;
+    }
+    if (pending.statusUnknown) _watchArchiveRecovery();
+    notifyListeners();
+    return result;
+  }
+
+  bool confirmEhArchive(EhDownloadingItem pending, Gallery gallery, int type,
+      {String? link}) {
+    if (_changingPath ||
+        SessionGate.isSwapping ||
         !identical(waitingEhArchive(pending.id), pending)) {
       return false;
     }
-    final replacement = pending.reconfirmed(gallery, type);
+    final replacement = pending.reconfirmed(gallery, type, link: link);
     if (replacement == null) return false;
     _replaceQueued(pending, replacement);
     _startQueue();
@@ -1839,10 +1904,11 @@ extension AddDownloadExt on DownloadManager {
   }
 
   ///添加E-Hentai下载
-  void addEhDownload(Gallery gallery, [int type = 0]) {
+  void addEhDownload(Gallery gallery, [int type = 0, String? link]) {
     final id = getGalleryId(gallery.link);
-    _enqueue(
-        EhDownloadingItem(gallery, _onFinish, _onError, _saveInfo, id, type));
+    _enqueue(EhDownloadingItem(
+        gallery, _onFinish, _onError, _saveInfo, id, type,
+        downloadLink: link));
   }
 
   ///添加禁漫下载

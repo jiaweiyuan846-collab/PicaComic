@@ -89,9 +89,11 @@ class EhDownloadingItem extends DownloadingItem{
       super.updateInfo,
       super.id,
       this.downloadType,
-      {super.type = DownloadType.ehentai}
-  ) : _approval = EhArchiveApproval.confirm(
-            gallery.auth?['archiveDownload'], downloadType);
+      {super.type = DownloadType.ehentai, String? downloadLink}
+  ) : _downloadLink = downloadLink,
+      _approval = downloadLink == null
+          ? EhArchiveApproval.confirm(gallery.auth?['archiveDownload'], downloadType)
+          : null;
 
   ///画廊模型
   final Gallery gallery;
@@ -129,6 +131,7 @@ class EhDownloadingItem extends DownloadingItem{
     "downloadType": downloadType,
     if (_approval != null) "archiveApproval": _approval,
     if (_unlockSent) "archiveSent": true,
+    if (_quoted) "archiveQuoted": true,
     "_downloadLink": _downloadLink,
     "_currentBytes": _currentBytes,
     "_totalBytes": _totalBytes,
@@ -218,12 +221,28 @@ class EhDownloadingItem extends DownloadingItem{
   bool get awaitingUnlock => downloadType != 0 && _downloadLink == null &&
       (_checkedUnpacked || (_totalBytes ?? 0) <= 0 || _currentBytes != _totalBytes);
 
+  // The approval identifies the member even after its one POST was spent.
+  // A quote permits a new choice. An unavailable status permits only a GET.
+  bool _quoted = false;
+  bool _deferred = false;
+  bool get previouslySubmitted => awaitingUnlock && _unlockSent && _approved();
+  bool get statusUnknown =>
+      !_quoted && previouslySubmitted && !_unlocking.containsKey(_approval);
   bool get needsConfirmation =>
-      awaitingUnlock && !SessionGate.isSwapping && !_approved();
+      awaitingUnlock && !SessionGate.isSwapping && (_quoted || !_approved());
+  bool get waiting => needsConfirmation || statusUnknown;
+  bool get skipForNow => needsConfirmation || (_deferred && statusUnknown);
+
+  void retryStatus() => _deferred = false;
 
   bool discardObsoleteApproval() {
-    if (_approval == null || _downloadLink != null || _approved()) return false;
+    if (_downloadLink != null ||
+        (_approval == null && !_unlockSent) ||
+        _approved()) {
+      return false;
+    }
     _approval = null;
+    _unlockSent = _quoted = _deferred = false;
     return true;
   }
 
@@ -233,17 +252,22 @@ class EhDownloadingItem extends DownloadingItem{
 
   /// Only an explicit choice in the current price dialog can call this.
   /// Retain the directory, progress and file ownership stamps on replacement.
-  EhDownloadingItem? reconfirmed(Gallery current, int type) {
+  EhDownloadingItem? reconfirmed(Gallery current, int type, {String? link}) {
     if (!needsConfirmation || getGalleryId(current.link) != id) return null;
-    final approval = EhArchiveApproval.confirm(current.auth?['archiveDownload'], type);
-    if (type != 0 && approval == null) return null;
+    final approval = link == null
+        ? EhArchiveApproval.confirm(current.auth?['archiveDownload'], type)
+        : null;
+    if (type != 0 && approval == null && link == null) return null;
     return EhDownloadingItem.fromMap({
       ...toMap(),
       'gallery': current.toJson(),
       'downloadType': type,
       'archiveApproval': approval,
       'archiveSent': false,
-    }, onFinish!, onError!, updateInfo!, id)..restored = restored;
+      'archiveQuoted': false,
+      '_downloadLink': link,
+    }, onFinish!, onError!, updateInfo!, id)
+      ..restored = restored;
   }
 
   bool _approved() => EhArchiveApproval.matches(
@@ -253,9 +277,9 @@ class EhDownloadingItem extends DownloadingItem{
 
   // A pause only stops the download worker. While an unlock is in flight a
   // resumed worker (even one reloaded from disk) must join that same result.
-  static final _unlocking = <String, Future<String?>>{};
+  static final _unlocking = <String, Future<ArchiveCheck>>{};
 
-  Future<String?> _resolve(String approval, int run) async {
+  Future<ArchiveCheck> _resolve(String approval, int run) async {
     final url = gallery.auth!['archiveDownload']!;
     bool approved() => _approval == approval && _approved();
     bool running() =>
@@ -282,24 +306,33 @@ class EhDownloadingItem extends DownloadingItem{
         mayUnlock: () => mayPost && running() && approved());
   }
 
-  Future<void> _ensureLink(int run) async {
+  Future<ArchiveCheck> _ensureLink(int run) async {
     final approval = _approval!;
-    final link = await _unlocking.putIfAbsent(
+    final result = await _unlocking.putIfAbsent(
         approval,
         () => _resolve(approval, run).whenComplete(() {
               _unlocking.remove(approval);
             }));
     await EhArchiveApproval.waitForSwap();
-    if (_approval != approval || !_approved() || _downloadLink != null) return;
+    if (_approval != approval || !_approved() || _downloadLink != null) {
+      return const ArchiveUnavailable();
+    }
     _unlockSent = true;
-    _downloadLink = link;
-    if (link == null) _approval = null;
+    _quoted = result is ArchiveDownloadInfo;
+    _deferred = result is ArchiveUnavailable;
+    if (result is ArchiveReady) _downloadLink = result.link;
     // Retain the outcome even if the user paused while the POST was in flight.
     await downloadManager.saveDownloadStart(this);
     if (run != _run &&
         downloadManager.downloading.any((e) => identical(e, this))) {
       downloadManager.notifyListeners();
     }
+    return result;
+  }
+
+  Future<ArchiveCheck> checkSubmitted() async {
+    if (!previouslySubmitted) return const ArchiveUnavailable();
+    return _ensureLink(_run);
   }
 
   int _currentSpeed = 0;
@@ -337,7 +370,9 @@ class EhDownloadingItem extends DownloadingItem{
         return;
       }
       try{
-        await downloadCover();
+        // A submitted item checks its status before any cover request.
+        final checking = _unlockSent && _downloadLink == null;
+        if (!checking) await downloadCover();
         if (run != _run) return;
         if (_downloadLink == null) {
           await EhArchiveApproval.waitForSwap();
@@ -349,6 +384,8 @@ class EhDownloadingItem extends DownloadingItem{
             return;
           }
         }
+        if (checking) await downloadCover();
+        if (run != _run) return;
         await _reserveArchiveParts();
         if (run != _run) return;
         final root = path;
@@ -460,6 +497,7 @@ class EhDownloadingItem extends DownloadingItem{
         _approval = map['archiveApproval'] is String ? map['archiveApproval'] : null,
         super.fromMap(map, whenFinish, whenError, updateInfo) {
     _unlockSent = map['archiveSent'] == true;
+    _quoted = _unlockSent && map['archiveQuoted'] == true;
     if (map['archiveParts'] case List parts) {
       _newArchiveParts.addAll(_parts.where(parts.contains));
     }

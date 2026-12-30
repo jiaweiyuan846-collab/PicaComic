@@ -65,7 +65,8 @@ class _DownloadingPageState extends State<DownloadingPage> {
   @override
   Widget build(BuildContext context) {
     final waitingOnly = comics.isNotEmpty && comics.every((item) =>
-        item is EhDownloadingItem && item.needsConfirmation);
+        item is EhDownloadingItem && item.waiting);
+    final retryStatus = comics.whereType<EhDownloadingItem>().any((e) => e.statusUnknown);
     _current = downloadManager.currentTask;
     var widgets = <Widget>[];
     for (var i in comics) {
@@ -141,7 +142,7 @@ class _DownloadingPageState extends State<DownloadingPage> {
                         onPressed: () {
                           if (downloadManager.isDownloading) {
                             downloadManager.pause();
-                          } else if (waitingOnly) {
+                          } else if (waitingOnly && !retryStatus) {
                             final pending = comics.first as EhDownloadingItem;
                             showEhDownloadDialog(context, pending.gallery, pending: pending);
                           } else {
@@ -236,7 +237,7 @@ class _DownloadingTileState extends State<_DownloadingTile> {
   @override
   Widget build(BuildContext context) {
     final task = comic;
-    final waiting = task is EhDownloadingItem && task.needsConfirmation;
+    final waiting = task is EhDownloadingItem && task.waiting;
     final row = Padding(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       child: SizedBox(
@@ -274,7 +275,8 @@ class _DownloadingTileState extends State<_DownloadingTile> {
                   ),
                   const Spacer(),
                   Text(
-                    waiting ? archiveConfirmationNeeded : getProgressText(),
+                    !waiting ? getProgressText() : task.statusUnknown
+                        ? archiveCheckUnavailable : archiveConfirmationNeeded,
                     style: const TextStyle(fontSize: 12),
                   ),
                   const SizedBox(height: 4),

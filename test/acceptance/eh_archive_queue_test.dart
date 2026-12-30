@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show CheckedState;
 
 import 'package:zip_flutter/zip_flutter.dart';
 
@@ -15,6 +16,8 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/tools/io_tools.dart';
+import 'package:pica_comic/network/app_dio.dart';
+import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_download_model.dart';
@@ -50,6 +53,19 @@ class _Prices extends EhNetwork {
   @override
   Future<Res<ArchiveDownloadInfo>> getArchiveDownloadInfo(String url) async =>
       const Res(ArchiveDownloadInfo('9 MB', '4 MB', '3 GP', '1 GP', null));
+}
+
+class _ArchivePage extends EhNetwork {
+  _ArchivePage(this.page) : super.create();
+
+  final String page;
+
+  @override
+  Future<Res<String>> request(String url,
+          {Map<String, String>? headers,
+          CacheExpiredTime expiredTime = CacheExpiredTime.short,
+          bool setNW = true}) async =>
+      Res(page);
 }
 
 // Count scheduler calls as well as requests. A shared Future could otherwise
@@ -92,6 +108,18 @@ void main() {
   var probingDuringSwap = false;
   Completer<void>? fetching, respond;
   final sentSnapshots = <String>[];
+
+  const pricePage = '''
+    <div id="db"><p></p><p></p><p></p><div>
+      <section><div><strong>3 GP</strong></div><p><strong>9 MB</strong></p>
+        <input name="dltype" value="org"></section>
+      <section><div><strong>1 GP</strong></div><p><strong>4 MB</strong></p>
+        <input name="dltype" value="res"></section>
+    </div></div>''';
+  var statusFailure = '';
+  Completer<void>? checking, finishCheck;
+  const offlineMessage = '网络不通，稍后再试';
+  const paidWarning = '这个归档之前可能已经付过费，再次确认可能会重复扣费';
 
   File queueFile() => File('${manager.path}/newDownload.json');
 
@@ -141,11 +169,24 @@ void main() {
       } else if (request.uri.path.startsWith('/unlock/')) {
         probes++;
         if (SessionGate.isSwapping) probingDuringSwap = true;
-        request.response.write(unrelated
-            ? '<a href="$origin/help">Help</a>'
-            : recovered
-                ? '<a href="$origin/recovered">Download archive</a>'
-                : '<form method="post"><input name="dltype"></form>');
+        if (checking != null) {
+          if (!checking!.isCompleted) checking!.complete();
+          await finishCheck!.future;
+        }
+        if (statusFailure == 'disconnect') {
+          (await request.response.detachSocket(writeHeaders: false)).destroy();
+          return;
+        } else if (statusFailure == '503') {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+        } else if (statusFailure == 'malformed') {
+          request.response.write('<form><input name="dltype"></form>');
+        } else {
+          request.response.write(unrelated
+              ? '<a href="$origin/help">Help</a>'
+              : recovered
+                  ? '<a href="$origin/recovered">Download archive</a>'
+                  : pricePage);
+        }
       } else if (request.uri.path == '/help') {
         request.response.write('<a href="/login">Sign in</a>');
       } else if (request.uri.path == '/cover' && coverStarted != null) {
@@ -215,6 +256,8 @@ void main() {
     unlocks.clear();
     sent = release = null;
     sentSnapshots.clear();
+    statusFailure = '';
+    checking = finishCheck = null;
     fetching = respond = null;
     coverStarted = allowCover = null;
     nextSucceeds = recovered = unrelated = probingDuringSwap = false;
@@ -234,9 +277,9 @@ void main() {
     ..createSync(recursive: true)
     ..writeAsBytesSync(png);
 
-  Future<void> enqueue([String id = '1']) async {
+  Future<void> enqueue([String id = '1', int type = 1]) async {
     manager.isDownloading = true;
-    manager.addEhDownload(gallery(id), 1);
+    manager.addEhDownload(gallery(id), type);
     final item = manager.downloading.last..directory = 'Archive$id';
     page('${item.path}/cover.jpg');
     page('${item.path}/partial.png');
@@ -277,6 +320,179 @@ void main() {
         .timeout(const Duration(seconds: 6));
     await manager.idle;
   }
+
+  Future<void> submittedOffline(
+      {int type = 1, String failure = '503', bool withNext = false}) async {
+    await enqueue('1', type);
+    sent = Completer<void>();
+    release = Completer<void>();
+    statusFailure = failure;
+    manager.start();
+    await sent!.future.timeout(const Duration(seconds: 5));
+    if (withNext) ordinary();
+    release!
+        .complete(); // POST 200, then the file link and status request fail.
+    await settled();
+    expect(unlocks, [type == 1 ? 'original' : 'resample']);
+    expect(manager.isExists('1'), isFalse);
+    expect(manager.isQueued('1'), isTrue);
+    expect(manager.error, isFalse);
+    if (withNext) expect(manager.isExists('Ht201'), isTrue);
+  }
+
+  void networkReturns() {
+    statusFailure = '';
+    recovered = true;
+  }
+
+  void expectSaved(int type) {
+    expect(unlocks, [type == 1 ? 'original' : 'resample']);
+    expect(manager.isQueued('1'), isFalse);
+    expect(manager.isExists('1'), isTrue);
+    expect(File('${manager.path}/Archive1/0.png').readAsBytesSync(), png);
+  }
+
+  group('uncertain archive', () {
+    for (final type in [1, 2]) {
+      for (final failure in ['disconnect', '503', 'malformed']) {
+        test('200 then $failure, retry twice and restart, type=$type',
+            () async {
+          await submittedOffline(type: type, failure: failure, withNext: true);
+          final saved = jsonDecode(queueFile().readAsStringSync());
+          final task = saved['downloading'].single;
+          expect(task['archiveSent'], isTrue);
+          expect(task['archiveApproval'], isNotNull);
+          for (var i = 0; i < 2; i++) {
+            final before = probes;
+            manager.start();
+            await settled();
+            expect(probes, greaterThan(before));
+            expect(unlocks.length, 1);
+            expect(manager.isExists('1'), isFalse);
+          }
+          await restart();
+          networkReturns();
+          manager.start();
+          await settled();
+          expectSaved(type);
+        }, skip: zipMissing);
+      }
+    }
+
+    test('a deliberate pause cancels automatic recovery', () async {
+      await submittedOffline();
+      manager.pause();
+      networkReturns();
+      final before = probes;
+      await logDio().get('$origin/online');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(unlocks, ['original']);
+      expect(probes, before);
+      expect(manager.isExists('1'), isFalse);
+      manager.start();
+      await settled();
+      expectSaved(1);
+    }, skip: zipMissing);
+
+    test('explicit logout removes the submitted marker without a restore',
+        () async {
+      await submittedOffline();
+      EhNetwork().logout();
+      await manager.idle;
+      signIn('401');
+      networkReturns();
+      manager.start();
+      await settled();
+      expect(unlocks, ['original']);
+      expect(manager.isExists('1'), isFalse);
+      final record =
+          jsonDecode(queueFile().readAsStringSync())['downloading'].single;
+      expect(record['archiveSent'], isNot(true));
+      expect(record['archiveApproval'], isNull);
+    });
+
+    test('an in-flight status response cannot be used by a new member',
+        () async {
+      await submittedOffline();
+      networkReturns();
+      checking = Completer<void>();
+      finishCheck = Completer<void>();
+      manager.start();
+      await checking!.future.timeout(const Duration(seconds: 5));
+      await SessionGate.runRestore(() async => signIn('402'));
+      finishCheck!.complete();
+      await settled();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(unlocks, ['original']);
+      expect(manager.isExists('1'), isFalse);
+      expect(manager.waitingEhArchive('1'), isNotNull);
+      expect(probes, 2);
+    });
+
+    test('an ordinary successful request after an outage wakes only the probe',
+        () async {
+      await submittedOffline();
+      networkReturns();
+      await logDio().get('$origin/online');
+      await until(() => manager.isExists('1'))
+          .timeout(const Duration(seconds: 5));
+      await settled();
+      expectSaved(1);
+    }, skip: zipMissing);
+
+    test('a probe completing during a same-member swap stays uncertain',
+        () async {
+      await enqueue();
+      sent = Completer<void>();
+      release = Completer<void>()..complete();
+      checking = Completer<void>();
+      finishCheck = Completer<void>();
+      manager.start();
+      await checking!.future.timeout(const Duration(seconds: 5));
+      await SessionGate.runRestore(() async {
+        signIn('401');
+        finishCheck!.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await settled();
+      expect(unlocks, ['original']);
+      expect(manager.isExists('1'), isFalse);
+      networkReturns();
+      manager.start();
+      await settled();
+      expectSaved(1);
+    }, skip: zipMissing);
+
+    for (final change in ['same', 'other', 'logout']) {
+      test('member transition after a failed check: $change', () async {
+        await submittedOffline(type: 2);
+        await SessionGate.runRestore(() async {
+          if (change == 'logout') {
+            ehentai.data = {};
+            jar.deleteAll();
+          } else {
+            signIn(change == 'same' ? '401' : '402');
+          }
+        });
+        await manager.idle;
+        final before = probes;
+        networkReturns();
+        manager.start();
+        await settled();
+        expect(unlocks, ['resample']);
+        if (change == 'same') {
+          expectSaved(2);
+        } else {
+          expect(probes, before);
+          expect(manager.isExists('1'), isFalse);
+          final record =
+              jsonDecode(queueFile().readAsStringSync())['downloading'].single;
+          expect(record['archiveSent'], isNot(true));
+          expect(record['archiveApproval'], isNull);
+        }
+      }, skip: zipMissing);
+    }
+  });
 
   for (final same in [true, false]) {
     test('restore before the unlock reaches the transport, same=$same',
@@ -714,6 +930,261 @@ void main() {
     expect(find.text('归档下载'), findsNothing);
   });
 
+  Future<void> queuePage(WidgetTester tester) => tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (_, child) => OverlayWidget(child!),
+        home: const Scaffold(body: DownloadingPage()),
+      ));
+
+  void fromDetail() {
+    final detail = EhGalleryPage.fromLink(gallery().link);
+    final logic = StateController.put(
+        ComicPageLogic<Gallery>()
+          ..data = gallery()
+          ..session = SourceSession('ehentai'),
+        tag: detail.tag);
+    addTearDown(logic.dispose);
+    detail.download();
+  }
+
+  group('submitted archive UI', () {
+    for (final entry in ['row', 'retry', 'detail']) {
+      testWidgets('resume an existing link from $entry', (tester) async {
+        await tester.runAsync(() => submittedOffline(type: 2));
+        await queuePage(tester);
+        await tester.pumpAndSettle();
+        expect(find.text(offlineMessage), findsOneWidget);
+        expect(find.text('需要重新确认'), findsNothing);
+        networkReturns();
+        await tester.runAsync(() async {
+          if (entry == 'detail') {
+            fromDetail();
+          } else {
+            await tester
+                .tap(find.text(entry == 'retry' ? '重试' : offlineMessage));
+          }
+          await until(() => manager.isExists('1'))
+              .timeout(const Duration(seconds: 5));
+          await settled();
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('加载失败'), findsNothing);
+        expect(find.text(paidWarning), findsNothing);
+        expectSaved(2);
+      }, skip: zipMissing != null);
+    }
+
+    testWidgets(
+        'an old quote is checked again before offering payment from detail',
+        (tester) async {
+      await tester.runAsync(() async {
+        await submittedOffline();
+        statusFailure = '';
+        manager.start();
+        await settled();
+      });
+      await queuePage(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('需要重新确认'), findsOneWidget);
+      networkReturns();
+      await tester.runAsync(() async {
+        fromDetail();
+        await until(() => manager.isExists('1'))
+            .timeout(const Duration(seconds: 5));
+        await settled();
+      });
+      await tester.pumpAndSettle();
+      expect(find.text(paidWarning), findsNothing);
+      expect(probes, 3);
+      expectSaved(1);
+    }, skip: zipMissing != null);
+
+    testWidgets(
+        'a failed price refresh can recover without offering another charge',
+        (tester) async {
+      await tester.runAsync(() async {
+        await submittedOffline();
+        statusFailure = '';
+        manager.start();
+        await settled();
+      });
+      await queuePage(tester);
+      await tester.pumpAndSettle();
+      statusFailure = '503';
+      await tester.runAsync(() async {
+        await tester.tap(find.text('需要重新确认'));
+        await until(() => probes == 3).timeout(const Duration(seconds: 5));
+        await manager.idle;
+      });
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(unlocks, ['original']);
+      expect(manager.isExists('1'), isFalse);
+      expect(find.text(paidWarning), findsNothing);
+      expect(find.text(offlineMessage), findsOneWidget);
+      networkReturns();
+      await tester.runAsync(() async {
+        await logDio().get('$origin/online');
+        await until(() => manager.isExists('1'))
+            .timeout(const Duration(seconds: 5));
+        await settled();
+      });
+      await tester.pumpAndSettle();
+      expectSaved(1);
+    }, skip: zipMissing != null);
+
+    testWidgets('two unavailable retries stay on the same row', (tester) async {
+      await tester.runAsync(() => submittedOffline());
+      await queuePage(tester);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await tester.runAsync(() async {
+          await tester.tap(find.text('重试'));
+          await settled();
+        });
+        await tester.pumpAndSettle();
+        expect(probes, i + 2);
+        expect(find.text(offlineMessage), findsOneWidget);
+        expect(find.text('确认'), findsNothing);
+        expect(unlocks, ['original']);
+        expect(manager.isExists('1'), isFalse);
+      }
+    });
+
+    for (final type in [1, 2]) {
+      testWidgets('a quote warns and requires a new selection, type=$type',
+          (tester) async {
+        await tester.runAsync(() async {
+          await submittedOffline(type: type);
+          statusFailure = '';
+          manager.start();
+          await settled();
+          await restart();
+        });
+        await queuePage(tester);
+        await tester.pumpAndSettle();
+        expect(find.text('需要重新确认'), findsOneWidget);
+        await tester.runAsync(() async {
+          await tester.tap(find.text('需要重新确认'));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+        expect(find.text(paidWarning), findsOneWidget);
+        expect(find.text('3 GP 9 MB'), findsOneWidget);
+        expect(find.text('1 GP 4 MB'), findsOneWidget);
+        expect(find.byType(Radio<int>), findsNWidgets(3));
+        final unchecked = find.semantics.byPredicate(
+            (node) => node.flagsCollection.isChecked == CheckedState.isFalse);
+        expect(unchecked.evaluate().length, 3);
+        expect(
+            tester
+                .widget<FilledButton>(find.widgetWithText(FilledButton, '确认'))
+                .onPressed,
+            isNull);
+        expect(unlocks.length, 1);
+        expect(manager.isExists('1'), isFalse);
+        await tester.tap(find.text(type == 1 ? 'Resample' : 'Original'));
+        await tester.pumpAndSettle();
+        nextSucceeds = true;
+        await tester.runAsync(() async {
+          await tester.tap(find.text('确认'));
+          await settled();
+        });
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 4));
+        expect(unlocks,
+            type == 1 ? ['original', 'resample'] : ['resample', 'original']);
+        expect(manager.isExists('1'), isTrue);
+      }, skip: zipMissing != null);
+    }
+
+    testWidgets(
+        'switching accounts with the warning open hides the old submission',
+        (tester) async {
+      await tester.runAsync(() async {
+        await submittedOffline();
+        statusFailure = '';
+      });
+      await queuePage(tester);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text(offlineMessage));
+        await until(() => probes == 2).timeout(const Duration(seconds: 5));
+        await manager.idle;
+      });
+      await tester.pumpAndSettle();
+      expect(find.text(paidWarning), findsOneWidget);
+      await tester.tap(find.text('Original'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await SessionGate.runRestore(() async => signIn('402'));
+        await manager.idle;
+      });
+      await tester.pumpAndSettle();
+      expect(find.text(paidWarning), findsNothing);
+      expect(find.text('3 GP 9 MB'), findsNothing);
+      expect(unlocks, ['original']);
+      expect(manager.isExists('1'), isFalse);
+    });
+
+    testWidgets('a changed member never sees the previous submission',
+        (tester) async {
+      await tester.runAsync(() async {
+        await submittedOffline();
+        await SessionGate.runRestore(() async => signIn('402'));
+      });
+      await queuePage(tester);
+      await tester.pumpAndSettle();
+      expect(find.text(offlineMessage), findsNothing);
+      await tester.tap(find.text('需要重新确认'));
+      await tester.pumpAndSettle();
+      expect(find.text(paidWarning), findsNothing);
+      expect(find.text('3 GP 9 MB'), findsOneWidget);
+      expect(unlocks, ['original']);
+      expect(manager.isExists('1'), isFalse);
+    });
+
+    testWidgets('a download link instead of prices can be used directly',
+        (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: App.navigatorKey,
+        builder: (_, child) => OverlayWidget(child!),
+        home: const Scaffold(body: SizedBox.shrink()),
+      ));
+      EhNetwork.cache =
+          _ArchivePage('<a href="$origin/file.zip">Download archive</a>');
+      manager.isDownloading = true;
+      fromDetail();
+      await tester.pumpAndSettle();
+      if (find.text('归档下载').evaluate().isNotEmpty) {
+        await tester.tap(find.text('归档下载'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('加载失败'), findsNothing);
+      expect(manager.downloading.single.toMap()['_downloadLink'],
+          '$origin/file.zip');
+      // The dialog queued its save in the widget's fake-async zone. Pump
+      // that zone until the real filesystem has completed the rename.
+      var saved = false;
+      manager.idle.then((_) => saved = true);
+      for (var i = 0; i < 100 && !saved; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(saved, isTrue);
+      await tester.runAsync(() async {
+        manager.pause();
+        manager.start();
+        await settled();
+      });
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(unlocks, isEmpty);
+      expect(manager.isExists('1'), isTrue);
+    }, skip: zipMissing != null);
+  });
+
   testWidgets('only a new explicit confirmation may submit another unlock',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
@@ -729,7 +1200,7 @@ void main() {
         tag: detail.tag);
     addTearDown(logic.dispose);
     for (var i = 1; i <= 2; i++) {
-      detail.download();
+      await tester.runAsync(() => Future<void>.sync(detail.download));
       await tester.pumpAndSettle();
       if (i == 1) {
         await tester.tap(find.text('归档下载'));
@@ -746,7 +1217,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 4));
       expect(unlocks, List.filled(i, 'original'));
-      expect(probes, i);
+      expect(
+          probes, i == 1 ? 1 : 3); // The second choice also checks the price.
       expect(manager.waitingEhArchive('1'), isNotNull);
     }
     final approvals = {
